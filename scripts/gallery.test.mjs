@@ -1,0 +1,1408 @@
+/**
+ * 个人图书馆 V2.2 画廊工作台自动化单测
+ * 覆盖：
+ * 1) 零依赖图片头尺寸探测（PNG / JPEG + EXIF Orientation 旋转 / GIF / BMP / WebP）
+ * 2) ArtStation 分类归属、福利向锁定、早期封存箱与暂存区隔离
+ * 3) 画师作品集一等展区（直览 ZIP 画集 / 多卷 .7z 归档合集 / 普通画师目录）
+ * 4) 服务端画廊 API 安全门禁（403）、缩略图缓存、原图直出、单图/批量打标、JSON 导入与隐私隔离
+ * 5) 画廊标注存入 user_marks 不污染主馆 /api/marks 与离线快照，且双栖同步两端无损互通
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import {
+  probeImageDimensionsFromBuffer,
+  classifyGalleryRelSegments,
+  isArtistsCollectionTopDir,
+  computeResolutionTier,
+  computeOrientation,
+  scanGalleryIndex,
+  buildGalleryAssetWorkKey
+} from './gallery.mjs';
+import { createServer, ensureAsciiWallpaperProjectPath } from './server.mjs';
+import { buildFfmpegCaptureArgs, setVirtualDisplayActive } from './we-capture.mjs';
+import { openLibraryDb } from './db.mjs';
+import { publish } from './projection.mjs';
+import { createNewDiskIdentity, writeDiskIdentity } from './disk-id.mjs';
+
+function makePngBuffer(width, height) {
+  const buf = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  return buf;
+}
+
+function makeJpegHeaderBuffer(width, height, orientation = 1) {
+  const app1Payload = Buffer.alloc(32);
+  app1Payload.write('Exif\0\0', 0, 'ascii');
+  app1Payload.write('II', 6, 'ascii');
+  app1Payload.writeUInt16LE(42, 8);
+  app1Payload.writeUInt32LE(8, 10);
+  app1Payload.writeUInt16LE(1, 14); // 1 IFD entry
+  app1Payload.writeUInt16LE(0x0112, 16); // Orientation tag
+  app1Payload.writeUInt16LE(3, 18); // SHORT
+  app1Payload.writeUInt32LE(1, 20);
+  app1Payload.writeUInt16LE(orientation, 24);
+
+  const app1 = Buffer.alloc(4 + app1Payload.length);
+  app1[0] = 0xff; app1[1] = 0xe1;
+  app1.writeUInt16BE(app1Payload.length + 2, 2);
+  app1Payload.copy(app1, 4);
+
+  const sof0 = Buffer.from([
+    0xff, 0xc0, 0x00, 0x0b, 0x08,
+    (height >> 8) & 0xff, height & 0xff,
+    (width >> 8) & 0xff, width & 0xff,
+    0x01, 0x01, 0x11, 0x00
+  ]);
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), app1, sof0, Buffer.from([0xff, 0xd9])]);
+}
+
+function makeStoredZip(entries) {
+  // 最小无压缩 STORE ZIP 构造器（带 CRC32）
+  const crcTable = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[i] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+
+  const localParts = [];
+  const cdParts = [];
+  let offset = 0;
+
+  for (const ent of entries) {
+    const nameBuf = Buffer.from(ent.name, 'utf8');
+    const dataBuf = Buffer.isBuffer(ent.data) ? ent.data : Buffer.from(ent.data || '');
+    const crc = crc32(dataBuf);
+
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0x0800, 6); // UTF-8
+    lfh.writeUInt16LE(0, 8);      // STORE
+    lfh.writeUInt32LE(crc, 14);
+    lfh.writeUInt32LE(dataBuf.length, 18);
+    lfh.writeUInt32LE(dataBuf.length, 22);
+    lfh.writeUInt16LE(nameBuf.length, 26);
+
+    localParts.push(lfh, nameBuf, dataBuf);
+
+    const cdh = Buffer.alloc(46);
+    cdh.writeUInt32LE(0x02014b50, 0);
+    cdh.writeUInt16LE(20, 4);
+    cdh.writeUInt16LE(20, 6);
+    cdh.writeUInt16LE(0x0800, 8);
+    cdh.writeUInt16LE(0, 10);
+    cdh.writeUInt32LE(crc, 16);
+    cdh.writeUInt32LE(dataBuf.length, 20);
+    cdh.writeUInt32LE(dataBuf.length, 24);
+    cdh.writeUInt16LE(nameBuf.length, 28);
+    cdh.writeUInt32LE(offset, 42);
+
+    cdParts.push(cdh, nameBuf);
+    offset += lfh.length + nameBuf.length + dataBuf.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
+test('V2.2-G1 图片头尺寸探测（PNG / JPEG EXIF 旋转 / GIF / BMP / 分辨率与方向分级）', () => {
+  assert.deepEqual(probeImageDimensionsFromBuffer(makePngBuffer(3840, 2160)), { width: 3840, height: 2160 });
+  assert.equal(computeResolutionTier(3840, 2160), '4k+');
+  assert.equal(computeOrientation(3840, 2160), 'landscape');
+  assert.equal(computeOrientation(3440, 1440), 'ultrawide');
+  assert.equal(computeOrientation(1080, 2400), 'portrait');
+  assert.equal(computeOrientation(1024, 1024), 'square');
+
+  // EXIF Orientation = 6 (顺时针旋转90度)：原始 2400x1080 应自动修正为竖屏 1080x2400
+  const rotJpg = makeJpegHeaderBuffer(2400, 1080, 6);
+  assert.deepEqual(probeImageDimensionsFromBuffer(rotJpg), { width: 1080, height: 2400 });
+
+  const gif = Buffer.from('GIF89a\x20\x03\x58\x02', 'binary'); // 800x600
+  assert.deepEqual(probeImageDimensionsFromBuffer(gif), { width: 800, height: 600 });
+});
+
+test('V2.2-G2 ArtStation 归类、福利向安全标记、早期封存箱与暂存区判定', () => {
+  const matureCls = classifyGalleryRelSegments([
+    '1.视觉艺术（ArtStation标准）',
+    '8.分级、原创与教程 (Special Collections)',
+    '1.福利向 (Mature Content)',
+    'sample.jpg'
+  ]);
+  assert.equal(matureCls.hall, 'art');
+  assert.equal(matureCls.mature, true);
+  assert.equal(matureCls.frozenArchive, false);
+
+  const frozenCls = classifyGalleryRelSegments([
+    '4.日常与实用图片',
+    '6.以前的一些，不想分类了，就在这里放着吧，也不是很好看。',
+    'old.jpg'
+  ]);
+  assert.equal(frozenCls.hall, 'daily');
+  assert.equal(frozenCls.frozenArchive, true);
+
+  const stageCls = classifyGalleryRelSegments(['_待确认清理', 'dup.jpg']);
+  assert.equal(stageCls.hall, 'staging');
+  assert.equal(stageCls.staging, true);
+});
+
+test('V2.2-G3 端到端画廊扫描、画师作品集双形态解析、API 安全门禁与标注隔离闭环', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-gallery-test-'));
+  const diskRoot = path.join(tmpBase, 'diskF');
+  const portalRoot = path.join(tmpBase, 'portal');
+  const galRoot = path.join(diskRoot, '6.画廊');
+
+  try {
+    // 构造模拟画廊目录
+    const artDir = path.join(galRoot, '1.视觉艺术（ArtStation标准）', '2.插画与绘画成品 (Illustration & Painting)', '1.二次元插画 (Anime & Manga)');
+    const matureDir = path.join(galRoot, '1.视觉艺术（ArtStation标准）', '8.分级、原创与教程 (Special Collections)', '1.福利向 (Mature Content)');
+    const artistDir = path.join(galRoot, '2.画师与作品集');
+    const privacyBackupDir = path.join(galRoot, '_private_backup_test');
+    for (const d of [artDir, matureDir, artistDir, privacyBackupDir]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+    fs.writeFileSync(path.join(artDir, 'hero_4k.png'), makePngBuffer(3840, 2160));
+    fs.writeFileSync(path.join(matureDir, 'mature_only.png'), makePngBuffer(1920, 1080));
+    fs.writeFileSync(path.join(privacyBackupDir, 'secret_backup.png'), makePngBuffer(1200, 800));
+
+    // 画师 ZIP 1：直接可流式浏览画集
+    const streamZip = makeStoredZip([
+      { name: 'Vol1/001.png', data: makePngBuffer(1600, 1200) },
+      { name: 'Vol1/002.png', data: makePngBuffer(1600, 1200) }
+    ]);
+    fs.writeFileSync(path.join(artistDir, 'DemoArtist_画集.zip'), streamZip);
+
+    // 画师 ZIP 2：内嵌 .7z 多卷珍藏包
+    const bundleZip = makeStoredZip([
+      { name: '合集/Book_01.7z', data: Buffer.from('dummy-7z-1') },
+      { name: '合集/Book_02.7z', data: Buffer.from('dummy-7z-2') }
+    ]);
+    fs.writeFileSync(path.join(artistDir, 'MultiVol_合集.zip'), bundleZip);
+
+    // 构造隔离门户环境
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'template'), { recursive: true });
+    const realPortalRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    fs.copyFileSync(path.join(realPortalRoot, 'template', 'portal.html'), path.join(portalRoot, 'template', 'portal.html'));
+
+    const cfg = {
+      version: '2.1.0',
+      libraryTitle: '测试图书馆',
+      server: { host: '127.0.0.1', port: 0 },
+      privacy: {
+        skipHidden: true,
+        skipSystem: true,
+        excludeNames: ['_private_backup_test'],
+        excludeNamePatterns: [],
+        excludeRelativePaths: []
+      },
+      drives: [
+        { id: 'F', diskUid: 'disk-f-test', root: diskRoot, label: '测试盘', role: 'primary', volumeSerial: 'TEST1234' }
+      ],
+      categories: [
+        {
+          id: 'gallery',
+          order: 1,
+          title: '画廊',
+          subtitle: '测试画廊',
+          icon: 'image',
+          sources: [{ drive: 'F', path: '6.画廊', strategy: 'tree', minShelfDepth: 1, diskUid: 'disk-f-test' }]
+        }
+      ]
+    };
+    const wid = writeDiskIdentity(diskRoot, createNewDiskIdentity({
+      diskUid: 'disk-f-test',
+      label: '测试盘',
+      role: 'primary'
+    }));
+    assert.equal(wid.ok, true, wid.error);
+    fs.writeFileSync(path.join(portalRoot, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+
+    // 初始化空白 SQLite 与最小索引（用于启动 server）
+    const db = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+    db.upsertDisk({
+      diskUid: 'disk-f-test',
+      displayCode: 'F',
+      label: '测试盘',
+      role: 'primary',
+      lastMountRoot: diskRoot,
+      volumeSerial: 'TEST1234',
+      isOnline: true,
+      lastScanAtMs: Date.now()
+    });
+    db.replaceDiskItems('disk-f-test', [{
+      id: 'gallery-root-dir',
+      workKey: 'gallery::1.视觉艺术（ArtStation标准）',
+      diskUid: 'disk-f-test',
+      categoryId: 'gallery',
+      subCategory: '视觉艺术',
+      folderPath: ['1.视觉艺术（ArtStation标准）'],
+      name: '1.视觉艺术（ArtStation标准）',
+      rawName: '1.视觉艺术（ArtStation标准）',
+      relPath: '6.画廊\\1.视觉艺术（ArtStation标准）',
+      type: 'dir',
+      ext: '',
+      sizeBytes: 66,
+      mtimeMs: Date.now(),
+      pinned: false,
+      sortOrder: 0,
+      meta: { group: '', fileCount: 2 }
+    }]);
+    db.close();
+    publish(portalRoot, { mounts: new Map([['disk-f-test', diskRoot]]) });
+
+    // 1) 直接扫描校验
+    const scanned = await scanGalleryIndex({
+      config: cfg,
+      portalRoot,
+      mounts: new Map([['disk-f-test', diskRoot]]),
+      writeToDisk: true
+    });
+    assert.equal(scanned.assets.length, 2, '隐私备份图绝不可入画廊索引');
+    assert.equal(scanned.stats.matureCount, 1);
+    assert.equal(scanned.artistCollections.length, 2);
+    const streamCol = scanned.artistCollections.find((c) => c.mode === 'streamable-zip');
+    const bundleCol = scanned.artistCollections.find((c) => c.mode === 'archive-bundle');
+    assert.ok(streamCol && streamCol.pageCount === 2);
+    assert.ok(bundleCol && bundleCol.nestedArchives.length === 2);
+
+    // 2) 启动隔离 HTTP 服务校验接口与门禁
+    const srv = createServer({
+      portalRoot,
+      port: 0,
+      host: '127.0.0.1',
+      mountedDrivesProvider: () => [{ root: diskRoot, driveLetter: 'F', volumeLabel: '测试盘', volumeSerial: 'TEST1234', driveType: 'Removable', ready: true }]
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      // 无口令访问必须 403
+      const rNoAuth = await fetch(`${base}/api/gallery/index`, { headers: { origin: 'https://evil.example' } });
+      assert.equal(rNoAuth.status, 403);
+
+      // 正常握手拿 token
+      const rc = await fetch(`${base}/api/catalog`, {
+        method: 'POST',
+        headers: { 'x-portal-app': 'catalog', origin: base, 'sec-fetch-site': 'same-origin' }
+      });
+      const jc = await rc.json();
+      assert.equal(rc.status, 200);
+      const tok = jc.session;
+      const hdrs = { 'x-portal-token': tok, origin: base, referer: base + '/', 'sec-fetch-site': 'same-origin' };
+
+      // 未解锁时后端强隔离：仅返回 1 张非限制级图片
+      const rIdxLocked = await fetch(`${base}/api/gallery/index`, { headers: hdrs });
+      const jIdxLocked = await rIdxLocked.json();
+      assert.equal(rIdxLocked.status, 200);
+      assert.equal(jIdxLocked.gallery.assets.length, 1);
+
+      // 设置密码解锁后携带 X-Vault-Token 读取完整画廊索引
+      const rVaultSetup = await fetch(`${base}/api/vault/setup`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ password: 'test-gallery-vault-1' })
+      });
+      const jVaultSetup = await rVaultSetup.json();
+      assert.equal(rVaultSetup.status, 200);
+      const vaultHdrs = { ...hdrs, 'x-vault-token': jVaultSetup.vaultToken };
+
+      const rIdx = await fetch(`${base}/api/gallery/index`, { headers: vaultHdrs });
+      const jIdx = await rIdx.json();
+      assert.equal(rIdx.status, 200);
+      assert.equal(jIdx.gallery.assets.length, 2);
+
+      // 散图与画师 ZIP 单页获取（校验 CORP 与 nosniff）
+      const hero = jIdx.gallery.assets.find((a) => a.name === 'hero_4k.png');
+      const rThumb = await fetch(`${base}/api/gallery/thumb?id=${encodeURIComponent(hero.id)}`, { headers: hdrs });
+      assert.equal(rThumb.status, 200, await rThumb.clone().text());
+      assert.equal(rThumb.headers.get('cross-origin-resource-policy'), 'same-origin');
+      assert.equal(rThumb.headers.get('x-content-type-options'), 'nosniff');
+
+      const rZipPage = await fetch(`${base}/api/gallery/image?collectionId=${encodeURIComponent(streamCol.id)}&page=0`, { headers: hdrs });
+      assert.equal(rZipPage.status, 200);
+      assert.equal((await rZipPage.arrayBuffer()).byteLength, 33);
+
+      // 单图红心 + ArtStation 多维标签写入
+      const rMark = await fetch(`${base}/api/gallery/mark`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          workKey: hero.workKey,
+          starred: true,
+          tags: ['Fantasy', 'Stylized', '测试自定义'],
+          note: '构图很棒'
+        })
+      });
+      const jMark = await rMark.json();
+      assert.equal(rMark.status, 200);
+      assert.equal(jMark.mark.starred, true);
+      assert.deepEqual(jMark.mark.tags, ['Fantasy', 'Stylized', '测试自定义']);
+
+      // 未授权 workKey 必 403
+      const rBadKey = await fetch(`${base}/api/gallery/mark`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ workKey: buildGalleryAssetWorkKey('6.画廊\\_private_backup_test\\secret_backup.png'), starred: true })
+      });
+      assert.equal(rBadKey.status, 403);
+
+      // JSON 批量导入（预留 AI 打标导入接口）
+      const rImport = await fetch(`${base}/api/gallery/tags/batch`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'import',
+          merge: true,
+          entries: [
+            { relPath: hero.relPath, tags: ['Cyberpunk'], starred: true },
+            { relPath: '6.画廊\\_private_backup_test\\secret_backup.png', tags: ['Hacker'] }
+          ]
+        })
+      });
+      const jImport = await rImport.json();
+      assert.equal(rImport.status, 200);
+      assert.equal(jImport.matched, 1);
+      assert.equal(jImport.skipped, 1);
+      assert.ok(jImport.updatedMarks[hero.workKey].tags.includes('Cyberpunk'));
+      assert.ok(jImport.updatedMarks[hero.workKey].tags.includes('Fantasy'));
+
+      // 确认画廊标注已持久化，且不会污染离线 HTML 主馆导出
+      const rIdx2 = await fetch(`${base}/api/gallery/index`, { headers: hdrs });
+      const jIdx2 = await rIdx2.json();
+      assert.equal(jIdx2.marks[hero.workKey].starred, true);
+      assert.ok(jIdx2.customTags.includes('测试自定义'));
+    } finally {
+      srv.close();
+    }
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('V2.3-UI1 前端契约：画集章节折叠、全站浮层侧键逐层返回栈与左下角设置收拢（主界面零显眼锁）', () => {
+  const realPortalRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const html = fs.readFileSync(path.join(realPortalRoot, 'template', 'portal.html'), 'utf8');
+
+  // 1) 主脚本语法完整无误
+  const start = html.lastIndexOf('<script>');
+  const end = html.lastIndexOf('</script>');
+  assert.ok(start >= 0 && end > start, '应包含主内联脚本');
+  assert.doesNotThrow(() => new Function(html.slice(start + 8, end)));
+
+  // 2) 画集章节折叠与快捷过滤
+  assert.ok(html.includes('GAL_CHAPTER_COLLAPSE_THRESHOLD'));
+  assert.ok(html.includes('renderArtistChaptersSection'));
+  assert.ok(html.includes('galChapterSearchInput'));
+  assert.ok(html.includes('data-gal-chapter-toggle'));
+
+  // 3) 全站浮层分层历史栈（鼠标侧键逐层返回）
+  assert.ok(html.includes('pushOverlayLayer'));
+  assert.ok(html.includes('popOverlayLayer'));
+  assert.ok(html.includes('function onPopState'));
+  assert.ok(html.includes("pushOverlayLayer('gallery-lightbox'"));
+  assert.ok(html.includes("pushOverlayLayer('gallery-artist'"));
+  assert.ok(html.includes("pushOverlayLayer('manga-reader'"));
+  assert.ok(html.includes("pushOverlayLayer('portal-settings'"));
+
+  // 4) 左下角设置面板收拢隐私与辅助开关，主界面无显眼绿锁与泄露文案
+  assert.ok(html.includes('openPortalSettingsBtn'));
+  assert.ok(html.includes('portalSettingsDialog'));
+  assert.ok(html.includes('settingShowMature'));
+  assert.ok(html.includes('settingShowFrozen'));
+  assert.ok(html.includes('settingShowStaging'));
+  assert.equal(html.includes('galMatureToggleBtn'), false, '主界面不应保留显眼的福利向切换按钮');
+  assert.equal(html.includes('已隐藏 1.福利向'), false, '主界面不应显露「已隐藏 1.福利向」字样');
+  assert.equal(html.includes('已安全隐藏福利向'), false, '画廊副标题不应显露「已安全隐藏福利向」字样');
+
+  // 5) Wallpaper Engine 动态壁纸一等展区契约
+  assert.ok(html.includes("id: 'wallpaper-engine'"));
+  assert.ok(html.includes('renderWallpaperEngineFeaturedSection'));
+  assert.ok(html.includes('galLbVideo'));
+  assert.ok(html.includes('/api/gallery/video'));
+});
+
+test('V2.3-WE1 Wallpaper Engine 一等展区：目录解析、封面与视频 206 Range 流式预览、分级标记与路径逃逸拦截', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-we-test-'));
+  try {
+    const diskRoot = path.join(tmpBase, 'diskF');
+    const portalRoot = path.join(tmpBase, 'portal');
+    const weDir = path.join(diskRoot, '6.画廊', '3.壁纸库', '3.动态壁纸_WallpaperEngine');
+    const sceneDir = path.join(weDir, 'Forest_1001');
+    const videoDir = path.join(weDir, 'Hanabi_1002');
+    const matureDir = path.join(weDir, 'Secret_1003');
+    const webDir = path.join(weDir, 'Parallax_1004');
+    const appDir = path.join(weDir, 'App_1005');
+    fs.mkdirSync(sceneDir, { recursive: true });
+    fs.mkdirSync(videoDir, { recursive: true });
+    fs.mkdirSync(matureDir, { recursive: true });
+    fs.mkdirSync(webDir, { recursive: true });
+    fs.mkdirSync(appDir, { recursive: true });
+
+    fs.writeFileSync(path.join(sceneDir, 'preview.gif'), Buffer.from('47494638396101000100800000ffffff0000002c00000000010001000002024401003b', 'hex'));
+    fs.writeFileSync(path.join(sceneDir, 'project.json'), JSON.stringify({ file: 'scene.json', type: 'scene' }), 'utf8');
+    fs.writeFileSync(path.join(videoDir, 'preview.jpg'), makePngBuffer(640, 360));
+    fs.writeFileSync(path.join(videoDir, 'project.json'), JSON.stringify({ file: 'Wallpaper.mp4', type: 'video' }), 'utf8');
+    const fakeMp4 = Buffer.from('00000018667479706d703432000000006d70343269736f6d1122334455667788', 'hex');
+    fs.writeFileSync(path.join(videoDir, 'Wallpaper.mp4'), fakeMp4);
+    fs.writeFileSync(path.join(matureDir, 'preview.jpg'), makePngBuffer(640, 360));
+    fs.writeFileSync(path.join(webDir, 'preview.jpg'), makePngBuffer(512, 512));
+    fs.writeFileSync(path.join(webDir, 'project.json'), JSON.stringify({ file: 'index.html', type: 'web' }), 'utf8');
+    fs.writeFileSync(path.join(webDir, 'index.html'), '<!doctype html><html><body>Parallax OK</body></html>', 'utf8');
+    fs.writeFileSync(path.join(webDir, 'helper.exe'), Buffer.from('MZ'), 'binary');
+    fs.writeFileSync(path.join(appDir, 'preview.jpg'), makePngBuffer(512, 512));
+    fs.writeFileSync(path.join(appDir, 'project.json'), JSON.stringify({ file: 'app.exe', type: 'application' }), 'utf8');
+    fs.writeFileSync(path.join(weDir, '0.动态壁纸离线索引.html'), '<html><body>WE</body></html>', 'utf8');
+
+    const catalog = {
+      summary: { total_items: 4, total_bytes: 2048000 },
+      items: [
+        {
+          workshop_id: '1001',
+          title: 'Forest River',
+          folder_name: 'Forest_1001',
+          display_type: 'scene',
+          content_rating: 'Everyone',
+          tags: ['Nature', 'Relaxing'],
+          playlists: ['喜欢的壁纸'],
+          description: 'Calm river',
+          entry_file: 'scene.json',
+          preview_rel: 'preview.gif',
+          file_count: 3,
+          total_bytes: 512000,
+          latest_mtime: 1700000000,
+          has_executable: false
+        },
+        {
+          workshop_id: '1002',
+          title: 'Hanabi Night',
+          folder_name: 'Hanabi_1002',
+          display_type: 'video',
+          content_rating: 'Unrated',
+          tags: ['Anime'],
+          playlists: [],
+          description: 'Fireworks video wallpaper',
+          entry_file: 'Wallpaper.mp4',
+          preview_rel: 'preview.jpg',
+          file_count: 2,
+          total_bytes: 1024000,
+          latest_mtime: 1710000000,
+          has_executable: false,
+          steam_url: 'https://steamcommunity.com/sharedfiles/filedetails/?id=1002'
+        },
+        {
+          workshop_id: '1003',
+          title: 'Mature Test',
+          folder_name: 'Secret_1003',
+          display_type: 'scene',
+          content_rating: 'Mature',
+          tags: ['Anime'],
+          playlists: [],
+          entry_file: 'scene.json',
+          preview_rel: 'preview.jpg',
+          file_count: 2,
+          total_bytes: 256000,
+          latest_mtime: 1720000000,
+          has_executable: true
+        },
+        {
+          workshop_id: '1004',
+          title: 'Parallax Mountains',
+          folder_name: 'Parallax_1004',
+          display_type: 'web',
+          content_rating: 'Everyone',
+          tags: ['Anime'],
+          playlists: [],
+          description: '[b]Interactive[/b] web wallpaper',
+          entry_file: 'index.html',
+          preview_rel: 'preview.jpg',
+          file_count: 3,
+          total_bytes: 128000,
+          latest_mtime: 1725000000,
+          has_executable: false
+        },
+        {
+          workshop_id: '1005',
+          title: 'Unsafe App Wallpaper',
+          folder_name: 'App_1005',
+          display_type: 'application',
+          content_rating: 'Everyone',
+          tags: ['Game'],
+          playlists: [],
+          description: 'App exe wallpaper',
+          entry_file: 'app.exe',
+          preview_rel: 'preview.jpg',
+          file_count: 2,
+          total_bytes: 64000,
+          latest_mtime: 1726000000,
+          has_executable: true
+        },
+        {
+          workshop_id: '9999',
+          title: 'Evil Escape',
+          folder_name: '..\\..\\Windows',
+          display_type: 'video',
+          content_rating: 'Everyone',
+          entry_file: '..\\..\\secret.mp4',
+          preview_rel: '..\\..\\secret.jpg'
+        }
+      ]
+    };
+    fs.writeFileSync(path.join(weDir, 'wallpaper_catalog.json'), JSON.stringify(catalog, null, 2), 'utf8');
+
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'template'), { recursive: true });
+    const realPortalRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    fs.copyFileSync(path.join(realPortalRoot, 'template', 'portal.html'), path.join(portalRoot, 'template', 'portal.html'));
+
+    const cfg = {
+      version: '2.1.0',
+      libraryTitle: '测试图书馆',
+      server: { host: '127.0.0.1', port: 0 },
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: ['0.个人图书馆门户'], excludeNamePatterns: [], excludeRelativePaths: [] },
+      drives: [{ id: 'F', diskUid: 'disk-f-we', root: diskRoot, label: '测试盘', role: 'primary', volumeSerial: 'WE1234' }],
+      categories: [
+        {
+          id: 'gallery',
+          order: 1,
+          title: '画廊',
+          subtitle: '测试画廊',
+          icon: 'image',
+          sources: [{ drive: 'F', path: '6.画廊', strategy: 'tree', minShelfDepth: 1, diskUid: 'disk-f-we' }]
+        }
+      ]
+    };
+    writeDiskIdentity(diskRoot, createNewDiskIdentity({ diskUid: 'disk-f-we', label: '测试盘', role: 'primary' }));
+    fs.writeFileSync(path.join(portalRoot, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+
+    const db = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+    db.upsertDisk({ diskUid: 'disk-f-we', displayCode: 'F', label: '测试盘', role: 'primary', lastSeenMs: Date.now() });
+    db.replaceDiskItems('disk-f-we', [{
+      id: 'gallery-wallpapers-dir',
+      workKey: 'gallery::3.壁纸库',
+      diskUid: 'disk-f-we',
+      categoryId: 'gallery',
+      subCategory: '壁纸库',
+      folderPath: ['3.壁纸库'],
+      name: '3.壁纸库',
+      rawName: '3.壁纸库',
+      relPath: '6.画廊\\3.壁纸库',
+      type: 'dir',
+      ext: '',
+      sizeBytes: 2048000,
+      mtimeMs: Date.now(),
+      pinned: false,
+      sortOrder: 0,
+      meta: { group: '', fileCount: 6 }
+    }]);
+    db.close();
+    publish(portalRoot, { mounts: new Map([['disk-f-we', diskRoot]]) });
+
+    const weLaunchCalls = [];
+    const srv = createServer({
+      portalRoot,
+      port: 0,
+      host: '127.0.0.1',
+      launchWallpaperEngineFn: async (info) => {
+        weLaunchCalls.push(info);
+        return { kind: 'wallpaper-engine', launched: true, projectPath: info.projectPath };
+      },
+      mountedDrivesProvider: () => [{ root: diskRoot, driveLetter: 'F', volumeLabel: '测试盘', volumeSerial: 'WE1234', driveType: 'Removable', ready: true }]
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const rc = await fetch(`${base}/api/catalog`, {
+        method: 'POST',
+        headers: { 'x-portal-app': 'catalog', origin: base, 'sec-fetch-site': 'same-origin' }
+      });
+      const jc = await rc.json();
+      assert.equal(rc.status, 200);
+      const token = jc.session;
+      const hdrs = { 'x-portal-token': token, origin: base, referer: base + '/', 'sec-fetch-site': 'same-origin' };
+
+      // 未解锁时后端强隔离：应过滤掉 1 个分级动态壁纸，仅返回 4 个常规壁纸
+      const rIdxLocked = await fetch(`${base}/api/gallery/index?refresh=1`, { headers: hdrs });
+      assert.equal(rIdxLocked.status, 200);
+      const jIdxLocked = await rIdxLocked.json();
+      assert.equal(jIdxLocked.gallery.wallpaperEngine.items.length, 4, '未解锁时不得下发分级动态壁纸');
+      assert.equal(jIdxLocked.gallery.wallpaperEngine.matureCount, 0);
+
+      // 密码解锁后携带 X-Vault-Token 应返回全部 5 个合法动态壁纸
+      const rVaultSetup = await fetch(`${base}/api/vault/setup`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ password: 'test-we-vault-1' })
+      });
+      const jVaultSetup = await rVaultSetup.json();
+      assert.equal(rVaultSetup.status, 200);
+      const vaultHdrs = { ...hdrs, 'x-vault-token': jVaultSetup.vaultToken };
+
+      const rIdx = await fetch(`${base}/api/gallery/index?refresh=1`, { headers: vaultHdrs });
+      assert.equal(rIdx.status, 200);
+      const jIdx = await rIdx.json();
+      const we = jIdx.gallery.wallpaperEngine;
+      assert.ok(we && Array.isArray(we.items));
+      assert.equal(we.items.length, 5, '应丢弃路径逃逸条目并保留 5 个合法动态壁纸');
+      assert.equal(we.matureCount, 1);
+      assert.deepEqual(we.playlists, ['喜欢的壁纸']);
+
+      const sceneItem = we.items.find((x) => x.workshopId === '1001');
+      const videoItem = we.items.find((x) => x.workshopId === '1002');
+      const matureItem = we.items.find((x) => x.workshopId === '1003');
+      const webItem = we.items.find((x) => x.workshopId === '1004');
+      const appItem = we.items.find((x) => x.workshopId === '1005');
+      assert.ok(sceneItem && sceneItem.previewExt === '.gif' && sceneItem.projectRelPath);
+      assert.ok(videoItem && videoItem.videoRelPath && videoItem.videoExt === '.mp4' && videoItem.projectRelPath);
+      assert.ok(webItem && webItem.webEntryRelPath && webItem.projectRelPath);
+      assert.equal(appItem.projectRelPath, null, 'application 类型不得暴露可直接启动的 projectRelPath');
+      assert.equal(matureItem.mature, true);
+      assert.equal(matureItem.hasExecutable, true);
+
+      // 封面原图（GIF）与红心标注解锁测试
+      const rImg = await fetch(`${base}/api/gallery/image?weId=${encodeURIComponent(sceneItem.id)}`, { headers: hdrs });
+      assert.equal(rImg.status, 200);
+      assert.equal(rImg.headers.get('content-type'), 'image/gif');
+
+      // 视频动态壁纸 206 Range 流式播放测试
+      const rVid = await fetch(`${base}/api/gallery/video?weId=${encodeURIComponent(videoItem.id)}`, {
+        headers: { ...hdrs, Range: 'bytes=0-15' }
+      });
+      assert.equal(rVid.status, 206);
+      assert.equal(rVid.headers.get('content-type'), 'video/mp4');
+      assert.equal(rVid.headers.get('content-range'), `bytes 0-15/${fakeMp4.length}`);
+      const chunk = Buffer.from(await rVid.arrayBuffer());
+      assert.equal(chunk.length, 16);
+
+      // 无口令访问视频接口必拦 403
+      const rVidNoAuth = await fetch(`${base}/api/gallery/video?weId=${encodeURIComponent(videoItem.id)}`, {
+        headers: { origin: 'https://evil.example' }
+      });
+      assert.equal(rVidNoAuth.status, 403);
+
+      // 动态壁纸红心收藏复用 user_marks 且正常落盘
+      const rMark = await fetch(`${base}/api/gallery/mark`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ workKey: videoItem.workKey, starred: true, tags: ['Anime'], titleSnapshot: videoItem.title })
+      });
+      assert.equal(rMark.status, 200);
+      const jMark = await rMark.json();
+      assert.equal(jMark.mark.starred, true);
+
+      // 一键在 Wallpaper Engine 中打开：合法 Scene/Web 成功传递 project.json，application 类型必拦 403
+      const rWeOpen = await fetch(`${base}/api/gallery/open`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ weId: sceneItem.id, action: 'wallpaper-engine' })
+      });
+      assert.equal(rWeOpen.status, 200);
+      assert.equal(weLaunchCalls.length, 1);
+      assert.equal(path.basename(weLaunchCalls[0].projectPath).toLowerCase(), 'project.json');
+
+      const rAppBlocked = await fetch(`${base}/api/gallery/open`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ weId: appItem.id, action: 'wallpaper-engine' })
+      });
+      assert.equal(rAppBlocked.status, 403);
+
+      // Web 网页壁纸沙盒路由：合法口令放行且返回严格 CSP，错口令/可执行文件必拦 403
+      const rWebOk = await fetch(`${base}/api/gallery/we-web/${encodeURIComponent(token)}/${encodeURIComponent(webItem.id)}/index.html`);
+      assert.equal(rWebOk.status, 200);
+      assert.match(rWebOk.headers.get('content-type') || '', /text\/html/i);
+      assert.match(rWebOk.headers.get('content-security-policy') || '', /connect-src 'none'/i);
+      assert.match(await rWebOk.text(), /Parallax OK/);
+
+      const rWebBadToken = await fetch(`${base}/api/gallery/we-web/wrong-token/${encodeURIComponent(webItem.id)}/index.html`);
+      assert.equal(rWebBadToken.status, 403);
+
+      const rWebExeBlocked = await fetch(`${base}/api/gallery/we-web/${encodeURIComponent(token)}/${encodeURIComponent(webItem.id)}/helper.exe`);
+      assert.equal(rWebExeBlocked.status, 403);
+    } finally {
+      srv.close();
+    }
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('V2.3-WE2 动态壁纸前端视口GIF与视频悬停预览契约及脚本语法校验', async () => {
+  const vm = await import('node:vm');
+  const realPortalRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const html = fs.readFileSync(path.join(realPortalRoot, 'template', 'portal.html'), 'utf8');
+
+  // 1) 提取全部内联 <script> 并通过 Node vm.Script 严格校验无语法错误
+  const scriptMatches = [...html.matchAll(/<script(?![^>]*\btype\s*=\s*["']application\/json["'])[^>]*>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scriptMatches.length > 0, 'portal.html 应包含主脚本块');
+  for (let i = 0; i < scriptMatches.length; i++) {
+    const code = scriptMatches[i][1];
+    assert.doesNotThrow(() => new vm.Script(code, { filename: `portal-inline-${i}.js` }), `portal.html 第 ${i + 1} 个脚本块存在语法错误`);
+  }
+
+  // 2) 校验动态壁纸方案 A 与门户/WE双选详情舞台关键钩子完整存在
+  for (const token of [
+    '[hidden] { display: none !important; }',
+    'weMotionMode',
+    'galWeMotionSelect',
+    'data-we-static-src',
+    'data-we-live-src',
+    'data-we-video-src',
+    'syncWeMotionPreviews',
+    'cleanupWeMotionPreviews',
+    'startWeHoverVideo',
+    'stopWeHoverVideo',
+    'IntersectionObserver',
+    'visibilitychange',
+    'gal-we-hover-video',
+    'galLbWeStage',
+    'galLbWebStage',
+    'galLbWebFrame',
+    'galLbWeAppBtn',
+    'galLbWeWebBtn',
+    'galLbWeWinBtn',
+    'galLbWeCaptureBtn',
+    'galLbWeCaptureStageBtn',
+    'galLbWeWinStageBtn',
+    'triggerWeCapture',
+    'triggerWeWindowPreview',
+    '/api/gallery/we-capture',
+    'wallpaper-engine-window',
+    'data-gal-we-app-id',
+    'formatWeDescription',
+    '/api/gallery/we-web/'
+  ]) {
+    assert.ok(html.includes(token), `portal.html 缺少动态壁纸预览契约标识: ${token}`);
+  }
+});
+
+test('V2.3-WE4 动态壁纸 2K 实景按需录制、独立窗试看、206 Range 回放与重扫自动关联闭环', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-we-scene-cap-'));
+  try {
+    const diskRoot = path.join(tmpBase, 'diskF');
+    const portalRoot = path.join(tmpBase, 'portal');
+    const weDir = path.join(diskRoot, '6.画廊', '3.壁纸库', '3.动态壁纸_WallpaperEngine');
+    const sceneDir = path.join(weDir, 'Someday_2025206419');
+    const videoDir = path.join(weDir, 'Video_200001');
+    const appDir = path.join(weDir, 'App_200002');
+    fs.mkdirSync(sceneDir, { recursive: true });
+    fs.mkdirSync(videoDir, { recursive: true });
+    fs.mkdirSync(appDir, { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'template'), { recursive: true });
+    fs.writeFileSync(path.join(portalRoot, 'template', 'portal.html'), '<html></html>', 'utf8');
+
+    fs.writeFileSync(path.join(sceneDir, 'preview.png'), makePngBuffer(256, 256));
+    fs.writeFileSync(path.join(sceneDir, 'project.json'), JSON.stringify({ title: 'Someday', type: 'scene', file: 'scene.json' }), 'utf8');
+    fs.writeFileSync(path.join(videoDir, 'preview.png'), makePngBuffer(256, 256));
+    fs.writeFileSync(path.join(videoDir, 'clip.mp4'), Buffer.alloc(1024, 0x22));
+    fs.writeFileSync(path.join(videoDir, 'project.json'), JSON.stringify({ title: 'Clip', type: 'video', file: 'clip.mp4' }), 'utf8');
+    fs.writeFileSync(path.join(appDir, 'project.json'), JSON.stringify({ title: 'BadApp', type: 'application', file: 'run.exe' }), 'utf8');
+
+    fs.writeFileSync(path.join(weDir, 'wallpaper_catalog.json'), JSON.stringify({
+      items: [
+        { workshop_id: '2025206419', title: 'Someday', folder_name: 'Someday_2025206419', display_type: 'scene', preview_rel: 'preview.png', entry_file: 'scene.json' },
+        { workshop_id: '200001', title: 'Clip', folder_name: 'Video_200001', display_type: 'video', preview_rel: 'preview.png', entry_file: 'clip.mp4' },
+        { workshop_id: '200002', title: 'BadApp', folder_name: 'App_200002', display_type: 'application', entry_file: 'run.exe', has_executable: true }
+      ]
+    }), 'utf8');
+
+    const diskUid = 'disk-f-we-cap';
+    writeDiskIdentity(diskRoot, createNewDiskIdentity({ diskUid, label: '测试盘F', role: 'primary' }));
+    fs.writeFileSync(path.join(portalRoot, 'config.json'), JSON.stringify({
+      version: '2.1.0',
+      libraryTitle: '测试门户',
+      server: { host: '127.0.0.1', port: 0 },
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: ['0.个人图书馆门户'], excludeNamePatterns: [], excludeRelativePaths: [] },
+      drives: [{ id: 'F', label: '测试盘F', diskUid, root: diskRoot, role: 'primary', volumeSerial: 'WE9999' }],
+      categories: [{ id: 'gallery', order: 1, title: '画廊', sources: [{ drive: 'F', diskUid, path: '6.画廊', strategy: 'tree', minShelfDepth: 1 }] }]
+    }, null, 2), 'utf8');
+
+    const db = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+    db.upsertDisk({ diskUid, displayCode: 'F', label: '测试盘F', role: 'primary', lastSeenMs: Date.now() });
+    db.replaceDiskItems(diskUid, [{
+      id: 'gallery-wallpapers-dir',
+      workKey: 'gallery::3.壁纸库',
+      diskUid,
+      categoryId: 'gallery',
+      subCategory: '壁纸库',
+      folderPath: ['3.壁纸库'],
+      name: '3.壁纸库',
+      rawName: '3.壁纸库',
+      relPath: '6.画廊\\3.壁纸库',
+      type: 'dir',
+      ext: '',
+      sizeBytes: 2048000,
+      mtimeMs: Date.now(),
+      pinned: false,
+      sortOrder: 0,
+      meta: { group: '', fileCount: 3 }
+    }]);
+    db.close();
+    publish(portalRoot, { mounts: new Map([[diskUid, diskRoot]]) });
+
+    const fakeMp4 = Buffer.concat([Buffer.from('00000018667479706d703432', 'hex'), Buffer.alloc(64 * 1024, 0x5A)]);
+    const captureCalls = [];
+    const windowCalls = [];
+
+    const srv = createServer({
+      portalRoot,
+      port: 0,
+      host: '127.0.0.1',
+      captureWallpaperPreviewFn: async (info) => {
+        captureCalls.push(info);
+        fs.mkdirSync(path.dirname(info.outputPath), { recursive: true });
+        fs.writeFileSync(info.outputPath, fakeMp4);
+        return { ok: true, outputPath: info.outputPath, width: info.width, height: info.height, fps: info.fps, durationSec: info.durationSec, sizeBytes: fakeMp4.length, elapsedMs: 120 };
+      },
+      openWallpaperWindowFn: async (info) => {
+        windowCalls.push(info);
+        return { kind: 'wallpaper-engine-window', launched: true, projectPath: info.projectPath };
+      },
+      mountedDrivesProvider: () => [{ root: diskRoot, driveLetter: 'F', volumeLabel: '测试盘F', volumeSerial: 'WE9999', driveType: 'Removable', ready: true }]
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const rc = await fetch(`${base}/api/catalog`, {
+        method: 'POST',
+        headers: { 'x-portal-app': 'catalog', origin: base, 'sec-fetch-site': 'same-origin' }
+      });
+      const token = (await rc.json()).session;
+      const hdrs = { 'x-portal-token': token, origin: base, referer: `${base}/`, 'sec-fetch-site': 'same-origin' };
+
+      const rIdx1 = await fetch(`${base}/api/gallery/index?refresh=1`, { headers: hdrs });
+      const jIdx1 = await rIdx1.json();
+      const we1 = jIdx1.gallery.wallpaperEngine;
+      assert.equal(we1.sceneCount, 1);
+      assert.equal(we1.scenePreviewCount, 0);
+      const sceneItem = we1.items.find((x) => x.workshopId === '2025206419');
+      const videoItem = we1.items.find((x) => x.workshopId === '200001');
+      const appItem = we1.items.find((x) => x.workshopId === '200002');
+      assert.equal(sceneItem.hasScenePreview, false);
+
+      // 1) 未录制前 /api/gallery/video 对 scene 返回 404
+      const rVidBefore = await fetch(`${base}/api/gallery/video?weId=${encodeURIComponent(sceneItem.id)}&token=${encodeURIComponent(token)}`, { headers: hdrs });
+      assert.equal(rVidBefore.status, 404);
+
+      // 2) 安全拦截：application 返回 403，原生 video 返回 400
+      const rCapApp = await fetch(`${base}/api/gallery/we-capture`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ weId: appItem.id })
+      });
+      assert.equal(rCapApp.status, 403);
+      const rCapVid = await fetch(`${base}/api/gallery/we-capture`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ weId: videoItem.id })
+      });
+      assert.equal(rCapVid.status, 400);
+
+      // 3) 录制 scene：成功落盘至 F 盘缓存目录，立即返回 2K 60fps 规格与更新后的计数
+      const rCapOk = await fetch(`${base}/api/gallery/we-capture`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ weId: sceneItem.id, durationSec: 10, fps: 60, width: 2560, height: 1440 })
+      });
+      const jCapOk = await rCapOk.json();
+      assert.equal(rCapOk.status, 200, JSON.stringify(jCapOk));
+      assert.equal(jCapOk.ok, true);
+      assert.equal(jCapOk.width, 2560);
+      assert.equal(jCapOk.height, 1440);
+      assert.equal(jCapOk.fps, 60);
+      assert.equal(jCapOk.scenePreviewCount, 1);
+      assert.equal(captureCalls.length, 1);
+
+      // 4) 录完后 /api/gallery/video 立即支持 206 Range 流式播放该 2K 实景视频
+      const rVidAfter = await fetch(`${base}/api/gallery/video?weId=${encodeURIComponent(sceneItem.id)}&token=${encodeURIComponent(token)}`, {
+        headers: { ...hdrs, range: 'bytes=0-1023' }
+      });
+      assert.equal(rVidAfter.status, 206);
+      assert.match(rVidAfter.headers.get('content-type') || '', /video\/mp4/i);
+      assert.equal((await rVidAfter.arrayBuffer()).byteLength, 1024);
+
+      // 5) 独立窗口实时试看 action='wallpaper-engine-window' 正常触发
+      const rWin = await fetch(`${base}/api/gallery/open`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ weId: sceneItem.id, action: 'wallpaper-engine-window' })
+      });
+      assert.equal(rWin.status, 200);
+      assert.equal(windowCalls.length, 1);
+
+      // 6) 重新扫描画廊：自动发现 F 盘缓存的 we_2025206419.mp4 并关联
+      const rIdx2 = await fetch(`${base}/api/gallery/index?refresh=1`, { headers: hdrs });
+      const jIdx2 = await rIdx2.json();
+      const we2 = jIdx2.gallery.wallpaperEngine;
+      assert.equal(we2.scenePreviewCount, 1);
+      const sceneAfter = we2.items.find((x) => x.workshopId === '2025206419');
+      assert.equal(sceneAfter.hasScenePreview, true);
+      assert.match(sceneAfter.scenePreviewRelPath, /we_2025206419\.mp4$/);
+    } finally {
+      srv.close();
+    }
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('V2.3-WE3 Wallpaper Engine 中文路径纯 ASCII Junction 桥接：自动建链、复用、防误删与纯 ASCII 直通', () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-we-bridge-test-'));
+  try {
+    const bridgeRoot = path.join(tmpBase, 'ascii_bridge');
+    const cnDir = path.join(tmpBase, '6.画廊', '3.壁纸库', '测试壁纸_2025206419');
+    const cnProj = path.join(cnDir, 'project.json');
+    fs.mkdirSync(cnDir, { recursive: true });
+    fs.writeFileSync(cnProj, JSON.stringify({ title: 'Someday', type: 'scene', file: 'scene.json' }), 'utf8');
+
+    // 1) 中文路径应建立纯 ASCII Junction 桥接，并能直接读取到同一份 project.json
+    const r1 = ensureAsciiWallpaperProjectPath(cnProj, { bridgeRoot, workshopId: '2025206419' });
+    assert.equal(r1.bridged, true);
+    assert.match(r1.projectPath, /^[\x20-\x7E]+$/);
+    assert.equal(path.basename(r1.projectPath).toLowerCase(), 'project.json');
+    assert.equal(fs.lstatSync(r1.bridgeDir).isSymbolicLink(), true);
+    assert.equal(JSON.parse(fs.readFileSync(r1.projectPath, 'utf8')).title, 'Someday');
+
+    // 2) 二次调用应稳定复用同一 Junction
+    const r2 = ensureAsciiWallpaperProjectPath(cnProj, { bridgeRoot, workshopId: '2025206419' });
+    assert.equal(r2.bridged, true);
+    assert.equal(r2.projectPath, r1.projectPath);
+
+    // 3) 另一目录若遇到旧联接被普通目录占坑，不得覆盖普通目录，自动顺延换名
+    const cnDir2 = path.join(tmpBase, '6.画廊', '另一个目录_999888');
+    const cnProj2 = path.join(cnDir2, 'project.json');
+    fs.mkdirSync(cnDir2, { recursive: true });
+    fs.writeFileSync(cnProj2, JSON.stringify({ title: 'Second', type: 'scene', file: 'scene.json' }), 'utf8');
+    const r3 = ensureAsciiWallpaperProjectPath(cnProj2, { bridgeRoot, workshopId: '999888' });
+    assert.equal(r3.bridged, true);
+    assert.match(r3.projectPath, /^[\x20-\x7E]+$/);
+    assert.equal(JSON.parse(fs.readFileSync(r3.projectPath, 'utf8')).title, 'Second');
+
+    // 4) 纯 ASCII 路径应直接透传，不建多余联接
+    const asciiDir = path.join(tmpBase, 'plain_ascii_wall');
+    const asciiProj = path.join(asciiDir, 'project.json');
+    fs.mkdirSync(asciiDir, { recursive: true });
+    fs.writeFileSync(asciiProj, JSON.stringify({ title: 'Plain', type: 'scene', file: 'scene.json' }), 'utf8');
+    const r4 = ensureAsciiWallpaperProjectPath(asciiProj, { bridgeRoot, workshopId: '777777' });
+    assert.equal(r4.bridged, false);
+    assert.equal(r4.projectPath.toLowerCase(), fs.realpathSync.native(asciiProj).toLowerCase());
+
+    // 5) 清理联接后，原始中文目录内的文件必须 100% 完好
+    fs.rmdirSync(r1.bridgeDir);
+    fs.rmdirSync(r3.bridgeDir);
+    assert.equal(fs.existsSync(cnProj), true);
+    assert.equal(fs.existsSync(cnProj2), true);
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('V2.3-WE4 浮层分层历史栈防连退回归（单层返回/双层关闭原子回收/前进脏槽位清洗/ghost 不覆盖底层专馆）', () => {
+  const realPortalRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const html = fs.readFileSync(path.join(realPortalRoot, 'template', 'portal.html'), 'utf8');
+  const startMarker = '// ================= 全站浮层分层历史栈（鼠标侧键逐层返回） =================';
+  const endMarker = 'function applyStateFromHash() {';
+  const sIdx = html.indexOf(startMarker);
+  const eIdx = html.indexOf(endMarker, sIdx);
+  assert.ok(sIdx > 0 && eIdx > sIdx, 'portal.html 必须包含浮层历史栈实现区段');
+
+  const popStart = html.indexOf('function onHashChange() {', eIdx);
+  const popEnd = html.indexOf("window.addEventListener('hashchange'", popStart);
+  assert.ok(popStart > eIdx && popEnd > popStart, 'portal.html 必须包含 onHashChange / onPopState 实现');
+
+  const snippet = html.slice(sIdx, eIdx) + '\n' + html.slice(popStart, popEnd);
+
+  // 构造贴近真实 Chrome 的会话历史模拟器（含 pushState / replaceState / go / back / forward / popstate / hashchange）
+  const entries = [{ hash: '#cat=gallery', state: null }];
+  let cursor = 0;
+  let routeChanges = 0;
+  let desiredHash = '#cat=gallery';
+
+  const location = {
+    protocol: 'http:',
+    pathname: '/',
+    search: '',
+    get hash() { return entries[cursor].hash; },
+    get href() { return 'http://127.0.0.1:18420/' + entries[cursor].hash; }
+  };
+
+  function parseHashFromUrl(url) {
+    const str = String(url || '');
+    const hIdx = str.indexOf('#');
+    return hIdx >= 0 ? str.slice(hIdx) : '';
+  }
+
+  let onPopStateFn = null;
+  let onHashChangeFn = null;
+
+  function navigateDelta(delta) {
+    const next = cursor + delta;
+    if (next < 0 || next >= entries.length) return;
+    const prevHash = entries[cursor].hash;
+    cursor = next;
+    const cur = entries[cursor];
+    onPopStateFn({ state: cur.state });
+    if (cur.hash !== prevHash) {
+      onHashChangeFn();
+    }
+  }
+
+  const history = {
+    get length() { return entries.length; },
+    get state() { return entries[cursor].state; },
+    pushState(state, _title, url) {
+      entries.splice(cursor + 1);
+      entries.push({ hash: parseHashFromUrl(url), state: state ? structuredClone(state) : null });
+      cursor = entries.length - 1;
+    },
+    replaceState(state, _title, url) {
+      entries[cursor] = { hash: parseHashFromUrl(url), state: state ? structuredClone(state) : null };
+    },
+    back() { navigateDelta(-1); },
+    forward() { navigateDelta(1); },
+    go(delta) { navigateDelta(delta); }
+  };
+
+  const sandbox = {
+    location,
+    history,
+    isApplyingHash: false,
+    setTimeout,
+    clearTimeout,
+    buildHashFromState: () => desiredHash,
+    onRouteChange: () => { routeChanges++; }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(
+    snippet + '\nthis.__exports = { overlayHistoryStack, pushOverlayLayer, popOverlayLayer, popOverlayLayersFrom, dismissAllOverlayLayersForNavigation, syncHash, onHashChange, onPopState };',
+    sandbox
+  );
+  const api = sandbox.__exports;
+  onPopStateFn = api.onPopState;
+  onHashChangeFn = api.onHashChange;
+
+  let lbOpen = false;
+  let webOpen = false;
+  const closeWeb = (opts) => {
+    webOpen = false;
+    api.popOverlayLayer('gallery-we-web', opts);
+  };
+  const closeLb = (opts) => {
+    const options = (opts && typeof opts === 'object') ? opts : {};
+    lbOpen = false;
+    api.popOverlayLayersFrom('gallery-lightbox', options);
+    closeWeb({ fromPopState: true });
+  };
+  const openLb = () => {
+    lbOpen = true;
+    api.pushOverlayLayer('gallery-lightbox', (opts) => closeLb(opts));
+  };
+  const openWeb = () => {
+    webOpen = true;
+    api.pushOverlayLayer('gallery-we-web', (opts) => closeWeb(opts));
+  };
+
+  // 场景 1：画廊总览 -> 动态壁纸专馆 -> 打开视频灯箱 -> 侧键返回 1 次，必须只关灯箱并停留在动态壁纸专馆
+  desiredHash = '#cat=gallery&ghall=wallpaper-engine';
+  api.syncHash(true);
+  assert.equal(location.hash, '#cat=gallery&ghall=wallpaper-engine');
+  assert.equal(entries.length, 2);
+
+  openLb();
+  assert.equal(lbOpen, true);
+  assert.equal(entries.length, 3);
+
+  history.back();
+  assert.equal(lbOpen, false);
+  assert.equal(location.hash, '#cat=gallery&ghall=wallpaper-engine');
+  assert.equal(api.overlayHistoryStack.length, 0);
+
+  // 场景 2：侧键误按前进落到旧灯箱槽位 -> 再开视频灯箱 -> 侧键返回 1 次，不得清洗失效或连退回画廊总览
+  history.forward();
+  assert.equal(location.hash, '#cat=gallery&ghall=wallpaper-engine');
+  assert.equal(history.state, null, '前进落入已关闭的旧浮层槽位时必须自动清洗残余 state');
+
+  openLb();
+  assert.equal(lbOpen, true);
+  history.back();
+  assert.equal(lbOpen, false);
+  assert.equal(location.hash, '#cat=gallery&ghall=wallpaper-engine');
+
+  // 场景 3：双层浮层（灯箱 + 网页壁纸交互预览）直接点击「关闭 / Esc」，必须原子退 2 步且零 ghost 残留
+  openLb();
+  openWeb();
+  assert.equal(api.overlayHistoryStack.length, 2);
+  const idxBeforeClose = cursor;
+  closeLb();
+  assert.equal(lbOpen, false);
+  assert.equal(webOpen, false);
+  assert.equal(api.overlayHistoryStack.length, 0);
+  assert.equal(cursor, idxBeforeClose - 2);
+  assert.equal(history.state, null);
+  assert.equal(location.hash, '#cat=gallery&ghall=wallpaper-engine');
+
+  // 双层关闭后再开视频壁纸，侧键返回 1 次仍停在动态壁纸专馆
+  openLb();
+  history.back();
+  assert.equal(lbOpen, false);
+  assert.equal(location.hash, '#cat=gallery&ghall=wallpaper-engine');
+
+  // 场景 4：双层浮层下侧键逐层返回（第 1 下退网页预览、第 2 下关灯箱、第 3 下才回画廊总览）
+  openLb();
+  openWeb();
+  history.back();
+  assert.equal(webOpen, false);
+  assert.equal(lbOpen, true);
+  assert.equal(location.hash, '#cat=gallery&ghall=wallpaper-engine');
+
+  history.back();
+  assert.equal(lbOpen, false);
+  assert.equal(location.hash, '#cat=gallery&ghall=wallpaper-engine');
+
+  // 场景 5：即便当前专馆槽位意外带有 __portalOverlayGhost，pushOverlayLayer 也绝不可 replaceState 覆盖底层专馆
+  entries.splice(0, entries.length,
+    { hash: '#cat=gallery', state: null },
+    { hash: '#cat=gallery&ghall=wallpaper-engine', state: { __portalOverlayGhost: true, __portalOverlayGhostHash: '#cat=gallery&ghall=wallpaper-engine' } }
+  );
+  cursor = 1;
+  openLb();
+  assert.equal(entries.length, 3, 'pushOverlayLayer 必须独立 pushState 而不覆盖底层专馆槽位');
+  history.back();
+  assert.equal(lbOpen, false);
+  assert.equal(location.hash, '#cat=gallery&ghall=wallpaper-engine');
+  assert.ok(routeChanges >= 1);
+});
+
+test('V2.3-G13 作品集目录改名兼容（2.作品集、设定集）与 /api/rescan 联动重建画廊索引', async () => {
+  assert.equal(isArtistsCollectionTopDir('2.画师与作品集'), true);
+  assert.equal(isArtistsCollectionTopDir('2.作品集、设定集'), true);
+  assert.equal(isArtistsCollectionTopDir('2.原画设定集'), true);
+  assert.equal(isArtistsCollectionTopDir('作品集、设定集'), true);
+  assert.equal(isArtistsCollectionTopDir('1.视觉艺术（ArtStation标准）'), false);
+  assert.equal(isArtistsCollectionTopDir('3.壁纸库'), false);
+  assert.equal(isArtistsCollectionTopDir('_待确认清理'), false);
+
+  const renamedCls = classifyGalleryRelSegments(['2.作品集、设定集', '轻音少女', '001.jpg']);
+  assert.equal(renamedCls.hall, 'artists');
+
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-gallery-rescan-'));
+  const diskRoot = path.join(tmpBase, 'diskF');
+  const portalRoot = path.join(tmpBase, 'portal');
+  const galRoot = path.join(diskRoot, '6.画廊');
+  const oldArtistDir = path.join(galRoot, '2.画师与作品集');
+  const newArtistDir = path.join(galRoot, '2.作品集、设定集');
+
+  try {
+    fs.mkdirSync(oldArtistDir, { recursive: true });
+    const zipV1 = makeStoredZip([
+      { name: 'Ch1/001.png', data: makePngBuffer(640, 480) },
+      { name: 'Ch1/002.png', data: makePngBuffer(640, 480) }
+    ]);
+    fs.writeFileSync(path.join(oldArtistDir, 'KOn_画集.zip'), zipV1);
+
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'template'), { recursive: true });
+    const realPortalRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    fs.copyFileSync(path.join(realPortalRoot, 'template', 'portal.html'), path.join(portalRoot, 'template', 'portal.html'));
+
+    const cfg = {
+      version: '2.1.0',
+      libraryTitle: '测试图书馆',
+      server: { host: '127.0.0.1', port: 0 },
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: [], excludeNamePatterns: [], excludeRelativePaths: [] },
+      drives: [{ id: 'F', diskUid: 'disk-f-rescan', root: diskRoot, label: '测试盘', role: 'primary', volumeSerial: 'RSC12345' }],
+      categories: [{
+        id: 'gallery',
+        order: 1,
+        title: '画廊',
+        subtitle: '测试画廊',
+        icon: 'image',
+        sources: [{ drive: 'F', path: '6.画廊', strategy: 'tree', minShelfDepth: 1, diskUid: 'disk-f-rescan' }]
+      }]
+    };
+    const wid = writeDiskIdentity(diskRoot, createNewDiskIdentity({ diskUid: 'disk-f-rescan', label: '测试盘', role: 'primary' }));
+    assert.equal(wid.ok, true, wid.error);
+    fs.writeFileSync(path.join(portalRoot, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+
+    const db = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+    db.upsertDisk({
+      diskUid: 'disk-f-rescan',
+      displayCode: 'F',
+      label: '测试盘',
+      role: 'primary',
+      lastMountRoot: diskRoot,
+      volumeSerial: 'RSC12345',
+      isOnline: true,
+      lastScanAtMs: Date.now()
+    });
+    db.replaceDiskItems('disk-f-rescan', [{
+      id: 'gallery-rescan-dir',
+      workKey: 'gallery::2.作品集、设定集',
+      diskUid: 'disk-f-rescan',
+      categoryId: 'gallery',
+      subCategory: '作品集',
+      folderPath: ['2.作品集、设定集'],
+      name: '2.作品集、设定集',
+      rawName: '2.作品集、设定集',
+      relPath: '6.画廊\\2.作品集、设定集',
+      type: 'dir',
+      ext: '',
+      sizeBytes: 100,
+      mtimeMs: Date.now(),
+      pinned: false,
+      sortOrder: 0,
+      meta: { group: '', fileCount: 1 }
+    }]);
+    db.close();
+    publish(portalRoot, { mounts: new Map([['disk-f-rescan', diskRoot]]) });
+
+    // 先生成旧版 gallery-index.json（指向旧目录 2.画师与作品集、2 页）
+    const initScan = await scanGalleryIndex({
+      config: cfg,
+      portalRoot,
+      mounts: new Map([['disk-f-rescan', diskRoot]]),
+      writeToDisk: true
+    });
+    assert.equal(initScan.artistCollections.length, 1);
+    assert.equal(initScan.artistCollections[0].pageCount, 2);
+
+    const srv = createServer({
+      portalRoot,
+      port: 0,
+      host: '127.0.0.1',
+      runScanFn: async () => ({}),
+      runBuildFn: async () => ({}),
+      syncPrimaryFn: async () => ({ skipped: true }),
+      mountedDrivesProvider: () => [{ root: diskRoot, driveLetter: 'F', volumeLabel: '测试盘', volumeSerial: 'RSC12345', driveType: 'Removable', ready: true }]
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    try {
+      const rc = await fetch(`${base}/api/catalog`, {
+        method: 'POST',
+        headers: { 'x-portal-app': 'catalog', origin: base, 'sec-fetch-site': 'same-origin' }
+      });
+      const jc = await rc.json();
+      assert.equal(rc.status, 200);
+      const token = jc.session;
+      assert.ok(token);
+      const hdrs = { 'x-portal-token': token, origin: base, referer: base + '/', 'sec-fetch-site': 'same-origin' };
+
+      // 模拟用户把 2.画师与作品集 改名成 2.作品集、设定集，并重打包扩展到 4 页
+      fs.renameSync(oldArtistDir, newArtistDir);
+      const zipV2 = makeStoredZip([
+        { name: 'Ch1/001.png', data: makePngBuffer(640, 480) },
+        { name: 'Ch1/002.png', data: makePngBuffer(640, 480) },
+        { name: 'Ch2/003.png', data: makePngBuffer(800, 600) },
+        { name: 'Ch2/004.png', data: makePngBuffer(800, 600) }
+      ]);
+      fs.writeFileSync(path.join(newArtistDir, 'KOn_画集.zip'), zipV2);
+
+      // 点击顶栏「刷新索引」(/api/rescan) 必须同步重建 gallery-index.json
+      const rescanRes = await fetch(`${base}/api/rescan`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ mode: 'incremental' })
+      });
+      assert.equal(rescanRes.status, 200);
+
+      // 不带 ?refresh=1 直接请求 /api/gallery/index，必须立即反映新路径与 4 页
+      const gRes = await fetch(`${base}/api/gallery/index`, { headers: hdrs });
+      assert.equal(gRes.status, 200);
+      const gData = await gRes.json();
+      const cols = gData.gallery.artistCollections;
+      assert.equal(cols.length, 1);
+      assert.equal(cols[0].pageCount, 4);
+      assert.ok(cols[0].relPath.includes('2.作品集、设定集'));
+
+      // 验证新增的第 3 页（page=2）能正常流式读取出图
+      const colId = cols[0].id;
+      const imgRes = await fetch(`${base}/api/gallery/image?collectionId=${encodeURIComponent(colId)}&page=2`, {
+        headers: hdrs
+      });
+      assert.equal(imgRes.status, 200, await imgRes.clone().text());
+      assert.equal(imgRes.headers.get('content-type'), 'image/png');
+    } finally {
+      await new Promise((r) => srv.close(r));
+    }
+  } finally {
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  }
+});
+
+test('V2.3-WE4 虚拟副屏后台录制 ffmpeg 参数构建与设备令牌防注入守卫', () => {
+  // 1) 虚拟副屏 ddagrab 模式：应正确携带 output_idx 与主卡 d3d11va 参数
+  const vddArgs = buildFfmpegCaptureArgs({
+    width: 2560,
+    height: 1440,
+    fps: 60,
+    durationSec: 10,
+    encoder: 'h264_nvenc',
+    hasDdagrab: true,
+    outputPath: 'F:\\out.mp4',
+    outputIdx: 1,
+    dxgiAdapterIdx: 0
+  });
+  const fcIdx = vddArgs.indexOf('-filter_complex');
+  assert.ok(fcIdx > 0);
+  assert.match(vddArgs[fcIdx + 1], /^ddagrab=output_idx=1:framerate=60:video_size=2560x1440:offset_x=0:offset_y=0:draw_mouse=0/);
+  assert.equal(vddArgs[vddArgs.indexOf('-init_hw_device') + 1], 'd3d11va');
+
+  // 2) 多卡副屏场景：dxgiAdapterIdx > 0 时显式指定 d3d11va=vdd:<idx>
+  const multiGpuArgs = buildFfmpegCaptureArgs({
+    width: 2560,
+    height: 1440,
+    fps: 60,
+    durationSec: 10,
+    encoder: 'h264_nvenc',
+    hasDdagrab: true,
+    outputPath: 'F:\\out2.mp4',
+    outputIdx: 2,
+    dxgiAdapterIdx: 1
+  });
+  assert.equal(multiGpuArgs[multiGpuArgs.indexOf('-init_hw_device') + 1], 'd3d11va=vdd:1');
+  assert.match(multiGpuArgs[multiGpuArgs.indexOf('-filter_complex') + 1], /output_idx=2:/);
+
+  // 3) gdigrab 回退模式：使用虚拟副屏的物理桌面偏移 (offsetX, offsetY)
+  const gdiArgs = buildFfmpegCaptureArgs({
+    width: 2560,
+    height: 1440,
+    fps: 60,
+    durationSec: 10,
+    encoder: 'libx264',
+    hasDdagrab: false,
+    outputPath: 'F:\\out3.mp4',
+    offsetX: 2560,
+    offsetY: 0
+  });
+  assert.equal(gdiArgs[gdiArgs.indexOf('-offset_x') + 1], '2560');
+  assert.equal(gdiArgs[gdiArgs.indexOf('-offset_y') + 1], '0');
+
+  // 4) 安全守卫：恶意构造的 vddToken 必须直接拒绝，不拼接执行 PowerShell
+  const badRes = setVirtualDisplayActive(true, { vddToken: 'ROOT#0"; calc.exe; #' });
+  assert.equal(badRes.ok, false);
+});

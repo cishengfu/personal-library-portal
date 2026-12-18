@@ -1,0 +1,1185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>个人图书馆 · PDF 全屏阅读器</title>
+  <link rel="icon" href="/favicon.ico?v=mc-bookshelf-1" sizes="16x16 20x20 24x24 32x32 40x40 48x48" />
+  <link rel="icon" type="image/png" sizes="256x256" href="/favicon-256.png?v=mc-bookshelf-1" />
+  <link rel="icon" type="image/png" sizes="64x64" href="data:image/png;base64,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" />
+  <style>
+    :root {
+      --bg: #141210;
+      --bar: rgba(24, 21, 18, 0.96);
+      --panel: #1C1915;
+      --border: rgba(237, 230, 218, 0.14);
+      --text: #EDE6DA;
+      --muted: #B4A899;
+      --accent: #D7755C;
+      --accent-deep: #8E3A2B;
+      --font-sans: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+    }
+    .pv-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+    .pv-topbar {
+      height: 50px;
+      padding: 0 14px;
+      background: var(--bar);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .pv-left, .pv-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .pv-title {
+      font-family: var(--font-serif);
+      font-size: 14.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 320px;
+    }
+    .pv-meta-pill {
+      font-size: 11px;
+      color: var(--muted);
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(237, 230, 218, 0.12);
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .pv-btn {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(237, 230, 218, 0.18);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+    .pv-btn:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.14);
+      border-color: rgba(237, 230, 218, 0.36);
+    }
+    .pv-btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+    .pv-btn.is-active {
+      background: rgba(215, 117, 92, 0.24);
+      border-color: rgba(215, 117, 92, 0.65);
+      color: #FFD9CE;
+    }
+    .pv-btn.is-accent {
+      background: var(--accent-deep);
+      border-color: #A84A38;
+      color: #FFFBF7;
+    }
+    .pv-btn.is-accent:hover:not(:disabled) {
+      background: #A54534;
+    }
+    .pv-zoom-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .pv-zoom-group .pv-btn {
+      padding: 0 8px;
+      font-variant-numeric: tabular-nums;
+    }
+    .pv-workspace {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      position: relative;
+      overflow: hidden;
+    }
+    .pv-outline {
+      width: 280px;
+      max-width: 82vw;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .pv-outline[hidden] { display: none; }
+    .pv-outline-head {
+      padding: 10px 12px;
+      border-bottom: 1px solid rgba(237, 230, 218, 0.1);
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .pv-outline-list {
+      flex: 1;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .pv-outline-item {
+      width: 100%;
+      text-align: left;
+      padding: 7px 10px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #DDD4C7;
+      font-size: 12.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .pv-outline-item:hover { background: rgba(255, 255, 255, 0.08); }
+    .pv-outline-item.is-active {
+      background: rgba(215, 117, 92, 0.2);
+      border-color: rgba(215, 117, 92, 0.5);
+      color: #FFD9CE;
+      font-weight: 600;
+    }
+    .pv-outline-title {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pv-outline-pg {
+      font-size: 11px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+    .pv-stage {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: auto;
+      overscroll-behavior: contain;
+      padding: 12px;
+      outline: none;
+    }
+    .pv-stage.is-scrollable {
+      align-items: flex-start;
+    }
+    .pv-stage.is-manga {
+      user-select: none;
+    }
+    .pv-spread {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      margin: auto;
+    }
+    .pv-spread.is-rtl {
+      flex-direction: row-reverse;
+    }
+    .pv-page-slot {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #fff;
+      box-shadow: 0 6px 26px rgba(0, 0, 0, 0.5);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .pv-page-canvas {
+      display: block;
+    }
+    .pv-split-viewport {
+      position: relative;
+      overflow: hidden;
+      background: #fff;
+      box-shadow: 0 6px 26px rgba(0, 0, 0, 0.5);
+      border-radius: 2px;
+    }
+    .pv-split-viewport .pv-page-canvas {
+      display: block;
+      transform: translateX(0);
+    }
+    .pv-split-viewport.is-right-half .pv-page-canvas {
+      transform: translateX(-50%);
+    }
+    .pv-text-layer {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      line-height: 1;
+      user-select: text;
+      -webkit-user-select: text;
+      z-index: 2;
+      pointer-events: auto;
+    }
+    .pv-text-layer span {
+      position: absolute;
+      white-space: pre;
+      color: transparent;
+      transform-origin: 0% 0%;
+      cursor: text;
+    }
+    .pv-text-layer ::selection {
+      background: rgba(215, 117, 92, 0.35);
+      color: transparent;
+    }
+    .pv-click-zone {
+      position: fixed;
+      top: 50px;
+      bottom: 48px;
+      width: 24%;
+      cursor: pointer;
+      z-index: 5;
+      display: flex;
+      align-items: center;
+      opacity: 0;
+      transition: opacity 160ms ease;
+    }
+    .pv-click-zone:hover { opacity: 1; }
+    .pv-click-zone.zone-left { left: 0; justify-content: flex-start; padding-left: 16px; }
+    .pv-click-zone.zone-right { right: 0; justify-content: flex-end; padding-right: 16px; }
+    .pv-zone-pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(20, 17, 14, 0.8);
+      border: 1px solid rgba(237, 230, 218, 0.22);
+      color: var(--text);
+      font-size: 12px;
+      pointer-events: none;
+    }
+    .pv-card {
+      max-width: 460px;
+      padding: 24px;
+      border-radius: 12px;
+      background: #211D19;
+      border: 1px solid rgba(237, 230, 218, 0.16);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .pv-card h3 { margin: 0; font-family: var(--font-serif); font-size: 17px; }
+    .pv-card p { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.6; }
+    .pv-bottombar {
+      height: 48px;
+      padding: 0 16px;
+      background: var(--bar);
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .pv-slider-wrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      max-width: 720px;
+    }
+    .pv-slider-wrap input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent);
+    }
+    .pv-page-jump {
+      width: 58px;
+      height: 26px;
+      padding: 0 6px;
+      border-radius: 5px;
+      border: 1px solid rgba(237, 230, 218, 0.22);
+      background: #24201B;
+      color: var(--text);
+      text-align: center;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      outline: none;
+    }
+    .pv-page-label {
+      color: var(--text);
+      font-weight: 600;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .pv-hint {
+      white-space: nowrap;
+      color: #8E8273;
+      font-size: 11.5px;
+    }
+    @media (max-width: 980px) {
+      .pv-hint, .pv-meta-pill { display: none; }
+      .pv-title { max-width: 180px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="pv-shell">
+    <header class="pv-topbar">
+      <div class="pv-left">
+        <button id="pvOutlineBtn" class="pv-btn" type="button" title="展开/收起 PDF 书签目录 (T)">目录</button>
+        <span id="pvTitle" class="pv-title">PDF 全屏阅读器</span>
+        <span id="pvMetaPill" class="pv-meta-pill">Range 分片按页加载</span>
+      </div>
+      <div class="pv-right">
+        <button id="pvModeBtn" class="pv-btn" type="button" title="切换漫画翻页模式 / 文档阅读模式 (M)">文档模式</button>
+        <button id="pvLayoutBtn" class="pv-btn" type="button" title="切换单页 / 双页显示 (D)">单页</button>
+        <button id="pvDirBtn" class="pv-btn" type="button" title="切换日漫右开 / 国漫左开 (R)">日漫右开</button>
+        <button id="pvCoverBtn" class="pv-btn" type="button" title="双页跨页对齐微调：封面单独成页">封面单页</button>
+        <button id="pvSplitBtn" class="pv-btn" type="button" title="单页模式下宽图自动拆半页逐页翻阅 (S)">宽图拆页</button>
+        <div id="pvZoomGroup" class="pv-zoom-group">
+          <button id="pvZoomOutBtn" class="pv-btn" type="button" title="缩小 (-)">-</button>
+          <button id="pvZoomResetBtn" class="pv-btn" type="button" title="重置为 100% (0)">100%</button>
+          <button id="pvZoomInBtn" class="pv-btn" type="button" title="放大 (+)">+</button>
+        </div>
+        <button id="pvFitBtn" class="pv-btn" type="button" title="切换适应窗口 / 适应宽度">适应窗口</button>
+      </div>
+    </header>
+
+    <div class="pv-workspace">
+      <aside id="pvOutlineDrawer" class="pv-outline" hidden>
+        <div class="pv-outline-head">
+          <span id="pvOutlineTitle">书签目录</span>
+          <button id="pvOutlineCloseBtn" class="pv-btn" type="button" style="height:24px;padding:0 6px;">收起</button>
+        </div>
+        <div id="pvOutlineList" class="pv-outline-list"></div>
+      </aside>
+      <main id="pvStage" class="pv-stage" tabindex="0">
+        <div class="pv-card">
+          <h3>正在初始化本地离线 PDF.js 渲染器…</h3>
+          <p>走二进制 206 Range 按页分片读取，绝不把大文件整本吃进内存。</p>
+        </div>
+      </main>
+    </div>
+
+    <footer class="pv-bottombar">
+      <div class="pv-slider-wrap">
+        <button id="pvPrevBtn" class="pv-btn" type="button">上一页</button>
+        <input id="pvSlider" type="range" min="1" max="1" value="1" aria-label="页码进度条" />
+        <button id="pvNextBtn" class="pv-btn" type="button">下一页</button>
+        <input id="pvPageInput" class="pv-page-jump" type="number" min="1" value="1" title="输入页码后回车直跳" />
+        <span id="pvPageLabel" class="pv-page-label">0 / 0 页</span>
+      </div>
+      <span id="pvHint" class="pv-hint">← 上一页 · → 下一页 · 滚轮翻页 · D 双页 · M 切模式 · +/- 缩放 · T 目录</span>
+    </footer>
+  </div>
+
+  <script>
+    (async () => {
+      const qs = new URLSearchParams(window.location.search);
+      const ticket = (qs.get('ticket') || '').trim();
+      const WIDE_RATIO = 1.1;
+
+      const $title = document.getElementById('pvTitle');
+      const $metaPill = document.getElementById('pvMetaPill');
+      const $outlineBtn = document.getElementById('pvOutlineBtn');
+      const $outlineDrawer = document.getElementById('pvOutlineDrawer');
+      const $outlineCloseBtn = document.getElementById('pvOutlineCloseBtn');
+      const $outlineTitle = document.getElementById('pvOutlineTitle');
+      const $outlineList = document.getElementById('pvOutlineList');
+      const $modeBtn = document.getElementById('pvModeBtn');
+      const $layoutBtn = document.getElementById('pvLayoutBtn');
+      const $dirBtn = document.getElementById('pvDirBtn');
+      const $coverBtn = document.getElementById('pvCoverBtn');
+      const $splitBtn = document.getElementById('pvSplitBtn');
+      const $zoomGroup = document.getElementById('pvZoomGroup');
+      const $zoomOutBtn = document.getElementById('pvZoomOutBtn');
+      const $zoomResetBtn = document.getElementById('pvZoomResetBtn');
+      const $zoomInBtn = document.getElementById('pvZoomInBtn');
+      const $fitBtn = document.getElementById('pvFitBtn');
+      const $stage = document.getElementById('pvStage');
+      const $prevBtn = document.getElementById('pvPrevBtn');
+      const $nextBtn = document.getElementById('pvNextBtn');
+      const $slider = document.getElementById('pvSlider');
+      const $pageInput = document.getElementById('pvPageInput');
+      const $pageLabel = document.getElementById('pvPageLabel');
+      const $hint = document.getElementById('pvHint');
+
+      function esc(s) {
+        return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      }
+      function formatBytes(n) {
+        if (!n || n <= 0) return '0 B';
+        const u = ['B', 'KB', 'MB', 'GB'];
+        let i = 0; let v = n;
+        while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+        return (v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + ' ' + u[i];
+      }
+
+      if (!ticket) {
+        $stage.innerHTML = '<div class="pv-card"><h3>缺少有效 PDF 访问票据</h3><p>请从个人图书馆门户内点击「新标签全屏」进入此阅读页。</p></div>';
+        return;
+      }
+
+      const initMode = qs.get('mode') === 'manga' ? 'manga' : 'doc';
+      const initDir = qs.get('dir') === 'ltr' ? 'ltr' : (initMode === 'manga' ? 'rtl' : 'ltr');
+      const rawLayout = qs.get('layout') || '';
+      const initLayout = (rawLayout === 'double-rtl' || rawLayout === 'double-ltr') ? rawLayout : 'single';
+      const initPageNum = Math.max(1, Number(qs.get('page')) || 1);
+
+      const state = {
+        mode: initMode,
+        layout: initMode === 'doc' ? 'single' : initLayout,
+        readDir: initDir,
+        coverSingle: qs.get('cover') !== '0',
+        splitWide: qs.get('split') !== '0',
+        fit: qs.get('fit') === 'width' ? 'width' : 'height',
+        zoom: 1,
+        useManualZoom: false,
+        outlineOpen: false,
+        outlineItems: [],
+        pdfDoc: null,
+        transport: null,
+        numPages: 0,
+        pageIndex: initPageNum - 1,
+        anchorPageIdx: initPageNum - 1,
+        currentSpread: [],
+        subHalf: 0,
+        preferSecondHalf: false,
+        pageDims: new Map(),
+        activeRenderTasks: [],
+        renderSeq: 0,
+        lastWheelAt: 0,
+        fileSize: 0
+      };
+
+      function isDoubleLayout() {
+        return state.layout === 'double-rtl' || state.layout === 'double-ltr';
+      }
+
+      function computeSpread(pageIdx, totalPages, layout, coverSingle, pageDims) {
+        if (totalPages <= 0) return [];
+        const clamped = Math.max(0, Math.min(totalPages - 1, pageIdx));
+        if (layout !== 'double-rtl' && layout !== 'double-ltr') return [clamped];
+        const isWide = (idx) => Boolean(pageDims.get(idx)?.isWide);
+        if (isWide(clamped)) return [clamped];
+        if (coverSingle && clamped === 0) return [0];
+        let i = coverSingle ? 1 : 0;
+        while (i < totalPages) {
+          if (isWide(i)) {
+            if (i === clamped) return [i];
+            i += 1;
+            continue;
+          }
+          if (i + 1 < totalPages && !isWide(i + 1)) {
+            if (clamped === i || clamped === i + 1) return [i, i + 1];
+            i += 2;
+          } else {
+            if (clamped === i) return [i];
+            i += 1;
+          }
+        }
+        return [clamped];
+      }
+
+      function updateUrlState() {
+        try {
+          const u = new URL(window.location.href);
+          u.searchParams.set('page', String(state.pageIndex + 1));
+          u.searchParams.set('mode', state.mode);
+          u.searchParams.set('layout', state.layout);
+          u.searchParams.set('dir', state.readDir);
+          window.history.replaceState(null, '', u.toString());
+        } catch {}
+      }
+
+      function updateControls() {
+        const isManga = state.mode === 'manga';
+        const isDouble = isDoubleLayout();
+        const isRtl = state.readDir !== 'ltr';
+        $modeBtn.textContent = isManga ? '漫画模式' : '文档模式';
+        $modeBtn.classList.toggle('is-active', isManga);
+        $layoutBtn.textContent = isDouble ? (isRtl ? '右开双页' : '左开双页') : '单页';
+        $layoutBtn.classList.toggle('is-active', isDouble);
+        $dirBtn.style.display = isManga || isDouble ? 'inline-flex' : 'none';
+        $dirBtn.textContent = isRtl ? '日漫右开' : '国漫左开';
+        $dirBtn.classList.toggle('is-active', !isRtl);
+        $coverBtn.style.display = isDouble ? 'inline-flex' : 'none';
+        $coverBtn.classList.toggle('is-active', state.coverSingle);
+        $splitBtn.style.display = (isManga && !isDouble) ? 'inline-flex' : 'none';
+        $splitBtn.classList.toggle('is-active', state.splitWide);
+        $zoomGroup.style.display = !isManga ? 'inline-flex' : 'none';
+        $zoomResetBtn.textContent = state.useManualZoom ? Math.round(state.zoom * 100) + '%' : (state.fit === 'width' ? '适宽' : '适窗');
+        $fitBtn.textContent = state.fit === 'width' ? '适应宽度' : '适应窗口';
+        $fitBtn.classList.toggle('is-active', !state.useManualZoom && state.fit === 'width');
+        $outlineBtn.classList.toggle('is-active', state.outlineOpen);
+        $outlineDrawer.hidden = !state.outlineOpen;
+        $stage.classList.toggle('is-manga', isManga);
+
+        if (state.numPages > 0) {
+          const spread = state.currentSpread.length ? state.currentSpread : [state.pageIndex];
+          const firstInfo = state.pageDims.get(spread[0]);
+          const isSplit = isManga && !isDouble && state.splitWide && Boolean(firstInfo?.isWide);
+          let label = '';
+          if (spread.length === 2) {
+            label = '第 ' + (spread[0] + 1) + '-' + (spread[1] + 1) + ' / ' + state.numPages + ' 页';
+          } else if (isSplit) {
+            const right = isRtl ? state.subHalf === 0 : state.subHalf === 1;
+            label = '第 ' + (spread[0] + 1) + ' / ' + state.numPages + ' 页 · ' + (right ? '右半' : '左半');
+          } else {
+            label = '第 ' + (spread[0] + 1) + ' / ' + state.numPages + ' 页';
+          }
+          $pageLabel.textContent = label;
+          $slider.max = String(state.numPages);
+          $slider.value = String(spread[0] + 1);
+          $pageInput.max = String(state.numPages);
+          $pageInput.value = String(spread[0] + 1);
+          const atFirst = spread[0] <= 0 && (!isSplit || state.subHalf <= 0);
+          const atLast = spread[spread.length - 1] >= state.numPages - 1 && (!isSplit || state.subHalf >= 1);
+          $prevBtn.disabled = atFirst;
+          $nextBtn.disabled = atLast;
+        }
+        if (state.transport && state.fileSize > 0) {
+          $metaPill.textContent = '文件 ' + formatBytes(state.fileSize) + ' · 分片已读 ' + formatBytes(state.transport.bytesFetched);
+        }
+        $hint.textContent = isManga
+          ? '← 上一页 · → 下一页 · 滚轮翻页 · D 切双页 · R 切右/左开 · S 宽图拆页 · M 切文档'
+          : '←/→ 翻页 · 滚轮翻页 · +/- 缩放 · 0 重置 · D 双页 · T 书签目录 · M 切漫画';
+      }
+
+      function cancelActiveRenders() {
+        for (const t of state.activeRenderTasks) {
+          try { t.cancel(); } catch {}
+        }
+        state.activeRenderTasks = [];
+      }
+
+      async function ensurePageDim(pIdx) {
+        if (state.pageDims.has(pIdx)) return state.pageDims.get(pIdx);
+        const page = await state.pdfDoc.getPage(pIdx + 1);
+        const vp = page.getViewport({ scale: 1 });
+        const info = { w: vp.width, h: vp.height, isWide: (vp.width / vp.height) >= WIDE_RATIO };
+        state.pageDims.set(pIdx, info);
+        return info;
+      }
+
+      async function renderTextOverlay(page, viewport, container) {
+        try {
+          const tc = await page.getTextContent();
+          if (!tc || !Array.isArray(tc.items) || tc.items.length === 0) return;
+          const layer = document.createElement('div');
+          layer.className = 'pv-text-layer';
+          const frag = document.createDocumentFragment();
+          for (const item of tc.items) {
+            if (!item.str) continue;
+            const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
+            const fontH = Math.hypot(tx[2], tx[3]) || Math.hypot(tx[0], tx[1]) || 12;
+            const span = document.createElement('span');
+            span.textContent = item.str;
+            span.style.left = tx[4].toFixed(2) + 'px';
+            span.style.top = (tx[5] - fontH * 0.85).toFixed(2) + 'px';
+            span.style.fontSize = fontH.toFixed(2) + 'px';
+            const angle = Math.atan2(tx[1], tx[0]);
+            if (Math.abs(angle) > 0.01) {
+              span.style.transform = 'rotate(' + angle.toFixed(4) + 'rad)';
+            }
+            frag.appendChild(span);
+          }
+          layer.appendChild(frag);
+          container.appendChild(layer);
+        } catch {}
+      }
+
+      function prefetchNeighbors(anchorIdx) {
+        if (!state.pdfDoc || state.numPages <= 1) return;
+        const offsets = isDoubleLayout() ? [1, 2, -1] : [1, -1];
+        for (const off of offsets) {
+          const p = anchorIdx + off;
+          if (p >= 0 && p < state.numPages && !state.pageDims.has(p)) {
+            state.pdfDoc.getPage(p + 1).then((pg) => {
+              const vp = pg.getViewport({ scale: 1 });
+              state.pageDims.set(p, { w: vp.width, h: vp.height, isWide: (vp.width / vp.height) >= WIDE_RATIO });
+            }).catch(() => {});
+          }
+        }
+      }
+
+      async function renderCurrentPages() {
+        if (!state.pdfDoc || state.numPages <= 0) return;
+        const mySeq = ++state.renderSeq;
+        cancelActiveRenders();
+
+        const p0 = Math.max(0, Math.min(state.numPages - 1, state.pageIndex));
+        await ensurePageDim(p0);
+        if (mySeq !== state.renderSeq) return;
+        if (isDoubleLayout() && p0 + 1 < state.numPages) {
+          await ensurePageDim(p0 + 1);
+          if (mySeq !== state.renderSeq) return;
+        }
+        if (isDoubleLayout() && p0 - 1 >= 0 && !state.pageDims.has(p0 - 1)) {
+          await ensurePageDim(p0 - 1);
+          if (mySeq !== state.renderSeq) return;
+        }
+
+        const spread = computeSpread(p0, state.numPages, state.layout, state.coverSingle, state.pageDims);
+        if (spread.length === 2) {
+          await Promise.all(spread.map((idx) => ensurePageDim(idx)));
+          if (mySeq !== state.renderSeq) return;
+          const d0 = state.pageDims.get(spread[0]);
+          const d1 = state.pageDims.get(spread[1]);
+          if ((d0 && d0.isWide) || (d1 && d1.isWide)) {
+            const keep = state.anchorPageIdx === spread[1] ? spread[1] : spread[0];
+            spread.length = 0;
+            spread.push(keep);
+          }
+        }
+
+        state.currentSpread = spread.slice();
+        state.pageIndex = spread[0];
+        const isManga = state.mode === 'manga';
+        const isDouble = spread.length === 2;
+        const firstInfo = state.pageDims.get(spread[0]);
+        const isSplit = isManga && !isDouble && state.splitWide && Boolean(firstInfo?.isWide);
+        if (isSplit && state.preferSecondHalf) {
+          state.subHalf = 1;
+          state.preferSecondHalf = false;
+        } else if (!isSplit) {
+          state.subHalf = 0;
+          state.preferSecondHalf = false;
+        }
+
+        updateControls();
+        updateUrlState();
+
+        const stageRect = $stage.getBoundingClientRect();
+        const availW = Math.max(320, stageRect.width - 28);
+        const availH = Math.max(320, stageRect.height - 28);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        const spreadEl = document.createElement('div');
+        spreadEl.className = 'pv-spread' + (state.layout === 'double-rtl' ? ' is-rtl' : '');
+
+        let anyOverflowH = false;
+        const pageSlots = [];
+        for (const pIdx of spread) {
+          const info = state.pageDims.get(pIdx);
+          let cssScale = 1;
+          if (!isManga && state.useManualZoom) {
+            const baseFitW = Math.min(availW, 1120) / info.w;
+            cssScale = Math.max(0.25, Math.min(4.0, baseFitW * state.zoom));
+          } else if (isSplit) {
+            const halfW = info.w / 2;
+            if (state.fit === 'width') {
+              cssScale = Math.min(availW, 1120) / halfW;
+            } else {
+              cssScale = Math.min(availW / halfW, availH / info.h);
+            }
+          } else if (isDouble) {
+            const maxSlotW = (availW - 10) / 2;
+            cssScale = state.fit === 'width'
+              ? (Math.min(maxSlotW, 640) / info.w)
+              : Math.min(maxSlotW / info.w, availH / info.h);
+          } else {
+            cssScale = state.fit === 'width'
+              ? (Math.min(availW, 1160) / info.w)
+              : Math.min(availW / info.w, availH / info.h);
+          }
+          const cssW = Math.max(120, Math.round(info.w * cssScale));
+          const cssH = Math.max(120, Math.round(info.h * cssScale));
+          if (cssH > availH + 6 || cssW > availW + 6) anyOverflowH = true;
+
+          const canvas = document.createElement('canvas');
+          canvas.className = 'pv-page-canvas';
+          canvas.style.width = cssW + 'px';
+          canvas.style.height = cssH + 'px';
+
+          let slotWrapper;
+          if (isSplit) {
+            const showingRight = state.readDir !== 'ltr' ? state.subHalf === 0 : state.subHalf === 1;
+            slotWrapper = document.createElement('div');
+            slotWrapper.className = 'pv-split-viewport ' + (showingRight ? 'is-right-half' : 'is-left-half');
+            slotWrapper.style.width = Math.round(cssW / 2) + 'px';
+            slotWrapper.style.height = cssH + 'px';
+            slotWrapper.appendChild(canvas);
+          } else {
+            slotWrapper = document.createElement('div');
+            slotWrapper.className = 'pv-page-slot';
+            slotWrapper.style.width = cssW + 'px';
+            slotWrapper.style.height = cssH + 'px';
+            slotWrapper.appendChild(canvas);
+          }
+          spreadEl.appendChild(slotWrapper);
+          pageSlots.push({ pIdx, cssScale, cssW, cssH, canvas, slotWrapper });
+        }
+
+        $stage.classList.toggle('is-scrollable', anyOverflowH);
+        $stage.innerHTML = '';
+        if (isManga) {
+          const leftZone = document.createElement('div');
+          leftZone.className = 'pv-click-zone zone-left';
+          leftZone.innerHTML = '<span class="pv-zone-pill">上一页</span>';
+          leftZone.addEventListener('click', () => stepPage(-1));
+          const rightZone = document.createElement('div');
+          rightZone.className = 'pv-click-zone zone-right';
+          rightZone.innerHTML = '<span class="pv-zone-pill">下一页</span>';
+          rightZone.addEventListener('click', () => stepPage(1));
+          $stage.appendChild(leftZone);
+          $stage.appendChild(spreadEl);
+          $stage.appendChild(rightZone);
+        } else {
+          $stage.appendChild(spreadEl);
+        }
+        $stage.scrollTop = 0;
+
+        for (const item of pageSlots) {
+          if (mySeq !== state.renderSeq) return;
+          const page = await state.pdfDoc.getPage(item.pIdx + 1);
+          if (mySeq !== state.renderSeq) return;
+          const maxPixels = 4096 * 4096;
+          let effDpr = dpr;
+          if (item.cssW * effDpr * item.cssH * effDpr > maxPixels) {
+            effDpr = Math.max(1, Math.sqrt(maxPixels / (item.cssW * item.cssH)));
+          }
+          const renderViewport = page.getViewport({ scale: item.cssScale * effDpr });
+          const cssViewport = page.getViewport({ scale: item.cssScale });
+          item.canvas.width = Math.max(1, Math.floor(renderViewport.width));
+          item.canvas.height = Math.max(1, Math.floor(renderViewport.height));
+          const ctx = item.canvas.getContext('2d', { alpha: false });
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, item.canvas.width, item.canvas.height);
+          const task = page.render({ canvasContext: ctx, viewport: renderViewport });
+          state.activeRenderTasks.push(task);
+          try {
+            await task.promise;
+          } catch (err) {
+            if (err && err.name === 'RenderingCancelledException') return;
+            throw err;
+          }
+          if (mySeq !== state.renderSeq) return;
+          if (!isManga && !isSplit) {
+            renderTextOverlay(page, cssViewport, item.slotWrapper);
+          }
+        }
+        updateControls();
+        prefetchNeighbors(spread[spread.length - 1]);
+      }
+
+      function stepPage(delta) {
+        if (!state.pdfDoc || state.numPages <= 0) return;
+        const isManga = state.mode === 'manga';
+        const isDouble = isDoubleLayout();
+        const spread = state.currentSpread.length ? state.currentSpread : [state.pageIndex];
+        if (isManga && !isDouble && state.splitWide) {
+          const info = state.pageDims.get(spread[0]);
+          if (info && info.isWide) {
+            if (delta > 0 && state.subHalf === 0) {
+              state.subHalf = 1;
+              renderCurrentPages();
+              return;
+            }
+            if (delta < 0 && state.subHalf === 1) {
+              state.subHalf = 0;
+              renderCurrentPages();
+              return;
+            }
+          }
+        }
+        if (delta > 0) {
+          const next = spread[spread.length - 1] + 1;
+          if (next < state.numPages) {
+            state.pageIndex = next;
+            state.anchorPageIdx = next;
+            state.subHalf = 0;
+            state.preferSecondHalf = false;
+            renderCurrentPages();
+          }
+        } else {
+          const prev = spread[0] - 1;
+          if (prev >= 0) {
+            state.pageIndex = prev;
+            state.anchorPageIdx = prev;
+            if (isManga && !isDouble && state.splitWide) {
+              const pi = state.pageDims.get(prev);
+              state.subHalf = pi && pi.isWide ? 1 : 0;
+              state.preferSecondHalf = !pi;
+            } else {
+              state.subHalf = 0;
+              state.preferSecondHalf = false;
+            }
+            renderCurrentPages();
+          }
+        }
+      }
+
+      async function resolveOutlinePageIndex(dest) {
+        try {
+          let resolved = dest;
+          if (typeof dest === 'string') resolved = await state.pdfDoc.getDestination(dest);
+          if (Array.isArray(resolved) && resolved[0]) {
+            if (typeof resolved[0] === 'number') return resolved[0];
+            return await state.pdfDoc.getPageIndex(resolved[0]);
+          }
+        } catch {}
+        return -1;
+      }
+
+      async function loadOutline() {
+        try {
+          const outline = await state.pdfDoc.getOutline();
+          if (!Array.isArray(outline) || outline.length === 0) {
+            $outlineTitle.textContent = '书签目录（无内嵌目录）';
+            $outlineList.innerHTML = '<div style="padding:14px 10px;color:#8E8273;font-size:12px;line-height:1.6;">此 PDF 未包含内嵌书签目录，可直接通过底部进度条或页码框快速跳转。</div>';
+            return;
+          }
+          const flat = [];
+          const walk = (nodes, depth) => {
+            for (const n of nodes) {
+              if (!n) continue;
+              flat.push({ title: String(n.title || '未命名章节').trim(), dest: n.dest, depth });
+              if (Array.isArray(n.items) && n.items.length > 0 && flat.length < 400) {
+                walk(n.items, depth + 1);
+              }
+            }
+          };
+          walk(outline, 0);
+          state.outlineItems = flat;
+          $outlineTitle.textContent = '书签目录（' + flat.length + ' 项）';
+          $outlineList.innerHTML = flat.map((it, idx) =>
+            '<button type="button" class="pv-outline-item" data-ol-idx="' + idx + '" style="padding-left:' + (10 + Math.min(4, it.depth) * 14) + 'px">' +
+              '<span class="pv-outline-title" title="' + esc(it.title) + '">' + esc(it.title) + '</span>' +
+            '</button>'
+          ).join('');
+        } catch {
+          $outlineTitle.textContent = '书签目录（读取失败）';
+        }
+      }
+
+      $outlineBtn.addEventListener('click', () => {
+        state.outlineOpen = !state.outlineOpen;
+        updateControls();
+        renderCurrentPages();
+      });
+      $outlineCloseBtn.addEventListener('click', () => {
+        state.outlineOpen = false;
+        updateControls();
+        renderCurrentPages();
+      });
+      $outlineList.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-ol-idx]');
+        if (!btn) return;
+        const item = state.outlineItems[Number(btn.dataset.olIdx)];
+        if (!item) return;
+        const pIdx = await resolveOutlinePageIndex(item.dest);
+        if (pIdx >= 0 && pIdx < state.numPages) {
+          state.pageIndex = pIdx;
+          state.anchorPageIdx = pIdx;
+          state.subHalf = 0;
+          state.preferSecondHalf = false;
+          renderCurrentPages();
+        }
+      });
+      $modeBtn.addEventListener('click', () => {
+        state.mode = state.mode === 'manga' ? 'doc' : 'manga';
+        if (state.mode === 'doc') {
+          state.layout = 'single';
+          state.subHalf = 0;
+        }
+        renderCurrentPages();
+      });
+      $layoutBtn.addEventListener('click', () => {
+        if (isDoubleLayout()) {
+          state.layout = 'single';
+          state.subHalf = 0;
+        } else {
+          state.layout = state.readDir === 'ltr' ? 'double-ltr' : 'double-rtl';
+          state.useManualZoom = false;
+        }
+        renderCurrentPages();
+      });
+      $dirBtn.addEventListener('click', () => {
+        state.readDir = state.readDir === 'ltr' ? 'rtl' : 'ltr';
+        if (isDoubleLayout()) {
+          state.layout = state.readDir === 'ltr' ? 'double-ltr' : 'double-rtl';
+        }
+        renderCurrentPages();
+      });
+      $coverBtn.addEventListener('click', () => {
+        state.coverSingle = !state.coverSingle;
+        renderCurrentPages();
+      });
+      $splitBtn.addEventListener('click', () => {
+        state.splitWide = !state.splitWide;
+        state.subHalf = 0;
+        renderCurrentPages();
+      });
+      $fitBtn.addEventListener('click', () => {
+        state.useManualZoom = false;
+        state.fit = state.fit === 'width' ? 'height' : 'width';
+        renderCurrentPages();
+      });
+      $zoomInBtn.addEventListener('click', () => {
+        state.useManualZoom = true;
+        state.zoom = Math.min(3.5, Math.round((state.zoom + 0.2) * 100) / 100);
+        renderCurrentPages();
+      });
+      $zoomOutBtn.addEventListener('click', () => {
+        state.useManualZoom = true;
+        state.zoom = Math.max(0.5, Math.round((state.zoom - 0.2) * 100) / 100);
+        renderCurrentPages();
+      });
+      $zoomResetBtn.addEventListener('click', () => {
+        state.useManualZoom = false;
+        state.zoom = 1;
+        renderCurrentPages();
+      });
+      $prevBtn.addEventListener('click', () => stepPage(-1));
+      $nextBtn.addEventListener('click', () => stepPage(1));
+      $slider.addEventListener('input', () => {
+        const p = Math.max(1, Math.min(state.numPages || 1, Number($slider.value) || 1));
+        $pageLabel.textContent = '第 ' + p + ' / ' + state.numPages + ' 页';
+        $pageInput.value = String(p);
+      });
+      $slider.addEventListener('change', () => {
+        const p = Math.max(1, Math.min(state.numPages || 1, Number($slider.value) || 1));
+        state.pageIndex = p - 1;
+        state.anchorPageIdx = p - 1;
+        state.subHalf = 0;
+        renderCurrentPages();
+      });
+      $pageInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          const p = Math.max(1, Math.min(state.numPages || 1, Number($pageInput.value) || 1));
+          state.pageIndex = p - 1;
+          state.anchorPageIdx = p - 1;
+          state.subHalf = 0;
+          $pageInput.blur();
+          renderCurrentPages();
+        }
+      });
+
+      $stage.addEventListener('wheel', (e) => {
+        if (e.ctrlKey) return;
+        if (Math.abs(e.deltaY) < 4 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        const hasVScroll = ($stage.scrollHeight - $stage.clientHeight) > 8;
+        if (hasVScroll) {
+          if (e.deltaY > 0 && ($stage.scrollTop + $stage.clientHeight) < ($stage.scrollHeight - 6)) return;
+          if (e.deltaY < 0 && $stage.scrollTop > 6) return;
+        }
+        e.preventDefault();
+        const now = Date.now();
+        if (now - state.lastWheelAt < 140) return;
+        state.lastWheelAt = now;
+        stepPage(e.deltaY > 0 ? 1 : -1);
+      }, { passive: false });
+
+      document.addEventListener('keydown', (e) => {
+        const tag = document.activeElement ? document.activeElement.tagName : '';
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+        if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !e.shiftKey)) {
+          e.preventDefault(); stepPage(1);
+        } else if (e.key === 'ArrowLeft' || e.key === 'PageUp' || (e.key === ' ' && e.shiftKey)) {
+          e.preventDefault(); stepPage(-1);
+        } else if (e.key === 'Home') {
+          e.preventDefault(); state.pageIndex = 0; state.anchorPageIdx = 0; state.subHalf = 0; renderCurrentPages();
+        } else if (e.key === 'End') {
+          e.preventDefault(); state.pageIndex = Math.max(0, state.numPages - 1); state.anchorPageIdx = state.pageIndex; state.subHalf = 0; renderCurrentPages();
+        } else if (e.key === 'd' || e.key === 'D') {
+          e.preventDefault(); $layoutBtn.click();
+        } else if (e.key === 'r' || e.key === 'R') {
+          e.preventDefault(); $dirBtn.click();
+        } else if (e.key === 's' || e.key === 'S') {
+          if (state.mode === 'manga' && !isDoubleLayout()) { e.preventDefault(); $splitBtn.click(); }
+        } else if (e.key === 'm' || e.key === 'M') {
+          e.preventDefault(); $modeBtn.click();
+        } else if (e.key === 't' || e.key === 'T') {
+          e.preventDefault(); $outlineBtn.click();
+        } else if (e.key === '+' || e.key === '=') {
+          if (state.mode === 'doc') { e.preventDefault(); $zoomInBtn.click(); }
+        } else if (e.key === '-') {
+          if (state.mode === 'doc') { e.preventDefault(); $zoomOutBtn.click(); }
+        } else if (e.key === '0') {
+          if (state.mode === 'doc') { e.preventDefault(); $zoomResetBtn.click(); }
+        }
+      });
+
+      let resizeTimer = null;
+      window.addEventListener('resize', () => {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => renderCurrentPages(), 160);
+      });
+
+      let pdfjsLib;
+      try {
+        const metaRes = await fetch('/api/manga/pdf/' + encodeURIComponent(ticket) + '/meta', { cache: 'no-store' });
+        const meta = await metaRes.json();
+        if (!metaRes.ok || !meta || !meta.ok || !meta.streamUrl) {
+          throw new Error((meta && meta.error) || 'PDF 访问票据无效或已过期');
+        }
+        state.fileSize = Number(meta.sizeBytes || 0);
+        document.title = meta.fileName + ' · 个人图书馆 PDF 阅读器';
+        $title.textContent = meta.fileName;
+
+        pdfjsLib = await import('/vendor/pdfjs/pdf.min.mjs');
+        pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
+
+        const chunkSize = state.fileSize >= 32 * 1024 * 1024 ? 32768 : 65536;
+        const decodeBase64ToBytes = (b64) => {
+          if (!b64) return new Uint8Array(0);
+          if (typeof Uint8Array.fromBase64 === 'function') {
+            return Uint8Array.fromBase64(b64);
+          }
+          const bin = atob(b64);
+          const len = bin.length;
+          const out = new Uint8Array(len);
+          for (let i = 0; i < len; i++) out[i] = bin.charCodeAt(i);
+          return out;
+        };
+        const MAX_SLICE = 2 * 1024 * 1024;
+        class PortalPdfRangeTransport extends pdfjsLib.PDFDataRangeTransport {
+          constructor(length, chunkUrl, tk) {
+            super(length, null);
+            this._chunkUrl = chunkUrl;
+            this._ticket = tk;
+            this._controllers = new Set();
+            this._aborted = false;
+            this.bytesFetched = 0;
+          }
+          async _fetchSlice(start, end, ctrl) {
+            const res = await fetch(this._chunkUrl, {
+              method: 'POST',
+              cache: 'no-store',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ticket: this._ticket, start, end }),
+              signal: ctrl.signal
+            });
+            const json = await res.json();
+            if (!res.ok || !json || !json.ok) {
+              throw new Error((json && json.error) || ('HTTP ' + res.status));
+            }
+            return decodeBase64ToBytes(json.b64 || '');
+          }
+          requestDataRange(begin, end) {
+            if (this._aborted) return;
+            const safeEnd = Math.min(this.length, end);
+            if (safeEnd <= begin) {
+              this.onDataRange(begin, new Uint8Array(0));
+              return;
+            }
+            const ctrl = new AbortController();
+            this._controllers.add(ctrl);
+            (async () => {
+              try {
+                if (safeEnd - begin <= MAX_SLICE) {
+                  const u8 = await this._fetchSlice(begin, safeEnd, ctrl);
+                  if (this._aborted) return;
+                  this.bytesFetched += u8.byteLength;
+                  this.onDataRange(begin, u8);
+                  return;
+                }
+                const parts = [];
+                let total = 0;
+                for (let pos = begin; pos < safeEnd; pos += MAX_SLICE) {
+                  if (this._aborted) return;
+                  const part = await this._fetchSlice(pos, Math.min(safeEnd, pos + MAX_SLICE), ctrl);
+                  parts.push(part);
+                  total += part.byteLength;
+                }
+                if (this._aborted) return;
+                const merged = new Uint8Array(total);
+                let off = 0;
+                for (const p of parts) {
+                  merged.set(p, off);
+                  off += p.byteLength;
+                }
+                this.bytesFetched += merged.byteLength;
+                this.onDataRange(begin, merged);
+              } catch (err) {
+                if (this._aborted || (err && err.name === 'AbortError')) return;
+                console.error('[PDF Chunk Error]', err);
+              } finally {
+                this._controllers.delete(ctrl);
+              }
+            })();
+          }
+          abort() {
+            this._aborted = true;
+            for (const c of this._controllers) { try { c.abort(); } catch {} }
+            this._controllers.clear();
+          }
+        }
+
+        const transport = new PortalPdfRangeTransport(state.fileSize, meta.chunkUrl || '/api/manga/doc-chunk', ticket);
+        state.transport = transport;
+        const loadingTask = pdfjsLib.getDocument({
+          range: transport,
+          rangeChunkSize: chunkSize,
+          disableAutoFetch: true,
+          disableStream: true,
+          cMapUrl: '/vendor/pdfjs/cmaps/',
+          cMapPacked: true,
+          standardFontDataUrl: '/vendor/pdfjs/standard_fonts/',
+          wasmUrl: '/vendor/pdfjs/wasm/',
+          iccUrl: '/vendor/pdfjs/iccs/',
+          isEvalSupported: false,
+          verbosity: 0
+        });
+
+        state.pdfDoc = await loadingTask.promise;
+        state.numPages = state.pdfDoc.numPages;
+        if (state.pageIndex >= state.numPages) state.pageIndex = Math.max(0, state.numPages - 1);
+        state.anchorPageIdx = state.pageIndex;
+        window.addEventListener('beforeunload', () => {
+          try { transport.abort(); } catch {}
+          try { state.pdfDoc.destroy(); } catch {}
+        });
+        await renderCurrentPages();
+        loadOutline();
+        $stage.focus();
+      } catch (err) {
+        $stage.innerHTML =
+          '<div class="pv-card">' +
+            '<h3>PDF 加载失败</h3>' +
+            '<p>' + esc((err && err.message) || '无法加载本地 PDF 分片流，请返回门户重试或改用系统默认程序打开。') + '</p>' +
+          '</div>';
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,323 @@
+{
+  "version": "3.0.0",
+  "libraryTitle": "个人图书馆",
+  "libraryId": "",
+  "offlineMirrorPaths": [],
+  "server": {
+    "host": "127.0.0.1",
+    "port": 18420
+  },
+  "privacy": {
+    "skipHidden": true,
+    "skipSystem": true,
+    "excludeNames": [
+      "$RECYCLE.BIN",
+      "System Volume Information",
+      "desktop.ini",
+      "Thumbs.db",
+      ".DS_Store",
+      ".library-disk.json",
+      "0.个人图书馆门户",
+      "Private-Example"
+    ],
+    "excludeNamePatterns": [],
+    "excludeRelativePaths": [],
+    "ignorePlaceholderNames": []
+  },
+  "matureVault": {
+    "enabled": false,
+    "categoryId": "mature-vault",
+    "title": "分级私密区",
+    "subtitle": "密码解锁后可见的限制级馆藏（离线快照与个人追踪均零记录）",
+    "icon": "lock",
+    "folderNames": [
+      "PrivateCollection"
+    ],
+    "sources": []
+  },
+  "companions": {
+    "enabled": true,
+    "rules": [
+      {
+        "name": "video",
+        "primaryExts": [
+          ".mp4",
+          ".mkv",
+          ".webm",
+          ".avi",
+          ".mov",
+          ".flv",
+          ".ts",
+          ".m4v",
+          ".wmv",
+          ".rmvb",
+          ".mpg",
+          ".mpeg"
+        ],
+        "companions": {
+          ".xml": "弹幕",
+          ".ass": "字幕",
+          ".srt": "字幕",
+          ".vtt": "字幕",
+          ".sub": "字幕",
+          ".nfo": "信息",
+          ".txt": "考据"
+        }
+      },
+      {
+        "name": "audio",
+        "primaryExts": [
+          ".flac",
+          ".mp3",
+          ".wav",
+          ".aiff",
+          ".aif",
+          ".m4a",
+          ".aac",
+          ".ogg",
+          ".ape",
+          ".dsf",
+          ".dff",
+          ".opus",
+          ".wma",
+          ".alac"
+        ],
+        "companions": {
+          ".lrc": "歌词"
+        }
+      }
+    ]
+  },
+  "thumbnails": {
+    "enabled": true,
+    "dir": "data/thumbs",
+    "maxWidth": 720,
+    "maxHeight": 720,
+    "quality": 88,
+    "format": "jpg",
+    "offlineMaxInlineTotalMB": 12
+  },
+  "literature": {
+    "metadataRelDir": "4.文学/小说元数据",
+    "auxFolderNames": [
+      "阅读主题",
+      "书源",
+      "使用说明",
+      "_重复与替换备份"
+    ]
+  },
+  "manga": {
+    "pinnedNames": [],
+    "introMaxChars": 0
+  },
+  "players": {
+    "video": {
+      "label": "mpv.net",
+      "candidates": [
+        "runtime\\mpvnet\\mpvnet.exe"
+      ]
+    },
+    "audio": {
+      "label": "foobar2000",
+      "candidates": [
+        "runtime\\foobar2000\\foobar2000.exe"
+      ]
+    },
+    "manga": {
+      "label": "NeeView",
+      "candidates": [
+        "runtime\\neeview\\NeeView.exe"
+      ]
+    }
+  },
+  "drives": [
+    {
+      "id": "Z",
+      "diskUid": "disk-primary",
+      "root": "Z:\\",
+      "volumeLabel": "PersonalLibrary",
+      "label": "主馆藏盘（示例，请修改为你的实际盘符，如 D:\\）",
+      "role": "primary",
+      "volumeSerial": ""
+    }
+  ],
+  "categories": [
+    {
+      "id": "games",
+      "order": 1,
+      "title": "游戏",
+      "subtitle": "电脑、掌机游戏本体与运行工具",
+      "icon": "gamepad",
+      "sources": [
+        {
+          "drive": "Z",
+          "path": "1.游戏",
+          "strategy": "tree",
+          "minShelfDepth": 1,
+          "expandChildrenOf": [
+            "电脑",
+            "掌机"
+          ],
+          "diskUid": "disk-primary"
+        }
+      ]
+    },
+    {
+      "id": "video",
+      "order": 2,
+      "title": "影视",
+      "subtitle": "电影、剧集、动漫与收藏视频",
+      "icon": "film",
+      "sources": [
+        {
+          "drive": "Z",
+          "path": "2.影视",
+          "strategy": "tree",
+          "minShelfDepth": 1,
+          "skipRootFiles": true,
+          "expandChildrenOf": [
+            "收藏的视频",
+            "演出与教程"
+          ],
+          "expandSubtreeOf": [
+            "收藏的视频"
+          ],
+          "diskUid": "disk-primary"
+        }
+      ]
+    },
+    {
+      "id": "music",
+      "order": 3,
+      "title": "音乐",
+      "subtitle": "多语种无损单曲与精选专辑",
+      "icon": "music",
+      "sources": [
+        {
+          "drive": "Z",
+          "path": "3.音乐",
+          "strategy": "music",
+          "diskUid": "disk-primary"
+        }
+      ]
+    },
+    {
+      "id": "literature",
+      "order": 4,
+      "title": "文学",
+      "subtitle": "小说、电子书与阅读字体库",
+      "icon": "feather",
+      "sources": [
+        {
+          "drive": "Z",
+          "path": "4.文学",
+          "strategy": "tree",
+          "minShelfDepth": 1,
+          "expandChildrenOf": [
+            "小说"
+          ],
+          "diskUid": "disk-primary"
+        }
+      ]
+    },
+    {
+      "id": "manga",
+      "order": 5,
+      "title": "漫画",
+      "subtitle": "本地漫画原档、封面墙与章节直读",
+      "icon": "book-open",
+      "browseMode": "direct",
+      "sources": [
+        {
+          "drive": "Z",
+          "path": "5.漫画",
+          "subCategory": "漫画",
+          "strategy": "manga",
+          "diskUid": "disk-primary"
+        }
+      ]
+    },
+    {
+      "id": "gallery",
+      "order": 6,
+      "title": "画廊",
+      "subtitle": "插画、画师作品集、壁纸与视觉艺术",
+      "icon": "image",
+      "sources": [
+        {
+          "drive": "Z",
+          "path": "6.画廊",
+          "strategy": "tree",
+          "minShelfDepth": 1,
+          "diskUid": "disk-primary"
+        }
+      ]
+    },
+    {
+      "id": "photos",
+      "order": 7,
+      "title": "照片",
+      "subtitle": "按时间与事件归档的摄影相册",
+      "icon": "camera",
+      "sources": [
+        {
+          "drive": "Z",
+          "path": "7.照片",
+          "strategy": "tree",
+          "minShelfDepth": 1,
+          "diskUid": "disk-primary"
+        }
+      ]
+    },
+    {
+      "id": "knowledge",
+      "order": 8,
+      "title": "知识",
+      "subtitle": "技术手册、电子资料与参考文档",
+      "icon": "graduation-cap",
+      "sources": [
+        {
+          "drive": "Z",
+          "path": "8.知识",
+          "strategy": "tree",
+          "minShelfDepth": 1,
+          "diskUid": "disk-primary"
+        }
+      ]
+    },
+    {
+      "id": "toolkit",
+      "order": 9,
+      "title": "工具包",
+      "subtitle": "常用装机与效率软件归档",
+      "icon": "wrench",
+      "sources": [
+        {
+          "drive": "Z",
+          "path": "9.工具包",
+          "strategy": "tree",
+          "minShelfDepth": 1,
+          "diskUid": "disk-primary"
+        }
+      ]
+    },
+    {
+      "id": "docs",
+      "order": 10,
+      "title": "馆藏说明",
+      "subtitle": "根目录说明文档与分类规范",
+      "icon": "file-text",
+      "sources": [
+        {
+          "drive": "Z",
+          "path": "",
+          "folderPath": [
+            "馆藏根目录文档"
+          ],
+          "strategy": "files_only",
+          "diskUid": "disk-primary"
+        }
+      ]
+    }
+  ]
+}

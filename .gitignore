@@ -1,0 +1,50 @@
+# ==============================================================================
+# Personal Library Portal — .gitignore
+# 严格隔离个人馆藏索引、本地数据库、运行库、私密配置、凭据与历史私人文档
+# ==============================================================================
+
+# 1. 本地个人配置与私有审计补充词表
+config.json
+.oss-deny-patterns.json
+.library-disk.json
+
+# 2. 数据目录（严格屏蔽全部馆藏索引、数据库、缩略图、令牌与日志，仅精确放行 3 枚公共程序图标）
+data/*
+!data/library-seal.ico
+!data/portable-seal.ico
+!data/refresh-seal.ico
+
+# 3. 便携运行库、双浏览器与冷备压缩包（体积大且含本机浏览器配置）
+runtime/
+
+# 4. 本机编译的原生启动器与快捷方式（开源用户可按需运行 scripts/build-launchers.ps1 本地生成）
+*.exe
+*.lnk
+
+# 5. 生成的离线快照网页与全馆目录清单（含真实馆藏文件名）
+3.个人图书馆（纯离线备用版）.html
+4.全馆目录清单.md
+*离线快照*.html
+
+# 6. 含个人信息或个人馆藏明细的历史文档与过程报告
+0.项目总说明与跨AI全景审计档案.md
+由*.txt
+docs/v26-*
+docs/V2-架构与微切片施工方案.md
+docs/V2.1-安全加固施工方案.md
+
+# 7. 维护者个人专用工具脚本
+scripts/zlib-queue-cli.mjs
+scripts/export-oss.mjs
+scripts/oss-export.test.mjs
+
+# 8. 临时日志、数据库与系统元数据文件
+*.log
+*.tmp
+*.bak
+*.db
+*.db-wal
+*.db-shm
+Thumbs.db
+desktop.ini
+.DS_Store
