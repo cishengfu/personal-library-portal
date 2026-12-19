@@ -445,7 +445,6 @@ test('MUS-3: /api/music/* 全链路端到端（安全门禁 403、去重封面�
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
-
 test('MUS-4: portal.html 音乐工作台、沉浸面板、overlayHistoryStack 与 parseLrcText 前端契约自检', () => {
   const html = fs.readFileSync(path.join(REPO_PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
   for (const hook of [
@@ -661,7 +660,6 @@ test('MUS-5: 实体专辑 _附带资料 探测隔离、画册/DVD 快捷打开�
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
-
 test('V3-A1/A3 日漫右开进度条 RTL 契约、ISO 光盘类型探测与 mpv.net 免弹窗参数构建', () => {
   const html = fs.readFileSync(path.join(REPO_PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
   assert.ok(html.includes('#mrPageSlider.is-rtl'), '应存在日漫右开进度条 RTL 样式规则');
@@ -853,4 +851,284 @@ test('V3-A2 /api/music/booklet/pages 与 /page：网页直看原生图、门禁 
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('音乐实体画册阅读器：首次默认双页不劈宽图、6项偏好独立持久化且不污染漫画阅读器', async () => {
+  const html = fs.readFileSync(path.join(REPO_PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const startMarker = '      const MANGA_WIDE_RATIO = 1.1;';
+  const endMarker = "      if ($mrTopHotzone) $mrTopHotzone.addEventListener('mouseenter'";
+  const startIdx = html.indexOf(startMarker);
+  const endIdx = html.indexOf(endMarker, startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx, '应能在 template/portal.html 定位漫画/画册阅读器代码块');
+  const readerCode = html.slice(startIdx, endIdx);
+
+  const createEl = () => {
+    const listeners = {};
+    const classes = new Set();
+    return {
+      textContent: '',
+      innerHTML: '',
+      value: '',
+      max: '',
+      dir: '',
+      title: '',
+      hidden: true,
+      disabled: false,
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+      style: { display: '', setProperty() {} },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, force) {
+          const next = force === undefined ? !classes.has(c) : Boolean(force);
+          if (next) classes.add(c);
+          else classes.delete(c);
+          return next;
+        },
+        contains(c) { return classes.has(c); }
+      },
+      addEventListener(ev, fn) { (listeners[ev] ??= []).push(fn); },
+      click() { for (const fn of listeners.click || []) fn({ target: this, preventDefault() {} }); },
+      focus() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      parentElement: null
+    };
+  };
+
+  async function bootReader(initialStorage = {}) {
+    const store = new Map(Object.entries(initialStorage));
+    const localStorage = {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); }
+    };
+    const els = new Map();
+    const getEl = (name) => {
+      if (!els.has(name)) els.set(name, createEl());
+      return els.get(name);
+    };
+    const toasts = [];
+    const albums = [
+      { id: 'alb-1', title: 'Eight -THE BEST OF-', extras: { bkCount: 12, bkRelDir: 'Album1/BK' } },
+      { id: 'alb-2', title: 'Second Disc', extras: { bkCount: 8, bkRelDir: 'Album2/BK' } }
+    ];
+    const items = new Map([
+      ['manga-1', { id: 'manga-1', workKey: 'work:manga::m1', categoryId: 'manga', name: 'Test Manga', path: 'X:\\Manga\\Test', drive: 'X', relPath: 'Test' }],
+      ['vol-1', { id: 'vol-1', workKey: 'work:manga::v1', categoryId: 'manga', name: 'SingleVol.zip', path: 'X:\\Manga\\SingleVol.zip', drive: 'X', relPath: 'SingleVol.zip' }]
+    ]);
+
+    const sandbox = {
+      console,
+      Map,
+      Set,
+      Array,
+      Object,
+      Number,
+      Boolean,
+      String,
+      Math,
+      Date,
+      JSON,
+      localStorage,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      Image: class { constructor() { this.complete = false; this.naturalWidth = 0; this.naturalHeight = 0; } },
+      window: { innerWidth: 1280, scrollY: 0, scrollTo() {}, addEventListener() {}, open() {}, confirm: () => true, location: { origin: 'http://127.0.0.1:18420' } },
+      document: { activeElement: null, body: { style: { overflow: '' } }, getElementById: getEl },
+      state: { serverOnline: true, serverBase: 'http://127.0.0.1:18420' },
+      musicState: { data: { albums } },
+      ITEMS_BY_ID: items,
+      $dialog: { open: false },
+      $drawerBackdrop: { hidden: true },
+      $loreDrawerBackdrop: { hidden: true },
+      $mrOverlay: getEl('$mrOverlay'),
+      $mrCloseBtn: getEl('$mrCloseBtn'),
+      $mrTocToggleBtn: getEl('$mrTocToggleBtn'),
+      $mrTocToggleLabel: getEl('$mrTocToggleLabel'),
+      $mrTocDrawer: getEl('$mrTocDrawer'),
+      $mrTocCloseBtn: getEl('$mrTocCloseBtn'),
+      $mrTocCount: getEl('$mrTocCount'),
+      $mrTocTabs: getEl('$mrTocTabs'),
+      $mrTocTabVols: getEl('$mrTocTabVols'),
+      $mrTocTabOutline: getEl('$mrTocTabOutline'),
+      $mrTocList: getEl('$mrTocList'),
+      $mrTitle: getEl('$mrTitle'),
+      $mrVolSelect: getEl('$mrVolSelect'),
+      $mrPrevVolBtn: getEl('$mrPrevVolBtn'),
+      $mrNextVolBtn: getEl('$mrNextVolBtn'),
+      $mrPdfModeBtn: getEl('$mrPdfModeBtn'),
+      $mrLayoutBtn: getEl('$mrLayoutBtn'),
+      $mrReadDirBtn: getEl('$mrReadDirBtn'),
+      $mrCoverOffsetBtn: getEl('$mrCoverOffsetBtn'),
+      $mrSplitWideBtn: getEl('$mrSplitWideBtn'),
+      $mrPdfZoomGroup: getEl('$mrPdfZoomGroup'),
+      $mrPdfZoomOutBtn: getEl('$mrPdfZoomOutBtn'),
+      $mrPdfZoomResetBtn: getEl('$mrPdfZoomResetBtn'),
+      $mrPdfZoomInBtn: getEl('$mrPdfZoomInBtn'),
+      $mrFitBtn: getEl('$mrFitBtn'),
+      $mrPdfNewTabBtn: getEl('$mrPdfNewTabBtn'),
+      $mrPdfSystemOpenBtn: getEl('$mrPdfSystemOpenBtn'),
+      $mrNeeViewBtn: getEl('$mrNeeViewBtn'),
+      $mrStage: getEl('$mrStage'),
+      $mrTopbar: getEl('$mrTopbar'),
+      $mrTopHotzone: getEl('$mrTopHotzone'),
+      $mrBottomHotzone: getEl('$mrBottomHotzone'),
+      $mrHudToggleBtn: getEl('$mrHudToggleBtn'),
+      $mrBottombar: getEl('$mrBottombar'),
+      $mrPrevPageBtn: getEl('$mrPrevPageBtn'),
+      $mrNextPageBtn: getEl('$mrNextPageBtn'),
+      $mrSliderWrap: getEl('$mrSliderWrap'),
+      $mrPageLabel: getEl('$mrPageLabel'),
+      $mrPageSlider: getEl('$mrPageSlider'),
+      $mrPageJumpInput: getEl('$mrPageJumpInput'),
+      $mrHint: getEl('$mrHint'),
+      esc: (s) => String(s ?? ''),
+      apiHeaders: () => ({}),
+      buildMediaUrl: (p, q) => p + '?' + new URLSearchParams(q).toString(),
+      getPlayerLabel: () => 'NeeView',
+      isItemOffline: () => false,
+      getMark: () => null,
+      getMarkForItem: () => null,
+      saveUserMark: async () => ({ ok: true }),
+      closeDialog() {},
+      pushOverlayLayer() {},
+      popOverlayLayer() {},
+      showToast: (msg) => { toasts.push(msg); },
+      openInExternalPlayer() {},
+      openMusicTargetApi() {},
+      launchTargetFile() {},
+      getExtLower: (p) => path.extname(p || '').toLowerCase(),
+      isPdfExt: (e) => e === '.pdf',
+      isMangaExtArchiveExt: (e) => e === '.rar' || e === '.7z',
+      fetch: async (url) => {
+        if (String(url).includes('/api/music/booklet/pages')) {
+          return { ok: true, json: async () => ({ ok: true, pageCount: 6, pages: Array.from({ length: 6 }, (_, i) => ({ name: `p${i}.png` })) }) };
+        }
+        if (String(url).includes('/api/manga/toc')) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              volumes: [{ kind: 'zip', readable: true, name: 'Vol 1.zip', relPath: 'Vol 1.zip', path: 'X:\\Manga\\Test\\Vol 1.zip', pageCount: 10 }],
+              volume: { pageCount: 10, pages: Array.from({ length: 10 }, (_, i) => `p${i}.jpg`) }
+            })
+          };
+        }
+        throw new Error('unexpected fetch: ' + url);
+      }
+    };
+
+    vm.runInNewContext(
+      `${readerCode}\nglobalThis.__reader = { mangaState, readMangaReaderPrefs, openMusicBookletReader, openMangaReaderForWork, openMangaReaderForVolume, computeSpreadIndices };`,
+      sandbox,
+      { timeout: 2500 }
+    );
+    return { ...sandbox.__reader, store, getEl, toasts };
+  }
+
+  // 1) 全新空存储：漫画仍默认单页+宽图拆分；画册默认右开双页+封面单页+不劈跨页宽图
+  const fresh = await bootReader();
+  assert.equal(fresh.mangaState.layout, 'single');
+  assert.equal(fresh.mangaState.splitWide, true);
+  assert.equal(fresh.mangaState.readDir, 'rtl');
+  assert.equal(fresh.mangaState.coverSingle, true);
+  assert.equal(fresh.mangaState.fit, 'height');
+  assert.equal(fresh.mangaState.hudPinned, false);
+
+  await fresh.openMusicBookletReader('alb-1');
+  assert.equal(fresh.mangaState.layout, 'double-rtl');
+  assert.equal(fresh.mangaState.readDir, 'rtl');
+  assert.equal(fresh.mangaState.coverSingle, true);
+  assert.equal(fresh.mangaState.splitWide, false);
+  assert.equal(fresh.mangaState.fit, 'height');
+  assert.equal(fresh.mangaState.hudPinned, false);
+  assert.equal(fresh.getEl('$mrLayoutBtn').textContent, '右开双页');
+  assert.deepEqual(Array.from(fresh.computeSpreadIndices(0, 6, fresh.mangaState.layout, fresh.mangaState.coverSingle, new Map())), [0]);
+  assert.deepEqual(Array.from(fresh.computeSpreadIndices(1, 6, fresh.mangaState.layout, fresh.mangaState.coverSingle, new Map())), [1, 2]);
+  assert.equal(fresh.store.size, 0, '仅打开画册不应提前写入偏好');
+
+  // 2) 已有漫画偏好（单页、左开、适宽、开拆宽图、栏常驻）：首次打开画册继承方向/适应/隐栏，但保持双页且不劈跨页宽图
+  const inherited = await bootReader({
+    'personal-library-manga-layout': 'single',
+    'personal-library-manga-read-dir': 'ltr',
+    'personal-library-manga-split-wide': '1',
+    'personal-library-manga-fit': 'width',
+    'personal-library-manga-hud-pinned': '1'
+  });
+  await inherited.openMusicBookletReader('alb-1');
+  assert.equal(inherited.mangaState.layout, 'double-ltr');
+  assert.equal(inherited.mangaState.readDir, 'ltr');
+  assert.equal(inherited.mangaState.splitWide, false);
+  assert.equal(inherited.mangaState.fit, 'width');
+  assert.equal(inherited.mangaState.hudPinned, true);
+  assert.equal(inherited.getEl('$mrLayoutBtn').textContent, '左开双页');
+  assert.equal(inherited.getEl('$mrHudToggleBtn').textContent, '栏常驻');
+
+  // 3) 在画册内切换阅读方向（双页下联动 layout）、封面单页、切单页、宽图拆单页、适应窗口、隐栏 -> 仅写 booklet 键，重开另一张专辑画册完整恢复
+  await fresh.openMusicBookletReader('alb-1');
+  fresh.getEl('$mrReadDirBtn').click(); // double-rtl -> double-ltr
+  assert.equal(fresh.store.get('personal-library-booklet-read-dir'), 'ltr');
+  assert.equal(fresh.store.get('personal-library-booklet-layout'), 'double-ltr');
+  fresh.getEl('$mrCoverOffsetBtn').click(); // true -> false
+  fresh.getEl('$mrFitBtn').click(); // height -> width
+  fresh.getEl('$mrHudToggleBtn').click(); // false -> true
+  assert.equal(fresh.store.get('personal-library-booklet-cover-single'), '0');
+  assert.equal(fresh.store.get('personal-library-booklet-fit'), 'width');
+  assert.equal(fresh.store.get('personal-library-booklet-hud-pinned'), '1');
+
+  // 再切到单页并开启宽图拆单页，且验证 manga 键零污染
+  fresh.getEl('$mrLayoutBtn').click(); // double-ltr -> single
+  fresh.getEl('$mrSplitWideBtn').click(); // false -> true
+  assert.equal(fresh.store.get('personal-library-booklet-layout'), 'single');
+  assert.equal(fresh.store.get('personal-library-booklet-split-wide'), '1');
+  for (const k of fresh.store.keys()) {
+    assert.ok(k.startsWith('personal-library-booklet-'), `画册内切换设置不应污染漫画偏好键：${k}`);
+  }
+
+  // 重开另一本画册（以及模拟整页刷新重启）：全部 6 项偏好完整还原
+  const reloaded = await bootReader(Object.fromEntries(fresh.store.entries()));
+  await reloaded.openMusicBookletReader('alb-2');
+  assert.equal(reloaded.mangaState.layout, 'single');
+  assert.equal(reloaded.mangaState.readDir, 'ltr');
+  assert.equal(reloaded.mangaState.coverSingle, false);
+  assert.equal(reloaded.mangaState.splitWide, true);
+  assert.equal(reloaded.mangaState.fit, 'width');
+  assert.equal(reloaded.mangaState.hudPinned, true);
+  assert.equal(reloaded.getEl('$mrHudToggleBtn').textContent, '栏常驻');
+
+  // 4) 同会话内从画册切回漫画作品 / 单卷打开：严格还原漫画偏好，绝不串味
+  await reloaded.openMangaReaderForWork('manga-1');
+  assert.equal(reloaded.mangaState.layout, 'single');
+  assert.equal(reloaded.mangaState.readDir, 'rtl');
+  assert.equal(reloaded.mangaState.coverSingle, true);
+  assert.equal(reloaded.mangaState.splitWide, true);
+  assert.equal(reloaded.mangaState.fit, 'height');
+  assert.equal(reloaded.mangaState.hudPinned, false);
+
+  await reloaded.openMusicBookletReader('alb-1');
+  assert.equal(reloaded.mangaState.readDir, 'ltr');
+  assert.equal(reloaded.mangaState.fit, 'width');
+  await reloaded.openMangaReaderForVolume({ itemId: 'vol-1', path: 'X:\\Manga\\SingleVol.zip', name: 'SingleVol.zip' });
+  assert.equal(reloaded.mangaState.readDir, 'rtl');
+  assert.equal(reloaded.mangaState.fit, 'height');
+  assert.equal(reloaded.mangaState.coverSingle, true);
+  assert.equal(reloaded.mangaState.hudPinned, false);
+
+  // 5) 漫画内操作仅写 personal-library-manga-*，不覆盖画册偏好
+  reloaded.getEl('$mrLayoutBtn').click(); // single -> double-rtl
+  assert.equal(reloaded.store.get('personal-library-manga-layout'), 'double-rtl');
+  assert.equal(reloaded.store.get('personal-library-booklet-layout'), 'single');
+
+  // 6) 异常/脏 localStorage 值安全回退到画册默认 double
+  const corrupt = await bootReader({
+    'personal-library-booklet-layout': 'bogus-value',
+    'personal-library-booklet-read-dir': 'weird'
+  });
+  await corrupt.openMusicBookletReader('alb-1');
+  assert.equal(corrupt.mangaState.layout, 'double-rtl');
+  assert.equal(corrupt.mangaState.readDir, 'rtl');
 });

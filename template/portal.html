@@ -12142,6 +12142,9 @@
 
       const MANGA_WIDE_RATIO = 1.1;
 
+      const MANGA_PREF_PREFIX = 'personal-library-manga-';
+      const BOOKLET_PREF_PREFIX = 'personal-library-booklet-';
+
       function loadMangaPref(key, fallback) {
         try {
           return localStorage.getItem(key) || fallback;
@@ -12150,13 +12153,51 @@
         }
       }
 
-      const initialMangaLayoutRaw = loadMangaPref('personal-library-manga-layout', 'single');
-      const initialMangaLayout = (initialMangaLayoutRaw === 'double-rtl' || initialMangaLayoutRaw === 'double-ltr')
-        ? initialMangaLayoutRaw
-        : 'single';
-      const initialMangaReadDir = initialMangaLayout === 'double-ltr'
-        ? 'ltr'
-        : (loadMangaPref('personal-library-manga-read-dir', 'rtl') === 'ltr' ? 'ltr' : 'rtl');
+      function saveMangaPref(key, value) {
+        try {
+          localStorage.setItem(key, value);
+        } catch (e) {}
+      }
+
+      function isDoubleMangaLayout(layout) {
+        return layout === 'double-rtl' || layout === 'double-ltr';
+      }
+
+      function getMangaPrefPrefix(scope) {
+        return scope === 'booklet' ? BOOKLET_PREF_PREFIX : MANGA_PREF_PREFIX;
+      }
+
+      function readMangaReaderPrefs(scope) {
+        const isBooklet = scope === 'booklet';
+        const prefix = getMangaPrefPrefix(scope);
+        const readDirFallback = isBooklet
+          ? (loadMangaPref(MANGA_PREF_PREFIX + 'read-dir', 'rtl') === 'ltr' ? 'ltr' : 'rtl')
+          : 'rtl';
+        const readDirRaw = loadMangaPref(prefix + 'read-dir', readDirFallback);
+        const readDir = readDirRaw === 'ltr' ? 'ltr' : 'rtl';
+        // 实体画册首次默认双页展开且不劈跨页宽图，用户显式切换后按独立键持久化还原，不污染漫画偏好
+        const layoutFallback = isBooklet ? (readDir === 'ltr' ? 'double-ltr' : 'double-rtl') : 'single';
+        const layoutRaw = loadMangaPref(prefix + 'layout', layoutFallback);
+        const layoutValid = (layoutRaw === 'single' || layoutRaw === 'double-rtl' || layoutRaw === 'double-ltr')
+          ? layoutRaw
+          : layoutFallback;
+        const layout = isDoubleMangaLayout(layoutValid)
+          ? (readDir === 'ltr' ? 'double-ltr' : 'double-rtl')
+          : 'single';
+        const coverSingle = loadMangaPref(prefix + 'cover-single', '1') !== '0';
+        const splitWide = loadMangaPref(prefix + 'split-wide', isBooklet ? '0' : '1') !== '0';
+        const fitFallback = isBooklet
+          ? (loadMangaPref(MANGA_PREF_PREFIX + 'fit', 'height') === 'width' ? 'width' : 'height')
+          : 'height';
+        const fit = loadMangaPref(prefix + 'fit', fitFallback) === 'width' ? 'width' : 'height';
+        const hudFallback = isBooklet
+          ? (loadMangaPref(MANGA_PREF_PREFIX + 'hud-pinned', '0') === '1' ? '1' : '0')
+          : '0';
+        const hudPinned = loadMangaPref(prefix + 'hud-pinned', hudFallback) === '1';
+        return { readDir, layout, coverSingle, splitWide, fit, hudPinned };
+      }
+
+      const initialMangaPrefs = readMangaReaderPrefs('manga');
 
       const mangaState = {
         open: false,
@@ -12172,14 +12213,14 @@
         pageIndex: 0,
         anchorPageIdx: 0,
         currentSpread: [],
-        layout: initialMangaLayout,
-        readDir: initialMangaReadDir,
-        coverSingle: loadMangaPref('personal-library-manga-cover-single', '1') !== '0',
-        splitWide: loadMangaPref('personal-library-manga-split-wide', '1') !== '0',
+        layout: initialMangaPrefs.layout,
+        readDir: initialMangaPrefs.readDir,
+        coverSingle: initialMangaPrefs.coverSingle,
+        splitWide: initialMangaPrefs.splitWide,
         subHalf: 0,
         preferSecondHalf: false,
         pageDims: new Map(),
-        fit: loadMangaPref('personal-library-manga-fit', 'height') === 'width' ? 'width' : 'height',
+        fit: initialMangaPrefs.fit,
         tocOpen: false,
         reqSeq: 0,
         pageRenderSeq: 0,
@@ -12208,8 +12249,27 @@
         savedScrollY: 0,
         chromeHidden: false,
         chromeTimer: null,
-        hudPinned: false
+        hudPinned: initialMangaPrefs.hudPinned
       };
+
+      function getActiveMangaPrefScope() {
+        return (mangaState.curVolume && mangaState.curVolume.kind === 'booklet') ? 'booklet' : 'manga';
+      }
+
+      function applyMangaReaderPrefs(scope) {
+        const prefs = readMangaReaderPrefs(scope);
+        mangaState.readDir = prefs.readDir;
+        mangaState.layout = prefs.layout;
+        mangaState.coverSingle = prefs.coverSingle;
+        mangaState.splitWide = prefs.splitWide;
+        mangaState.fit = prefs.fit;
+        mangaState.hudPinned = prefs.hudPinned;
+        return prefs;
+      }
+
+      function saveScopedMangaPref(name, value) {
+        saveMangaPref(getMangaPrefPrefix(getActiveMangaPrefScope()) + name, value);
+      }
 
       function clearMangaChromeTimer() {
         if (mangaState.chromeTimer) {
@@ -12253,10 +12313,6 @@
         clearMangaChromeTimer();
         setMangaChromeHidden(false);
         if (autoHideAfter !== false) scheduleMangaChromeAutoHide(2400);
-      }
-
-      function isDoubleMangaLayout(layout) {
-        return layout === 'double-rtl' || layout === 'double-ltr';
       }
 
       let pdfJsModulePromise = null;
@@ -13531,7 +13587,6 @@
         }
         mangaState.open = true;
         mangaState.dirtyProgress = false;
-        mangaState.hudPinned = false;
         $mrTitle.textContent = titleText || '漫画阅读器';
         $mrOverlay.hidden = false;
         pushOverlayLayer('manga-reader', (opts) => closeMangaReader(opts));
@@ -13600,6 +13655,7 @@
         mangaState.volumes = [];
         mangaState.volIndex = -1;
         mangaState.curVolume = null;
+        applyMangaReaderPrefs('manga');
         showMangaReaderShell(it.name);
         $mrStage.innerHTML = '<div class="mr-ext-card" style="padding:20px;"><p>正在扫描《' + esc(it.name) + '》全部分卷…</p></div>';
 
@@ -13636,20 +13692,18 @@
           const savedPos = (data.lastPosition && typeof data.lastPosition === 'object')
             ? data.lastPosition
             : (getMarkForItem(it) && getMarkForItem(it).lastPosition);
+          applyMangaReaderPrefs('manga');
           if (savedPos && (savedPos.readDir === 'ltr' || savedPos.readDir === 'rtl')) {
             mangaState.readDir = savedPos.readDir;
-          } else {
-            mangaState.readDir = loadMangaPref('personal-library-manga-read-dir', 'rtl') === 'ltr' ? 'ltr' : 'rtl';
           }
           if (savedPos && (savedPos.pdfMode === 'manga' || savedPos.pdfMode === 'doc')) {
             mangaState.pdfMode = savedPos.pdfMode;
           } else {
             mangaState.pdfMode = it.categoryId === 'manga' ? 'manga' : 'doc';
           }
-          const prefLayoutRaw = loadMangaPref('personal-library-manga-layout', 'single');
-          mangaState.layout = (prefLayoutRaw === 'double-rtl' || prefLayoutRaw === 'double-ltr')
-            ? (mangaState.readDir === 'ltr' ? 'double-ltr' : 'double-rtl')
-            : 'single';
+          if (isDoubleMangaLayout(mangaState.layout)) {
+            mangaState.layout = mangaState.readDir === 'ltr' ? 'double-ltr' : 'double-rtl';
+          }
           if (mangaState.pdfMode === 'doc' && vols.every((v) => v.kind === 'pdf')) {
             mangaState.layout = (savedPos && isDoubleMangaLayout(savedPos.layout)) ? savedPos.layout : 'single';
           }
@@ -13751,15 +13805,11 @@
             }
           }
         }
-        const prefLayoutVol = loadMangaPref('personal-library-manga-layout', 'single');
+        applyMangaReaderPrefs('manga');
         if (kind === 'pdf' && mangaState.pdfMode === 'doc') {
           const mkDoc = effectiveWorkItem ? getMarkForItem(effectiveWorkItem) : null;
           mangaState.layout = (mkDoc && mkDoc.lastPosition && isDoubleMangaLayout(mkDoc.lastPosition.layout))
             ? mkDoc.lastPosition.layout
-            : 'single';
-        } else {
-          mangaState.layout = (prefLayoutVol === 'double-rtl' || prefLayoutVol === 'double-ltr')
-            ? (mangaState.readDir === 'ltr' ? 'double-ltr' : 'double-rtl')
             : 'single';
         }
         showMangaReaderShell(singleVol.name);
@@ -13798,8 +13848,9 @@
         mangaState.volIndex = 0;
         mangaState.curVolume = bookletVol;
         mangaState.pdfMode = 'manga';
-        mangaState.layout = 'single';
-        mangaState.fit = 'height';
+        applyMangaReaderPrefs('booklet');
+        mangaState.subHalf = 0;
+        mangaState.preferSecondHalf = false;
         mangaState.tocOpen = false;
         showMangaReaderShell(bookletVol.name);
         renderMangaVolumeList();
@@ -13885,30 +13936,35 @@
         } else {
           mangaState.layout = mangaState.readDir === 'ltr' ? 'double-ltr' : 'double-rtl';
         }
-        try { localStorage.setItem('personal-library-manga-layout', mangaState.layout); } catch (e) {}
+        saveScopedMangaPref('layout', mangaState.layout);
         renderCurrentMangaStage();
       });
       $mrReadDirBtn.addEventListener('click', () => {
+        const scope = getActiveMangaPrefScope();
         mangaState.readDir = mangaState.readDir === 'ltr' ? 'rtl' : 'ltr';
         if (isDoubleMangaLayout(mangaState.layout)) {
           mangaState.layout = mangaState.readDir === 'ltr' ? 'double-ltr' : 'double-rtl';
-          try { localStorage.setItem('personal-library-manga-layout', mangaState.layout); } catch (e) {}
+          saveScopedMangaPref('layout', mangaState.layout);
         }
-        try { localStorage.setItem('personal-library-manga-read-dir', mangaState.readDir); } catch (e) {}
+        saveScopedMangaPref('read-dir', mangaState.readDir);
         renderCurrentMangaStage();
         scheduleMangaProgressSave(false);
-        showToast(mangaState.readDir === 'ltr' ? '已切换为国漫左开（从左向右阅读）' : '已切换为日漫右开（从右向左阅读）');
+        if (scope === 'booklet') {
+          showToast(mangaState.readDir === 'ltr' ? '已切换画册为左开（从左向右翻阅）' : '已切换画册为右开（从右向左翻阅）');
+        } else {
+          showToast(mangaState.readDir === 'ltr' ? '已切换为国漫左开（从左向右阅读）' : '已切换为日漫右开（从右向左阅读）');
+        }
       });
       $mrCoverOffsetBtn.addEventListener('click', () => {
         mangaState.coverSingle = !mangaState.coverSingle;
-        try { localStorage.setItem('personal-library-manga-cover-single', mangaState.coverSingle ? '1' : '0'); } catch (e) {}
+        saveScopedMangaPref('cover-single', mangaState.coverSingle ? '1' : '0');
         renderCurrentMangaStage();
       });
       $mrSplitWideBtn.addEventListener('click', () => {
         mangaState.splitWide = !mangaState.splitWide;
         mangaState.subHalf = 0;
         mangaState.preferSecondHalf = false;
-        try { localStorage.setItem('personal-library-manga-split-wide', mangaState.splitWide ? '1' : '0'); } catch (e) {}
+        saveScopedMangaPref('split-wide', mangaState.splitWide ? '1' : '0');
         renderCurrentMangaStage();
         showToast(mangaState.splitWide ? '已开启单页宽图自动拆分' : '已关闭宽图拆分（整页展示）');
       });
@@ -13952,7 +14008,7 @@
       $mrFitBtn.addEventListener('click', () => {
         mangaState.pdfManualZoom = false;
         mangaState.fit = mangaState.fit === 'width' ? 'height' : 'width';
-        try { localStorage.setItem('personal-library-manga-fit', mangaState.fit); } catch (e) {}
+        saveScopedMangaPref('fit', mangaState.fit);
         if (mangaState.curVolume && mangaState.curVolume.kind === 'pdf' && mangaState.pdfDoc) {
           renderCurrentMangaStage();
         } else {
@@ -14049,6 +14105,7 @@
       if ($mrHudToggleBtn) {
         $mrHudToggleBtn.addEventListener('click', () => {
           mangaState.hudPinned = !mangaState.hudPinned;
+          saveScopedMangaPref('hud-pinned', mangaState.hudPinned ? '1' : '0');
           if (mangaState.hudPinned) {
             clearMangaChromeTimer();
             setMangaChromeHidden(false);
