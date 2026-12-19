@@ -5519,15 +5519,29 @@
     .mu-imm-cover-wrap::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0%, transparent 42%); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); border-radius: inherit; }
     .mu-immersive.is-paused .mu-imm-cover-wrap { transform: scale(0.95); opacity: 0.92; }
 
-    /* 4. 画廊瀑布流模式、清爽悬停元信息与照片工作台相纸装帧 + Immich 右侧时间卷导航轨 */
-    .gal-grid.is-masonry { display: block; column-count: 4; column-gap: 12px; }
-    .gal-grid.is-masonry.density-compact { column-count: 5; column-gap: 10px; }
-    .gal-grid.is-masonry.density-large { column-count: 3; column-gap: 16px; }
-    .gal-grid.is-masonry .gal-card { display: inline-block; width: 100%; break-inside: avoid; margin-bottom: 12px; }
-    .gal-grid.is-masonry.density-compact .gal-card { margin-bottom: 10px; }
-    .gal-grid.is-masonry.density-large .gal-card { margin-bottom: 16px; }
-    .gal-grid.is-masonry .gal-thumb-box { aspect-ratio: auto; }
-    .gal-grid.is-masonry .gal-thumb-box img { width: 100%; height: auto; object-fit: cover; }
+    /* 4. 画廊多列平衡瀑布流（横向按序分发 + 增量列尾追加零重排）、静默加载哨兵、清爽悬停元信息与照片工作台 */
+    .gal-grid.is-masonry { display: flex; align-items: flex-start; gap: 12px; }
+    .gal-grid.is-masonry.density-compact { gap: 10px; }
+    .gal-grid.is-masonry.density-large { gap: 16px; }
+    .gal-masonry-col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+    .gal-grid.is-masonry.density-compact .gal-masonry-col { gap: 10px; }
+    .gal-grid.is-masonry.density-large .gal-masonry-col { gap: 16px; }
+    .gal-grid.is-masonry .gal-card { display: flex; width: 100%; margin-bottom: 0; }
+    .gal-grid.is-masonry .gal-thumb-box { aspect-ratio: auto; min-height: 96px; }
+    .gal-grid.is-masonry .gal-thumb-box img { width: 100%; height: auto; display: block; object-fit: cover; }
+    .gal-stream-footer {
+      display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
+      margin-top: 14px; padding: 10px 0 4px; font-size: 12px; color: var(--ink-3);
+    }
+    .gal-stream-sentinel { width: 100%; height: 1px; pointer-events: none; }
+    .gal-stream-dot {
+      width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: 0.72;
+      display: inline-block; flex-shrink: 0;
+    }
+    .gal-stream-fallback-btn { font-size: 11.5px; padding: 3px 10px; opacity: 0.78; }
+    .gal-stream-fallback-btn:hover { opacity: 1; }
+    .gal-primary-strips { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+    .gal-primary-strips .gal-sub-strip { margin-bottom: 0; }
     .gal-card { background: var(--bg-card); box-shadow: var(--specular), var(--shadow-sm); }
     .gal-card:hover { box-shadow: var(--shadow-card-hover); }
     .gal-thumb-box::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(16, 13, 10, 0.22) 0%, transparent 28%, transparent 72%, rgba(16, 13, 10, 0.36) 100%); opacity: 0; transition: opacity var(--dur-fast) ease; }
@@ -5591,19 +5605,16 @@
     @media (min-width: 1920px) {
       .bk-grid { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); }
       .mu-album-grid { grid-template-columns: repeat(auto-fill, minmax(204px, 1fr)); }
-      .gal-grid.is-masonry { column-count: 6; }
-      .gal-grid.is-masonry.density-compact { column-count: 7; }
-      .gal-grid.is-masonry.density-large { column-count: 4; }
+      .gal-grid.is-masonry { gap: 14px; }
+      .gal-grid.is-masonry .gal-masonry-col { gap: 14px; }
     }
     @media (min-width: 1536px) and (max-width: 1919px) {
-      .gal-grid.is-masonry { column-count: 5; }
-      .gal-grid.is-masonry.density-compact { column-count: 6; }
-      .gal-grid.is-masonry.density-large { column-count: 4; }
+      .gal-grid.is-masonry { gap: 12px; }
+      .gal-grid.is-masonry .gal-masonry-col { gap: 12px; }
     }
     @media (max-width: 1279px) {
-      .gal-grid.is-masonry { column-count: 3; }
-      .gal-grid.is-masonry.density-compact { column-count: 4; }
-      .gal-grid.is-masonry.density-large { column-count: 2; }
+      .gal-grid.is-masonry { gap: 11px; }
+      .gal-grid.is-masonry .gal-masonry-col { gap: 11px; }
       .bk-grid { grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 12px; }
       .mu-album-grid { grid-template-columns: repeat(auto-fill, minmax(174px, 1fr)); gap: 12px; }
       .manga-grid { grid-template-columns: repeat(auto-fill, minmax(202px, 1fr)); gap: 13px; }
@@ -5622,7 +5633,8 @@
     @media (max-width: 760px) {
       .gal-grid.is-masonry,
       .gal-grid.is-masonry.density-compact,
-      .gal-grid.is-masonry.density-large { column-count: 2; column-gap: 9px; }
+      .gal-grid.is-masonry.density-large,
+      .gal-grid.is-masonry .gal-masonry-col { gap: 9px; }
       .bk-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
       .mu-album-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
       .manga-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -10472,6 +10484,9 @@
         if (typeof cleanupWeMotionPreviews === 'function') {
           try { cleanupWeMotionPreviews(); } catch (e) {}
         }
+        if (typeof cleanupGalleryStreamObserver === 'function') {
+          try { cleanupGalleryStreamObserver(); } catch (e) {}
+        }
         const isHomeView = !state.query.trim() && !state.browseRootId && state.activeCategory === 'home' && state.markFilter === 'ALL';
         if (typeof $shell !== 'undefined' && $shell && $shell.classList) {
           $shell.classList.toggle('is-home', isHomeView);
@@ -15043,6 +15058,7 @@
         activeArtistId: '',      // 当前打开的画师作品集 ID
         artistSubFolder: 'ALL',
         artistChaptersExpanded: false, // 画集章节超过阈值时默认折叠
+        artistChaptersHidden: false,   // 少量章节时也允许手动收起分类栏
         artistChapterQuery: '',        // 画集章节展开时的快捷筛选词
         tier: 'ALL',             // ALL | 4k+ | 2k | 1080p | sd
         orientation: 'ALL',      // ALL | landscape | portrait | ultrawide | square
@@ -15056,7 +15072,7 @@
         showMature: false,       // 默认隐藏 1.福利向，页面重开自动回锁
         showFrozen: false,       // 默认隐藏 685 张早期封存箱
         showStaging: false,      // 默认隐藏暂存区
-        limit: 60,
+        limit: 40,
         batchMode: false,
         selectedKeys: new Set(),
         lastFilteredList: [],    // 当前筛选出的完整图片列表（供灯箱左右翻页）
@@ -16037,6 +16053,17 @@
             pool = lovedArtistPages.concat(lovedWeItems, lovedAssets);
           } else if (galleryState.hall === 'wallpaper-engine') {
             return computeFilteredWeItems();
+          } else if (galleryState.hall === 'artists') {
+            // 作品集、设定集大厅页仅展示各部作品集大卡及真正独立的散图，避免把文件夹形态设定集的内页散图直接裸铺在大厅下方
+            const folderPrefixes = (g.artistCollections || [])
+              .filter((c) => c && c.mode === 'folder' && c.relPath)
+              .map((c) => c.relPath.toLowerCase() + '\\');
+            pool = pool.filter((a) => {
+              if (a.hall !== 'artists') return false;
+              if (a.artistCollectionId) return false;
+              const lp = String(a.relPath || '').toLowerCase();
+              return !folderPrefixes.some((pf) => lp.startsWith(pf));
+            });
           } else if (galleryState.hall !== 'ALL') {
             pool = pool.filter((a) => a.hall === galleryState.hall);
           }
@@ -16167,8 +16194,8 @@
         );
       }
 
-      const GAL_CHAPTER_COLLAPSE_THRESHOLD = 8;
-      const GAL_CHAPTER_PREVIEW_COUNT = 6;
+      const GAL_CHAPTER_COLLAPSE_THRESHOLD = 6;
+      const GAL_CHAPTER_PREVIEW_COUNT = 5;
 
       function renderArtistChaptersChipsHtml(activeArtist) {
         const subs = (activeArtist && Array.isArray(activeArtist.subFolders)) ? activeArtist.subFolders : [];
@@ -16180,7 +16207,7 @@
         if (!q) {
           chips.push(
             '<button class="gal-tag-chip ' + (galleryState.artistSubFolder === 'ALL' ? 'active' : '') + '" type="button" data-gal-artist-sub="ALL">' +
-              '全部章节 <span class="t-num">(' + activeArtist.pageCount + ')</span>' +
+              '全部分类 <span class="t-num">(' + activeArtist.pageCount + ')</span>' +
             '</button>'
           );
         }
@@ -16188,7 +16215,7 @@
         if (expanded) {
           const list = q ? subs.filter((sf) => String(sf.name || '').toLowerCase().includes(q)) : subs;
           if (list.length === 0) {
-            return '<span class="gal-chapter-empty">没有匹配「' + esc(galleryState.artistChapterQuery) + '」的章节</span>';
+            return '<span class="gal-chapter-empty">没有匹配「' + esc(galleryState.artistChapterQuery) + '」的文件夹分类</span>';
           }
           for (const sf of list) {
             chips.push(
@@ -16204,7 +16231,7 @@
             : null;
           if (selectedObj && !shown.some((sf) => sf.name === selectedObj.name)) {
             chips.push(
-              '<button class="gal-tag-chip active" type="button" data-gal-artist-sub="' + esc(selectedObj.name) + '" title="当前选中章节">' +
+              '<button class="gal-tag-chip active" type="button" data-gal-artist-sub="' + esc(selectedObj.name) + '" title="当前选中分类">' +
                 esc(selectedObj.name) + ' <span class="t-num">' + selectedObj.count + '</span>' +
               '</button>'
             );
@@ -16220,7 +16247,7 @@
           if (hiddenCount > 0) {
             chips.push(
               '<button class="gal-tag-chip is-more-btn" type="button" data-gal-chapter-toggle="1">' +
-                '+ 展开其余 ' + hiddenCount + ' 个章节 ▾' +
+                '+ 展开其余 ' + hiddenCount + ' 个分类 ▾' +
               '</button>'
             );
           }
@@ -16234,7 +16261,7 @@
         }
         const total = activeArtist.subFolders.length;
         const needCollapse = total > GAL_CHAPTER_COLLAPSE_THRESHOLD;
-        const expanded = !needCollapse || galleryState.artistChaptersExpanded;
+        const expanded = needCollapse ? Boolean(galleryState.artistChaptersExpanded) : !galleryState.artistChaptersHidden;
         const curBadge = galleryState.artistSubFolder !== 'ALL'
           ? '<span class="gal-chapter-current" title="' + esc(galleryState.artistSubFolder) + '">当前：' + esc(galleryState.artistSubFolder) + '</span>'
           : '';
@@ -16242,24 +16269,26 @@
           '<div class="gal-chapter-box">' +
             '<div class="gal-chapter-head">' +
               '<div class="gal-chapter-title">' +
-                '<strong>画集章节</strong>' +
-                '<span class="t-num" style="color:var(--ink-3);">共 ' + total + ' 章</span>' +
+                '<strong>文件夹 / 章节分类</strong>' +
+                '<span class="t-num" style="color:var(--ink-3);">共 ' + total + ' 个</span>' +
                 curBadge +
               '</div>' +
-              (needCollapse
-                ? '<div class="gal-chapter-tools">' +
-                    (expanded
-                      ? '<input id="galChapterSearchInput" class="gal-chapter-search" type="search" value="' + esc(galleryState.artistChapterQuery) + '" placeholder="筛选章节名…" aria-label="筛选画集章节" />'
-                      : '') +
-                    '<button class="btn btn-mini" type="button" data-gal-chapter-toggle="1" aria-expanded="' + (expanded ? 'true' : 'false') + '">' +
-                      (expanded ? '收起章节 ▴' : '展开全部 ' + total + ' 章 ▾') +
-                    '</button>' +
-                  '</div>'
-                : '') +
+              '<div class="gal-chapter-tools">' +
+                (needCollapse && expanded
+                  ? '<input id="galChapterSearchInput" class="gal-chapter-search" type="search" value="' + esc(galleryState.artistChapterQuery) + '" placeholder="筛选文件夹/章节名…" aria-label="筛选文件夹分类" />'
+                  : '') +
+                '<button class="btn btn-mini" type="button" data-gal-chapter-toggle="1" aria-expanded="' + (expanded ? 'true' : 'false') + '">' +
+                  (needCollapse
+                    ? (expanded ? '收起分类 ▴' : '展开全部 ' + total + ' 个 ▾')
+                    : (expanded ? '收起分类 ▴' : '展开分类 ▾')) +
+                '</button>' +
+              '</div>' +
             '</div>' +
-            '<div id="galChapterChipsWrap" class="gal-chapter-chips ' + (expanded && needCollapse ? 'is-expanded' : '') + '">' +
-              renderArtistChaptersChipsHtml(activeArtist) +
-            '</div>' +
+            ((!needCollapse && !expanded)
+              ? ''
+              : '<div id="galChapterChipsWrap" class="gal-chapter-chips ' + (expanded && needCollapse ? 'is-expanded' : '') + '">' +
+                  renderArtistChaptersChipsHtml(activeArtist) +
+                '</div>') +
           '</div>'
         );
       }
@@ -16526,9 +16555,12 @@
 
       function renderGalleryStudio() {
         cleanupWeMotionPreviews();
+        if (typeof cleanupGalleryStreamObserver === 'function') {
+          try { cleanupGalleryStreamObserver(); } catch (e) {}
+        }
         if (state.galleryHall && state.galleryHall !== galleryState.hall) {
           galleryState.hall = state.galleryHall;
-          galleryState.limit = 60;
+          galleryState.limit = 40;
         }
         if (!state.serverOnline) {
           const offCard = typeof renderEmptyStateCard === 'function'
@@ -16618,9 +16650,10 @@
 
         const filtered = computeFilteredGalleryItems();
         galleryState.lastFilteredList = filtered;
-        const visibleSlice = filtered.slice(0, galleryState.limit);
+        const initialLimit = Math.max(40, Number(galleryState.limit) || 40);
+        const visibleSlice = filtered.slice(0, initialLimit);
 
-        // ArtStation 二级联动频道栏
+        // ArtStation 二级联动频道栏（视觉艺术专馆直接外露在工具栏下方，不再藏进折叠抽屉）
         let artSubHtml = '';
         if (!activeArtist && galleryState.hall === 'art' && Array.isArray(g.artChannels)) {
           const artHallsChips = [
@@ -16658,7 +16691,7 @@
           }
         }
 
-        // ArtStation 横向多维标签筛选条
+        // ArtStation 横向多维标签筛选条（收纳在更多筛选抽屉）
         const allTags = getAllGalleryTags();
         const tagCounts = Object.create(null);
         for (const mk of Object.values(galleryState.marks)) {
@@ -16681,8 +16714,9 @@
             }).join('') +
           '</div>';
 
-        // 动态壁纸专馆二级筛选条
-        let weSubHtml = '';
+        // 动态壁纸专馆二级筛选条：核心「壁纸类型 + 播放列表」直接外露，高频「官方标签」放进更多筛选抽屉
+        let wePrimarySubHtml = '';
+        let weExtraSubHtml = '';
         if (!activeArtist && galleryState.hall === 'wallpaper-engine' && g.wallpaperEngine) {
           const typeCounts = Object.create(null);
           for (const w of visibleWeItems) {
@@ -16705,7 +16739,7 @@
           const sceneProgressHtml = sceneTotal > 0
             ? '<span class="t-num" style="margin-left:auto;font-size:11.5px;color:var(--ink-3);white-space:nowrap;">2K 60fps 实景缓存 ' + sceneCached + ' / ' + sceneTotal + '</span>'
             : '';
-          weSubHtml += '<div class="gal-sub-strip"><span class="gal-strip-label">壁纸类型</span>' + typeChips.join('') + sceneProgressHtml + '</div>';
+          wePrimarySubHtml += '<div class="gal-sub-strip"><span class="gal-strip-label">壁纸类型</span>' + typeChips.join('') + sceneProgressHtml + '</div>';
 
           const plList = Array.isArray(g.wallpaperEngine.playlists) ? g.wallpaperEngine.playlists : [];
           const plChips = [
@@ -16720,11 +16754,11 @@
               '</button>'
             );
           }
-          weSubHtml += '<div class="gal-sub-strip"><span class="gal-strip-label">播放列表</span>' + plChips.join('') + '</div>';
+          wePrimarySubHtml += '<div class="gal-sub-strip"><span class="gal-strip-label">播放列表</span>' + plChips.join('') + '</div>';
 
           const topWeTags = Array.isArray(g.wallpaperEngine.topTags) ? g.wallpaperEngine.topTags.slice(0, 14) : [];
           if (topWeTags.length > 0) {
-            weSubHtml +=
+            weExtraSubHtml +=
               '<div class="gal-sub-strip"><span class="gal-strip-label">官方标签</span>' +
                 '<button class="gal-tag-chip ' + (galleryState.weTag === 'ALL' ? 'active' : '') + '" type="button" data-gal-wetag="ALL">不限</button>' +
                 topWeTags.map((tg) =>
@@ -16739,7 +16773,7 @@
         // 主体展示区构建
         let stageHtml = '';
         if (activeArtist) {
-          // 单个画师作品集内部视图
+          // 单个画师作品集/设定集内部视图
           const headerBar =
             '<div class="gal-section-subhead">' +
               '<h3>' +
@@ -16795,15 +16829,16 @@
           }
         }
 
-        // 渲染图片网格流（多卷合集包本身无单页，画师专馆仅在无散图时隐藏空网格）
+        // 渲染图片网格/多列平衡瀑布流（多卷合集包本身无单页，画师专馆仅在无散图时隐藏空网格）
         const needGrid = !(activeArtist && activeArtist.mode === 'archive-bundle') && !(galleryState.hall === 'artists' && !activeArtist && filtered.length === 0);
+        let initialStreamMeta = null;
         if (needGrid) {
           if (galleryState.batchMode && galleryState.hall !== 'wallpaper-engine') {
             stageHtml +=
               '<div class="gal-batch-bar">' +
                 '<div style="font-size:13px;"><strong>批量打标模式</strong> · 已勾选 <span class="t-num">' + galleryState.selectedKeys.size + '</span> 张（当前筛选共 ' + filtered.length + ' 张）</div>' +
                 '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-                  '<button class="btn btn-mini" type="button" id="galBatchSelectPageBtn">全选当前页 (' + visibleSlice.length + ')</button>' +
+                  '<button class="btn btn-mini" type="button" id="galBatchSelectPageBtn">全选当前已加载 (' + visibleSlice.length + ')</button>' +
                   '<button class="btn btn-mini" type="button" id="galBatchClearSelBtn">清空勾选</button>' +
                   '<button class="btn btn-mini btn-primary" type="button" id="galBatchApplyOpenBtn">打标 / 红心…</button>' +
                   '<button class="btn btn-mini" type="button" id="galBatchImportOpenBtn">JSON 导入标签…</button>' +
@@ -16819,51 +16854,49 @@
               '</div>';
           } else if (galleryState.hall === 'wallpaper-engine') {
             const weCards = visibleSlice.map((item, idx) => renderWeCardHtml(item, idx, 'data-gal-open-lb')).join('');
+            initialStreamMeta = {
+              mode: 'we',
+              renderedCount: visibleSlice.length,
+              totalCount: filtered.length,
+              colCount: 0,
+              colHeights: [],
+              unitLabel: '项'
+            };
             stageHtml +=
-              '<div class="gal-we-grid density-' + esc(galleryState.density) + '">' + weCards + '</div>' +
-              (filtered.length > visibleSlice.length
-                ? '<div class="load-more-wrap"><button class="btn" type="button" id="galLoadMoreBtn">继续加载更多（已显示 ' + visibleSlice.length + ' / 共 ' + filtered.length + ' 项）</button></div>'
-                : '');
+              '<div id="galItemsContainer" class="gal-we-grid density-' + esc(galleryState.density) + '" data-gal-layout-mode="we">' + weCards + '</div>' +
+              buildGalleryStreamFooterHtml(visibleSlice.length, filtered.length, '项');
+          } else if (galleryState.layoutMode === 'masonry') {
+            const containerW = ($main && typeof $main.clientWidth === 'number' && $main.clientWidth > 0)
+              ? Math.max(320, $main.clientWidth - 40)
+              : 0;
+            const colCount = getGalleryMasonryColCount(containerW, galleryState.density);
+            const built = buildGalleryMasonryColumnsHtml(visibleSlice, colCount);
+            initialStreamMeta = {
+              mode: 'masonry',
+              renderedCount: visibleSlice.length,
+              totalCount: filtered.length,
+              colCount: colCount,
+              colHeights: built.colHeights,
+              unitLabel: '张'
+            };
+            stageHtml +=
+              '<div id="galItemsContainer" class="gal-grid density-' + esc(galleryState.density) + ' is-masonry" data-gal-layout-mode="masonry" data-gal-cols="' + colCount + '">' +
+                built.html +
+              '</div>' +
+              buildGalleryStreamFooterHtml(visibleSlice.length, filtered.length, '张');
           } else {
-            const gridCards = visibleSlice.map((item, idx) => {
-              if (item._isWallpaperEngine) {
-                return renderWeCardHtml(item, idx, 'data-gal-open-lb');
-              }
-              const mk = getGalleryMark(item.workKey);
-              const isLoved = Boolean(mk.starred);
-              const isSel = galleryState.selectedKeys.has(item.workKey);
-              const thumbUrl = getGalleryItemThumbUrl(item);
-              const dimText = (item.width && item.height) ? (item.width + '×' + item.height) : formatBytes(item.sizeBytes);
-              const tierLabel = item.tier === '4k+' ? '4K+' : (item.tier === '2k' ? '2K' : (item.tier === '1080p' ? '1080P' : ''));
-              const tagsHtml = (mk.tags && mk.tags.length)
-                ? '<div class="gal-card-tags">' + mk.tags.slice(0, 3).map((t) => '<span class="gal-mini-tag">' + esc(t) + '</span>').join('') + (mk.tags.length > 3 ? '<span class="gal-mini-tag">+' + (mk.tags.length - 3) + '</span>' : '') + '</div>'
-                : '';
-              return (
-                '<article class="gal-card ' + (isSel ? 'is-selected' : '') + '" data-gal-idx="' + idx + '">' +
-                  '<div class="gal-thumb-box" data-gal-open-lb="' + idx + '">' +
-                    '<img src="' + esc(thumbUrl) + '" alt="' + esc(item.name) + '" loading="lazy" decoding="async" crossorigin="anonymous" />' +
-                    (tierLabel ? '<span class="gal-res-badge ' + (item.tier === '4k+' ? 'tier-4k' : '') + ' t-num">' + tierLabel + '</span>' : '') +
-                    (item.mature ? '<span class="gal-mature-pill">福利向</span>' : '') +
-                    '<button class="gal-heart-btn ' + (isLoved ? 'is-loved' : '') + '" type="button" data-gal-love-idx="' + idx + '" title="' + (isLoved ? '取消红心精选' : '加入红心精选') + '">' + (isLoved ? '♥' : '♡') + '</button>' +
-                    (galleryState.batchMode ? '<button class="gal-select-check" type="button" data-gal-sel-idx="' + idx + '" aria-label="勾选">' + (isSel ? '✓' : '') + '</button>' : '') +
-                  '</div>' +
-                  '<div class="gal-card-foot">' +
-                    '<div class="gal-card-title" title="' + esc(item.name) + '">' + esc(item.name) + '</div>' +
-                    '<div class="gal-card-meta t-num">' +
-                      '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc((item.artChannel || item.subGroup || '').replace(/^\d+\./, '').replace(/\s*\([^)]*\)/g, '')) + '</span>' +
-                      '<span style="flex-shrink:0;">' + esc(dimText) + '</span>' +
-                    '</div>' +
-                    tagsHtml +
-                  '</div>' +
-                '</article>'
-              );
-            }).join('');
-
+            const gridCards = visibleSlice.map((item, idx) => renderGalleryItemCardHtml(item, idx, false)).join('');
+            initialStreamMeta = {
+              mode: 'grid',
+              renderedCount: visibleSlice.length,
+              totalCount: filtered.length,
+              colCount: 0,
+              colHeights: [],
+              unitLabel: '张'
+            };
             stageHtml +=
-              '<div class="gal-grid density-' + esc(galleryState.density) + (galleryState.layoutMode === 'masonry' ? ' is-masonry' : '') + '">' + gridCards + '</div>' +
-              (filtered.length > visibleSlice.length
-                ? '<div class="load-more-wrap"><button class="btn" type="button" id="galLoadMoreBtn">继续加载更多（已显示 ' + visibleSlice.length + ' / 共 ' + filtered.length + ' 张）</button></div>'
-                : '');
+              '<div id="galItemsContainer" class="gal-grid density-' + esc(galleryState.density) + '" data-gal-layout-mode="grid">' + gridCards + '</div>' +
+              buildGalleryStreamFooterHtml(visibleSlice.length, filtered.length, '张');
           }
         }
 
@@ -16881,12 +16914,17 @@
         if (isWeHall && galleryState.wePlaylist && galleryState.wePlaylist !== 'ALL') activeFilterChips.push({ k: 'wePlaylist', label: '合集: ' + (galleryState.wePlaylist === '__LOVED__' ? '红心动态壁纸' : galleryState.wePlaylist) });
         if (isWeHall && galleryState.weTag && galleryState.weTag !== 'ALL') activeFilterChips.push({ k: 'weTag', label: '官方标签: ' + galleryState.weTag });
         if (galleryState.query && galleryState.query.trim()) activeFilterChips.push({ k: 'query', label: '搜索: ' + galleryState.query.trim().slice(0, 18) });
-        const advActiveCount = activeFilterChips.filter((c) => c.k !== 'query').length;
+        const advKeys = new Set(['tier', 'orientation', 'year', 'tag', 'weTag']);
+        const advActiveCount = activeFilterChips.filter((c) => advKeys.has(c.k)).length;
         const activeChipsHtml = activeFilterChips.length > 0
           ? '<div class="active-filter-chips" id="galActiveFilterChips">' +
               activeFilterChips.map((c) => '<button type="button" class="active-filter-chip" data-gal-clear-filter="' + esc(c.k) + '" title="点击清除该筛选">' + esc(c.label) + ' <span aria-hidden="true">×</span></button>').join('') +
               '<button type="button" class="active-filter-clear" id="galClearAllFiltersBtn">清除全部</button>' +
             '</div>'
+          : '';
+        const primaryStripsContent = artSubHtml + wePrimarySubHtml;
+        const primaryStripsHtml = primaryStripsContent
+          ? '<div class="gal-primary-strips" id="galPrimaryStrips">' + primaryStripsContent + '</div>'
           : '';
         const advSelectRowHtml = !isWeHall
           ? '<div class="gal-filter-row">' +
@@ -16914,7 +16952,7 @@
         const layoutSegHtml = !isWeHall
           ? '<div class="gal-seg" aria-label="画廊视图布局">' +
               '<button type="button" class="' + (galleryState.layoutMode !== 'masonry' ? 'active' : '') + '" data-gal-layout="grid" title="规整统一网格">网格</button>' +
-              '<button type="button" class="' + (galleryState.layoutMode === 'masonry' ? 'active' : '') + '" data-gal-layout="masonry" title="保留原图比例的瀑布流">瀑布流</button>' +
+              '<button type="button" class="' + (galleryState.layoutMode === 'masonry' ? 'active' : '') + '" data-gal-layout="masonry" title="保留原图比例的多列瀑布流">瀑布流</button>' +
             '</div>'
           : '';
 
@@ -16972,14 +17010,14 @@
                   '</button>') +
             '</div>' +
 
+            primaryStripsHtml +
             activeChipsHtml +
 
             '<div id="galAdvFilterDrawer" class="gal-adv-drawer' + (galleryState.advFiltersOpen ? ' is-open' : '') + '">' +
               '<div class="gal-adv-drawer-inner">' +
                 '<div class="gal-adv-drawer-card">' +
                   advSelectRowHtml +
-                  artSubHtml +
-                  weSubHtml +
+                  weExtraSubHtml +
                   tagChipsHtml +
                 '</div>' +
               '</div>' +
@@ -16987,7 +17025,331 @@
 
             stageHtml +
           '</section>';
+        galleryStreamRuntime.meta = initialStreamMeta;
+        galleryStreamRuntime.listRef = filtered;
+        if (initialStreamMeta) {
+          galleryState.limit = initialStreamMeta.renderedCount;
+        }
+        setupGalleryStreamObserver();
         syncWeMotionPreviews();
+      }
+
+      const GAL_STREAM_BATCH_SIZE = 28;
+      const galleryStreamRuntime = {
+        io: null,
+        ro: null,
+        resizeTimer: null,
+        rafId: 0,
+        meta: null,
+        listRef: null
+      };
+
+      function getGalleryMasonryColCount(containerWidth, density) {
+        const vw = (typeof window !== 'undefined' && Number(window.innerWidth) > 0) ? Number(window.innerWidth) : 1440;
+        if (vw <= 760) return 2;
+        const w = Number(containerWidth) > 0 ? Number(containerWidth) : Math.max(360, vw - 290);
+        if (w <= 640) return 2;
+        if (density === 'compact') {
+          return Math.max(2, Math.min(7, Math.floor((w + 10) / 205)));
+        }
+        if (density === 'large') {
+          return Math.max(2, Math.min(4, Math.floor((w + 16) / 360)));
+        }
+        return Math.max(2, Math.min(6, Math.floor((w + 12) / 260)));
+      }
+
+      function estimateGalleryCardMasonryHeight(item) {
+        const w = Number(item && item.width) || 0;
+        const h = Number(item && item.height) || 0;
+        if (w > 0 && h > 0) {
+          const clampedRatio = Math.min(Math.max(w / h, 0.38), 2.8);
+          return (1 / clampedRatio) + 0.24;
+        }
+        return 1.05;
+      }
+
+      function renderGalleryItemCardHtml(item, idx, isMasonry) {
+        if (item && item._isWallpaperEngine) {
+          return renderWeCardHtml(item, idx, 'data-gal-open-lb');
+        }
+        const mk = getGalleryMark(item.workKey);
+        const isLoved = Boolean(mk.starred);
+        const isSel = galleryState.selectedKeys.has(item.workKey);
+        const thumbUrl = getGalleryItemThumbUrl(item);
+        const dimText = (item.width && item.height) ? (item.width + '×' + item.height) : formatBytes(item.sizeBytes);
+        const tierLabel = item.tier === '4k+' ? '4K+' : (item.tier === '2k' ? '2K' : (item.tier === '1080p' ? '1080P' : ''));
+        const tagsHtml = (mk.tags && mk.tags.length)
+          ? '<div class="gal-card-tags">' + mk.tags.slice(0, 3).map((t) => '<span class="gal-mini-tag">' + esc(t) + '</span>').join('') + (mk.tags.length > 3 ? '<span class="gal-mini-tag">+' + (mk.tags.length - 3) + '</span>' : '') + '</div>'
+          : '';
+        let thumbStyle = '';
+        if (isMasonry && item.width > 0 && item.height > 0) {
+          const ratio = Math.min(Math.max(item.width / item.height, 0.38), 2.8);
+          thumbStyle = ' style="aspect-ratio:' + ratio.toFixed(4) + ';"';
+        }
+        const rawSub = (item.artChannel || item.subGroup || '').replace(/^\d+\./, '').replace(/\s*\([^)]*\)/g, '');
+        return (
+          '<article class="gal-card ' + (isSel ? 'is-selected' : '') + '" data-gal-idx="' + idx + '">' +
+            '<div class="gal-thumb-box" data-gal-open-lb="' + idx + '"' + thumbStyle + '>' +
+              '<img src="' + esc(thumbUrl) + '" alt="' + esc(item.name) + '" loading="lazy" decoding="async" crossorigin="anonymous" />' +
+              (tierLabel ? '<span class="gal-res-badge ' + (item.tier === '4k+' ? 'tier-4k' : '') + ' t-num">' + tierLabel + '</span>' : '') +
+              (item.mature ? '<span class="gal-mature-pill">福利向</span>' : '') +
+              '<button class="gal-heart-btn ' + (isLoved ? 'is-loved' : '') + '" type="button" data-gal-love-idx="' + idx + '" title="' + (isLoved ? '取消红心精选' : '加入红心精选') + '">' + (isLoved ? '♥' : '♡') + '</button>' +
+              (galleryState.batchMode ? '<button class="gal-select-check" type="button" data-gal-sel-idx="' + idx + '" aria-label="勾选">' + (isSel ? '✓' : '') + '</button>' : '') +
+            '</div>' +
+            '<div class="gal-card-foot">' +
+              '<div class="gal-card-title" title="' + esc(item.name) + '">' + esc(item.name) + '</div>' +
+              '<div class="gal-card-meta t-num">' +
+                '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(rawSub) + '</span>' +
+                '<span style="flex-shrink:0;">' + esc(dimText) + '</span>' +
+              '</div>' +
+              tagsHtml +
+            '</div>' +
+          '</article>'
+        );
+      }
+
+      function buildGalleryMasonryColumnsHtml(items, colCount) {
+        const count = Math.max(1, Number(colCount) || 4);
+        const cols = Array.from({ length: count }, () => []);
+        const colHeights = new Array(count).fill(0);
+        for (let i = 0; i < items.length; i++) {
+          let bestCol = 0;
+          let minH = colHeights[0];
+          for (let c = 1; c < count; c++) {
+            if (colHeights[c] < minH - 1e-6) {
+              minH = colHeights[c];
+              bestCol = c;
+            }
+          }
+          cols[bestCol].push(renderGalleryItemCardHtml(items[i], i, true));
+          colHeights[bestCol] += estimateGalleryCardMasonryHeight(items[i]);
+        }
+        const html = cols.map((colCards, cIdx) =>
+          '<div class="gal-masonry-col" data-gal-col="' + cIdx + '">' + colCards.join('') + '</div>'
+        ).join('');
+        return { html, colHeights };
+      }
+
+      function buildGalleryStreamFooterHtml(shownCount, totalCount, unitLabel) {
+        const unit = unitLabel || '张';
+        const hasMore = totalCount > shownCount;
+        if (!hasMore) {
+          return (
+            '<div id="galLoadMoreWrap" class="gal-stream-footer t-num">' +
+              '<span id="galStreamStatusText">已展示全部 ' + totalCount + ' ' + unit + '</span>' +
+            '</div>'
+          );
+        }
+        return (
+          '<div id="galLoadSentinel" class="gal-stream-sentinel" aria-hidden="true"></div>' +
+          '<div id="galLoadMoreWrap" class="gal-stream-footer t-num">' +
+            '<span class="gal-stream-dot" aria-hidden="true"></span>' +
+            '<span id="galStreamStatusText">下滑自动加载更多（已显示 ' + shownCount + ' / 共 ' + totalCount + ' ' + unit + '）</span>' +
+            '<button class="btn btn-mini gal-stream-fallback-btn" type="button" id="galLoadMoreBtn">立即加载下一批</button>' +
+          '</div>'
+        );
+      }
+
+      function cleanupGalleryStreamObserver() {
+        if (galleryStreamRuntime.io) {
+          try { galleryStreamRuntime.io.disconnect(); } catch (e) {}
+          galleryStreamRuntime.io = null;
+        }
+        if (galleryStreamRuntime.ro) {
+          try { galleryStreamRuntime.ro.disconnect(); } catch (e) {}
+          galleryStreamRuntime.ro = null;
+        }
+        if (galleryStreamRuntime.resizeTimer) {
+          clearTimeout(galleryStreamRuntime.resizeTimer);
+          galleryStreamRuntime.resizeTimer = null;
+        }
+        if (galleryStreamRuntime.rafId && typeof cancelAnimationFrame === 'function') {
+          try { cancelAnimationFrame(galleryStreamRuntime.rafId); } catch (e) {}
+          galleryStreamRuntime.rafId = 0;
+        }
+      }
+
+      function syncGalleryStreamFooterDom(meta) {
+        if (typeof document === 'undefined' || typeof document.getElementById !== 'function' || !meta) return;
+        const hasMore = meta.totalCount > meta.renderedCount;
+        const wrap = document.getElementById('galLoadMoreWrap');
+        const sentinel = document.getElementById('galLoadSentinel');
+        if (wrap) {
+          if (!hasMore) {
+            wrap.innerHTML = '<span id="galStreamStatusText">已展示全部 ' + meta.totalCount + ' ' + meta.unitLabel + '</span>';
+            if (sentinel && sentinel.parentNode) sentinel.parentNode.removeChild(sentinel);
+          } else {
+            const stEl = document.getElementById('galStreamStatusText');
+            if (stEl) {
+              stEl.textContent = '下滑自动加载更多（已显示 ' + meta.renderedCount + ' / 共 ' + meta.totalCount + ' ' + meta.unitLabel + '）';
+            }
+          }
+        }
+        const selPageBtn = document.getElementById('galBatchSelectPageBtn');
+        if (selPageBtn) {
+          selPageBtn.textContent = '全选当前已加载 (' + meta.renderedCount + ')';
+        }
+      }
+
+      function appendGalleryNextBatch(batchSize) {
+        const meta = galleryStreamRuntime.meta;
+        const list = galleryStreamRuntime.listRef;
+        if (!meta || !Array.isArray(list) || meta.renderedCount >= list.length) return 0;
+        if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return 0;
+        const container = document.getElementById('galItemsContainer');
+        if (!container) return 0;
+
+        const step = Math.max(12, Number(batchSize) || GAL_STREAM_BATCH_SIZE);
+        const startIdx = meta.renderedCount;
+        const endIdx = Math.min(list.length, startIdx + step);
+        if (endIdx <= startIdx) return 0;
+
+        if (meta.mode === 'masonry') {
+          const colEls = container.querySelectorAll('.gal-masonry-col');
+          if (!colEls || colEls.length === 0) return 0;
+          const colCount = colEls.length;
+          // 优先读取当前各列真实渲染高度作为基准（兼顾已加载完成与未知尺寸的 ZIP 内页），新图只追加到列尾、绝不移动已有图片
+          const measuredPx = [];
+          let hasMeasured = false;
+          for (let c = 0; c < colCount; c++) {
+            const h = Number(colEls[c].offsetHeight) || 0;
+            measuredPx.push(h);
+            if (h > 0) hasMeasured = true;
+          }
+          const colWidth = Number(colEls[0].clientWidth) || 240;
+          const workingHeights = hasMeasured
+            ? measuredPx.slice()
+            : (Array.isArray(meta.colHeights) && meta.colHeights.length === colCount
+                ? meta.colHeights.map((v) => v * colWidth)
+                : new Array(colCount).fill(0));
+          const pendingByCol = Array.from({ length: colCount }, () => []);
+          for (let i = startIdx; i < endIdx; i++) {
+            let bestCol = 0;
+            let minH = workingHeights[0];
+            for (let c = 1; c < colCount; c++) {
+              if (workingHeights[c] < minH - 0.5) {
+                minH = workingHeights[c];
+                bestCol = c;
+              }
+            }
+            pendingByCol[bestCol].push(renderGalleryItemCardHtml(list[i], i, true));
+            const estUnit = estimateGalleryCardMasonryHeight(list[i]);
+            workingHeights[bestCol] += estUnit * colWidth;
+            if (Array.isArray(meta.colHeights) && meta.colHeights.length === colCount) {
+              meta.colHeights[bestCol] += estUnit;
+            }
+          }
+          for (let c = 0; c < colCount; c++) {
+            if (pendingByCol[c].length > 0) {
+              colEls[c].insertAdjacentHTML('beforeend', pendingByCol[c].join(''));
+            }
+          }
+        } else if (meta.mode === 'we') {
+          const chunks = [];
+          for (let i = startIdx; i < endIdx; i++) {
+            chunks.push(renderWeCardHtml(list[i], i, 'data-gal-open-lb'));
+          }
+          container.insertAdjacentHTML('beforeend', chunks.join(''));
+          syncWeMotionPreviews();
+        } else {
+          const chunks = [];
+          for (let i = startIdx; i < endIdx; i++) {
+            chunks.push(renderGalleryItemCardHtml(list[i], i, false));
+          }
+          container.insertAdjacentHTML('beforeend', chunks.join(''));
+        }
+
+        meta.renderedCount = endIdx;
+        galleryState.limit = endIdx;
+        syncGalleryStreamFooterDom(meta);
+        return endIdx - startIdx;
+      }
+
+      function reflowGalleryMasonryColumns(nextColCount) {
+        const meta = galleryStreamRuntime.meta;
+        const list = galleryStreamRuntime.listRef;
+        if (!meta || meta.mode !== 'masonry' || !Array.isArray(list)) return;
+        if (nextColCount === meta.colCount || nextColCount < 1) return;
+        if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+        const container = document.getElementById('galItemsContainer');
+        if (!container) return;
+        const shownSlice = list.slice(0, meta.renderedCount);
+        const rebuilt = buildGalleryMasonryColumnsHtml(shownSlice, nextColCount);
+        container.dataset.galCols = String(nextColCount);
+        container.innerHTML = rebuilt.html;
+        meta.colCount = nextColCount;
+        meta.colHeights = rebuilt.colHeights;
+      }
+
+      function setupGalleryStreamObserver() {
+        cleanupGalleryStreamObserver();
+        const meta = galleryStreamRuntime.meta;
+        if (!meta || typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+        const container = document.getElementById('galItemsContainer');
+        if (!container) return;
+
+        // 1) 瀑布流响应容器宽度（如窗口缩放 / 折叠侧栏）：仅在列数真的变化时才按当前已加载进度原地重分列
+        if (meta.mode === 'masonry' && typeof ResizeObserver === 'function') {
+          galleryStreamRuntime.ro = new ResizeObserver((entries) => {
+            const entry = entries && entries[0];
+            const width = entry && entry.contentRect ? entry.contentRect.width : container.clientWidth;
+            if (!width || width <= 0) return;
+            const targetCols = getGalleryMasonryColCount(width, galleryState.density);
+            if (targetCols !== meta.colCount) {
+              if (galleryStreamRuntime.resizeTimer) clearTimeout(galleryStreamRuntime.resizeTimer);
+              galleryStreamRuntime.resizeTimer = setTimeout(() => {
+                reflowGalleryMasonryColumns(targetCols);
+              }, 160);
+            }
+          });
+          try { galleryStreamRuntime.ro.observe(container); } catch (e) {}
+        }
+
+        // 2) 底部静默无感增量加载（网格 / 瀑布流 / 动态壁纸通用）
+        const sentinel = document.getElementById('galLoadSentinel');
+        if (!sentinel || meta.renderedCount >= meta.totalCount) return;
+
+        const scheduleSilentLoad = () => {
+          if (galleryStreamRuntime.rafId) return;
+          const run = () => {
+            galleryStreamRuntime.rafId = 0;
+            const curMeta = galleryStreamRuntime.meta;
+            if (!curMeta || curMeta.renderedCount >= curMeta.totalCount) {
+              if (galleryStreamRuntime.io) {
+                try { galleryStreamRuntime.io.disconnect(); } catch (e) {}
+                galleryStreamRuntime.io = null;
+              }
+              return;
+            }
+            const added = appendGalleryNextBatch(GAL_STREAM_BATCH_SIZE);
+            if (added > 0 && curMeta.renderedCount < curMeta.totalCount) {
+              const sEl = document.getElementById('galLoadSentinel');
+              if (sEl && typeof sEl.getBoundingClientRect === 'function' && typeof window !== 'undefined') {
+                const rect = sEl.getBoundingClientRect();
+                if (rect.top <= (window.innerHeight || 900) + 700) {
+                  scheduleSilentLoad();
+                }
+              }
+            }
+          };
+          if (typeof requestAnimationFrame === 'function') {
+            galleryStreamRuntime.rafId = requestAnimationFrame(run);
+          } else {
+            run();
+          }
+        };
+
+        if (typeof IntersectionObserver === 'function') {
+          galleryStreamRuntime.io = new IntersectionObserver((entries) => {
+            for (const entry of entries) {
+              if (entry.isIntersecting) {
+                scheduleSilentLoad();
+                break;
+              }
+            }
+          }, { root: null, rootMargin: '700px 0px', threshold: 0 });
+          try { galleryStreamRuntime.io.observe(sentinel); } catch (e) {}
+        }
       }
 
       function exitArtistCollection(opts) {
@@ -16999,8 +17361,9 @@
         galleryState.activeArtistId = '';
         galleryState.artistSubFolder = 'ALL';
         galleryState.artistChaptersExpanded = false;
+        galleryState.artistChaptersHidden = false;
         galleryState.artistChapterQuery = '';
-        galleryState.limit = 60;
+        galleryState.limit = 40;
         popOverlayLayer('gallery-artist', options);
         if (!options.silent && state.activeCategory === 'gallery' && state.galleryView === 'studio') {
           renderGalleryStudio();
@@ -17785,15 +18148,24 @@
         }
         const chapterToggleBtn = e.target.closest('[data-gal-chapter-toggle]');
         if (chapterToggleBtn) {
-          galleryState.artistChaptersExpanded = !galleryState.artistChaptersExpanded;
-          if (!galleryState.artistChaptersExpanded) galleryState.artistChapterQuery = '';
+          const artistCols = (galleryState.data && galleryState.data.artistCollections) || [];
+          const activeArtist = galleryState.activeArtistId
+            ? artistCols.find((c) => c.id === galleryState.activeArtistId)
+            : null;
+          const totalSubs = (activeArtist && Array.isArray(activeArtist.subFolders)) ? activeArtist.subFolders.length : 0;
+          if (totalSubs > GAL_CHAPTER_COLLAPSE_THRESHOLD) {
+            galleryState.artistChaptersExpanded = !galleryState.artistChaptersExpanded;
+            if (!galleryState.artistChaptersExpanded) galleryState.artistChapterQuery = '';
+          } else {
+            galleryState.artistChaptersHidden = !galleryState.artistChaptersHidden;
+          }
           renderGalleryStudio();
           return;
         }
         const artistSubBtn = e.target.closest('[data-gal-artist-sub]');
         if (artistSubBtn) {
           galleryState.artistSubFolder = artistSubBtn.dataset.galArtistSub;
-          galleryState.limit = 60;
+          galleryState.limit = 40;
           renderGalleryStudio();
           return;
         }
@@ -17802,8 +18174,9 @@
           galleryState.activeArtistId = openArtistEl.dataset.galOpenArtist;
           galleryState.artistSubFolder = 'ALL';
           galleryState.artistChaptersExpanded = false;
+          galleryState.artistChaptersHidden = false;
           galleryState.artistChapterQuery = '';
-          galleryState.limit = 60;
+          galleryState.limit = 40;
           pushOverlayLayer('gallery-artist', (opts) => exitArtistCollection(opts));
           renderGalleryStudio();
           return;
@@ -17887,7 +18260,10 @@
           return;
         }
         if (e.target.closest('#galLoadMoreBtn')) {
-          galleryState.limit += 60;
+          if (typeof appendGalleryNextBatch === 'function' && appendGalleryNextBatch(48) > 0) {
+            return;
+          }
+          galleryState.limit += 48;
           renderGalleryStudio();
           return;
         }

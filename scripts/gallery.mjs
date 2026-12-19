@@ -1033,8 +1033,10 @@ export async function scanGalleryIndex({
           }
 
           if (ent.isDirectory()) {
-            // 支持未来用户直接把画师画集解压成子文件夹放入 2.画师与作品集\
+            // 支持用户把画师画集/设定集以文件夹形式放入 2.作品集、设定集\，并完整统计内部子文件夹标签分类
+            const colId = makeArtistCollectionId(src.diskUid, relPathFromDisk);
             const dirImages = [];
+            const folderCounts = new Map();
             const walkArtistFolder = async (subAbs, subRelSegs) => {
               if (isPrivacyPath(subAbs, privacyConfig)) return;
               let subEnts;
@@ -1066,6 +1068,9 @@ export async function scanGalleryIndex({
                     height = dim?.height || 0;
                     probedCount++;
                   }
+                  const innerDirSegs = subRelSegs.slice(nextSegs.length);
+                  const folderLabel = innerDirSegs.length > 0 ? innerDirSegs.join('/') : '(根目录)';
+                  folderCounts.set(folderLabel, (folderCounts.get(folderLabel) || 0) + 1);
                   const rec = {
                     id: aid,
                     workKey: buildGalleryAssetWorkKey(fileRel),
@@ -1083,7 +1088,8 @@ export async function scanGalleryIndex({
                     year: extractAssetYear(se.name, sst.mtimeMs),
                     hall: 'artists',
                     topHall: relSegments[0],
-                    subGroup: ent.name,
+                    artistCollectionId: colId,
+                    subGroup: folderLabel,
                     artHall: '',
                     artChannel: '',
                     mature: /福利向|mature|nsfw/i.test(sRel.join('/')),
@@ -1096,7 +1102,7 @@ export async function scanGalleryIndex({
               }
             };
             await walkArtistFolder(fullPath, nextSegs);
-            const colId = makeArtistCollectionId(src.diskUid, relPathFromDisk);
+            const subFolders = Array.from(folderCounts.entries()).map(([name, count]) => ({ name, count }));
             artistCollections.push({
               id: colId,
               workKey: buildGalleryAssetWorkKey(relPathFromDisk),
@@ -1112,7 +1118,7 @@ export async function scanGalleryIndex({
               year: extractAssetYear(ent.name, mtimeMs),
               pageCount: dirImages.length,
               coverAssetId: dirImages[0]?.id || null,
-              subFolders: [],
+              subFolders,
               pages: [],
               nestedArchives: []
             });
@@ -1240,7 +1246,7 @@ export async function scanGalleryIndex({
     stats: {
       totalAssets: assets.length,
       artistCollectionsCount: artistCollections.length,
-      artistStreamablePages: artistCollections.reduce((s, c) => s + (c.mode === 'streamable-zip' ? c.pageCount : 0), 0),
+      artistStreamablePages: artistCollections.reduce((s, c) => s + ((c.mode === 'streamable-zip' || c.mode === 'folder') ? c.pageCount : 0), 0),
       matureCount,
       frozenCount,
       stagingCount,

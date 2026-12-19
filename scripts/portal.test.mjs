@@ -4888,3 +4888,187 @@ test('V3.0 Slice C4 四大专业工作台深度改版、阅读器悬浮 HUD、�
   c4.renderBooksStudio();
   assert.ok($mainC4.innerHTML.includes('sk-grid-books'), '文学加载超 300ms 时应展示 3:4 书封骨架屏');
 });
+
+test('V3.0.1 画廊多列瀑布流防重排、双模式静默增量加载、文件夹分类折叠与主馆二级条外露', () => {
+  const portalHtml = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+
+  // 1) CSS 契约：彻底弃用 column-count，改用 Flex 多列容器 + 底部哨兵
+  assert.equal(portalHtml.includes('.gal-grid.is-masonry { display: block; column-count:'), false, '瀑布流不应再使用纵向倒序且重排的 CSS column-count');
+  assert.ok(portalHtml.includes('.gal-masonry-col'), '瀑布流应定义独立列容器 .gal-masonry-col');
+  assert.ok(portalHtml.includes('id="galLoadSentinel"'), '应渲染静默加载底部哨兵 #galLoadSentinel');
+  assert.ok(portalHtml.includes('id="galPrimaryStrips"'), '视觉艺术/动态壁纸主分类条应直接外露');
+
+  // 2) VM 实测：多列瀑布流首行从左到右有序 + 增量追加严格仅向列尾 append 不重排旧卡片 + 网格模式增量追加
+  const chapStart = portalHtml.indexOf('const GAL_CHAPTER_COLLAPSE_THRESHOLD =');
+  const chapEnd = portalHtml.indexOf('function renderWeCardHtml(', chapStart);
+  const galStart = portalHtml.indexOf('function renderGalleryStudio() {');
+  const galEnd = portalHtml.indexOf('function exitArtistCollection(opts) {', galStart);
+
+  const mockItems = Array.from({ length: 75 }, (_, i) => ({
+    id: `g-${i}`,
+    workKey: `w:g-${i}`,
+    name: `插画_${String(i).padStart(3, '0')}.jpg`,
+    width: i % 3 === 0 ? 1200 : 1920,
+    height: i % 3 === 0 ? 1800 : 1080,
+    tier: '2k',
+    sizeBytes: 204800,
+    subGroup: '概念图'
+  }));
+
+  let colDomHtml = [];
+  let gridDomHtml = '';
+  let statusText = '';
+  let sentinelRemoved = false;
+  const mockCols = [];
+  const makeMockCol = (idx) => ({
+    dataset: { galCol: String(idx) },
+    offsetHeight: 0,
+    clientWidth: 260,
+    insertAdjacentHTML(pos, html) {
+      assert.equal(pos, 'beforeend', '瀑布流增量追加必须只向列尾 beforeend 插入');
+      colDomHtml[idx] += html;
+      this.offsetHeight += 240;
+    }
+  });
+  const mockContainer = {
+    dataset: {},
+    clientWidth: 1120,
+    querySelectorAll(sel) {
+      return sel === '.gal-masonry-col' ? mockCols : [];
+    },
+    insertAdjacentHTML(pos, html) {
+      assert.equal(pos, 'beforeend', '网格模式增量追加必须只向容器末尾 beforeend 插入');
+      gridDomHtml += html;
+    }
+  };
+  const mockSentinel = {
+    parentNode: {
+      removeChild() { sentinelRemoved = true; }
+    }
+  };
+  const mockWrap = {
+    innerHTML: ''
+  };
+  const mockStatusEl = {
+    set textContent(v) { statusText = String(v); },
+    get textContent() { return statusText; }
+  };
+
+  const $mainMock = { innerHTML: '', clientWidth: 1160 };
+  const sandbox = {
+    window: { innerWidth: 1440, innerHeight: 900 },
+    document: {
+      activeElement: null,
+      getElementById(id) {
+        if (id === 'galItemsContainer') return mockContainer;
+        if (id === 'galLoadSentinel') return sentinelRemoved ? null : mockSentinel;
+        if (id === 'galLoadMoreWrap') return mockWrap;
+        if (id === 'galStreamStatusText') return mockStatusEl;
+        return null;
+      }
+    },
+    state: { serverOnline: true, galleryHall: 'art', vaultUnlocked: false },
+    ICONS: new Proxy({}, { get: () => '<svg></svg>' }),
+    WE_TYPE_LABELS: { scene: '场景', video: '视频' },
+    $main: $mainMock,
+    esc: (s) => String(s ?? ''),
+    formatBytes: (n) => `${n || 0} B`,
+    cleanupWeMotionPreviews: () => {},
+    ensureGalleryLoaded: () => {},
+    getVisibleWallpaperEngineItems: () => [],
+    computeFilteredGalleryItems: () => mockItems,
+    getAllGalleryTags: () => [{ id: 'Fantasy', label: '奇幻' }],
+    renderArtistCollectionsSection: () => '',
+    renderWallpaperEngineFeaturedSection: () => '',
+    renderWeCardHtml: () => '',
+    getGalleryMark: () => ({}),
+    getGalleryItemThumbUrl: (it) => `/api/gallery/thumb?id=${it.id}`,
+    syncWeMotionPreviews: () => {},
+    galleryState: {
+      hall: 'art', limit: 40, loaded: true, loading: false, showSkeleton: false, error: '',
+      data: {
+        assets: mockItems,
+        artistCollections: [{
+          id: 'col-demo', title: '测试设定集', mode: 'folder', pageCount: 70, sizeBytes: 1024,
+          subFolders: Array.from({ length: 7 }, (_, k) => ({ name: `章节_${k + 1}`, count: 10 }))
+        }],
+        artChannels: [{ hall: '1.概念设计', shortName: '1.概念设计', channels: [{ channel: '角色设计', shortName: '角色设计', count: 10, mature: false }] }],
+        stats: { artistStreamablePages: 70 },
+        years: [2026]
+      },
+      marks: {}, showMature: false, showFrozen: false, showStaging: false,
+      activeArtistId: '', artistSubFolder: 'ALL', artistChaptersExpanded: false, artistChaptersHidden: false, artistChapterQuery: '',
+      query: '', tier: 'ALL', orientation: 'ALL', year: 'ALL', tag: 'ALL',
+      artHall: 'ALL', artChannel: 'ALL', sortBy: 'natural', density: 'standard',
+      layoutMode: 'masonry', advFiltersOpen: false, weType: 'ALL', wePlaylist: 'ALL', weTag: 'ALL', weMotionMode: 'hover',
+      batchMode: false, selectedKeys: new Set()
+    }
+  };
+
+  vm.createContext(sandbox);
+  vm.runInContext(
+    portalHtml.slice(chapStart, chapEnd) + '\n' +
+    portalHtml.slice(galStart, galEnd) + '\n' +
+    'this.__gal = { renderGalleryStudio, appendGalleryNextBatch, buildGalleryMasonryColumnsHtml, renderArtistChaptersSection, galleryStreamRuntime };',
+    sandbox
+  );
+
+  // 2a) 验证视觉艺术主馆二级条直接外露于 #galPrimaryStrips（即使更多筛选抽屉关闭）
+  sandbox.__gal.renderGalleryStudio();
+  assert.ok($mainMock.innerHTML.includes('id="galPrimaryStrips"') && $mainMock.innerHTML.includes('ArtStation 大馆'), '视觉艺术大馆分类应直接外露');
+  assert.ok($mainMock.innerHTML.includes('data-gal-col="0"') && $mainMock.innerHTML.includes('data-gal-col="3"'), '1160px 容器标准密度应渲染 4 列瀑布流');
+
+  // 2b) 首行前 4 张必须严格按 0, 1, 2, 3 从左到右落入第 0, 1, 2, 3 列首位
+  const colChunks = [];
+  for (let c = 0; c < 4; c++) {
+    const startTag = `<div class="gal-masonry-col" data-gal-col="${c}">`;
+    const sIdx = $mainMock.innerHTML.indexOf(startTag);
+    assert.ok(sIdx >= 0, `应找到第 ${c} 列容器`);
+    const nextTag = c < 3 ? `<div class="gal-masonry-col" data-gal-col="${c + 1}">` : '</div><div id="galLoadSentinel"';
+    const eIdx = $mainMock.innerHTML.indexOf(nextTag, sIdx + startTag.length);
+    assert.ok(eIdx > sIdx, `应定位第 ${c} 列结束边界`);
+    const body = $mainMock.innerHTML.slice(sIdx + startTag.length, eIdx).replace(/<\/div>$/, '');
+    colChunks.push(body);
+    const firstCardMatch = body.match(/data-gal-idx="(\d+)"/);
+    assert.ok(firstCardMatch, `第 ${c} 列应包含首张卡片`);
+    assert.equal(Number(firstCardMatch[1]), c, `瀑布流首行第 ${c} 列首位应严格为索引 ${c}`);
+  }
+
+  // 2c) 增量追加第 2 批（40..67）时，已有第 0..39 张所在列的前缀 HTML 100% 纹丝不动
+  colDomHtml = colChunks.slice();
+  const snapshotBefore = colDomHtml.slice();
+  mockCols.length = 0;
+  for (let c = 0; c < 4; c++) mockCols.push(makeMockCol(c));
+
+  const added1 = sandbox.__gal.appendGalleryNextBatch(28);
+  assert.equal(added1, 28);
+  for (let c = 0; c < 4; c++) {
+    assert.ok(colDomHtml[c].startsWith(snapshotBefore[c]), `增量加载后第 ${c} 列已有卡片顺序与节点严禁重排`);
+  }
+  const allIndicesAfter1 = [...colDomHtml.join('').matchAll(/data-gal-idx="(\d+)"/g)].map((m) => Number(m[1])).sort((a, b) => a - b);
+  assert.equal(allIndicesAfter1.length, 68);
+  assert.equal(allIndicesAfter1[0], 0);
+  assert.equal(allIndicesAfter1[67], 67);
+
+  // 追加最后 7 张耗尽全部 75 张后应移除哨兵并切换完成文案
+  const added2 = sandbox.__gal.appendGalleryNextBatch(28);
+  assert.equal(added2, 7);
+  assert.equal(sentinelRemoved, true, '全部加载完成后应自动移除底部哨兵');
+  assert.ok(mockWrap.innerHTML.includes('已展示全部 75 张'));
+
+  // 2d) 网格模式同样支持静默增量追加不重建已有 DOM
+  sentinelRemoved = false;
+  gridDomHtml = '';
+  sandbox.galleryState.layoutMode = 'grid';
+  sandbox.galleryState.limit = 40;
+  sandbox.__gal.renderGalleryStudio();
+  assert.ok($mainMock.innerHTML.includes('data-gal-layout-mode="grid"') && $mainMock.innerHTML.includes('id="galLoadSentinel"'));
+  const gridAdded = sandbox.__gal.appendGalleryNextBatch(28);
+  assert.equal(gridAdded, 28);
+  assert.ok(gridDomHtml.includes('data-gal-idx="40"') && gridDomHtml.includes('data-gal-idx="67"'));
+  assert.equal(gridDomHtml.includes('data-gal-idx="0"'), false, '网格增量追加绝不应重绘已有首屏卡片');
+
+  // 2e) 文件夹设定集 7 个子文件夹应渲染「文件夹 / 章节分类」与折叠/展开按钮
+  const chapHtml = sandbox.__gal.renderArtistChaptersSection(sandbox.galleryState.data.artistCollections[0]);
+  assert.ok(chapHtml.includes('文件夹 / 章节分类') && chapHtml.includes('展开全部 7 个 ▾') && chapHtml.includes('data-gal-chapter-toggle="1"'));
+});

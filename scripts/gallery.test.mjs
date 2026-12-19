@@ -1406,3 +1406,65 @@ test('V2.3-WE4 虚拟副屏后台录制 ffmpeg 参数构建与设备令牌防注
   const badRes = setVirtualDisplayActive(true, { vddToken: 'ROOT#0"; calc.exe; #' });
   assert.equal(badRes.ok, false);
 });
+
+test('V3.0.1 文件夹形态设定集：完整统计多层 subFolders、标记 artistCollectionId 与 subGroup 并计入可直览页数', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-gal-folder-col-'));
+  try {
+    const fakeDrive = path.join(tmpBase, 'driveZ');
+    const galRoot = path.join(fakeDrive, '6.画廊');
+    const colRoot = path.join(galRoot, '2.作品集、设定集', '示例动画设定集');
+    const subA = path.join(colRoot, '1.画册单行本', '官方', 'Mini Book');
+    const subB = path.join(colRoot, '1.画册单行本', '同人', 'Doujin A');
+    const subC = path.join(colRoot, '2.图库收集', '角色原画');
+    fs.mkdirSync(subA, { recursive: true });
+    fs.mkdirSync(subB, { recursive: true });
+    fs.mkdirSync(subC, { recursive: true });
+
+    const png1 = makePngBuffer(1600, 1200);
+    const png2 = makePngBuffer(1200, 1800);
+    fs.writeFileSync(path.join(colRoot, '000_cover.png'), png1);
+    fs.writeFileSync(path.join(subA, '001.png'), png1);
+    fs.writeFileSync(path.join(subA, '002.png'), png2);
+    fs.writeFileSync(path.join(subB, '001.png'), png2);
+    fs.writeFileSync(path.join(subC, '001.png'), png1);
+    fs.writeFileSync(path.join(subC, '002.png'), png1);
+    fs.writeFileSync(path.join(subC, '003.png'), png2);
+
+    const cfg = {
+      drives: [{ id: 'Z', diskUid: 'disk-z-folder-test', root: fakeDrive, label: '测试盘', role: 'primary' }],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: [] },
+      categories: [{
+        id: 'gallery',
+        title: '画廊',
+        sources: [{ drive: 'Z', diskUid: 'disk-z-folder-test', path: '6.画廊', strategy: 'tree' }]
+      }]
+    };
+    const scanned = await scanGalleryIndex({
+      portalRoot: tmpBase,
+      config: cfg,
+      resolvedDriveRoots: { 'disk-z-folder-test': fakeDrive },
+      writeToDisk: false
+    });
+
+    assert.equal(scanned.artistCollections.length, 1);
+    const col = scanned.artistCollections[0];
+    assert.equal(col.mode, 'folder');
+    assert.equal(col.pageCount, 7);
+    assert.equal(scanned.stats.artistStreamablePages, 7, '文件夹形态设定集页数应计入可直览页数');
+
+    assert.deepEqual(col.subFolders, [
+      { name: '(根目录)', count: 1 },
+      { name: '1.画册单行本/官方/Mini Book', count: 2 },
+      { name: '1.画册单行本/同人/Doujin A', count: 1 },
+      { name: '2.图库收集/角色原画', count: 3 }
+    ]);
+
+    const colAssets = scanned.assets.filter((a) => a.artistCollectionId === col.id);
+    assert.equal(colAssets.length, 7, '每张文件夹设定集内页均应标记 artistCollectionId');
+    assert.ok(colAssets.some((a) => a.subGroup === '1.画册单行本/官方/Mini Book'));
+    assert.ok(colAssets.some((a) => a.subGroup === '2.图库收集/角色原画'));
+    assert.ok(colAssets.some((a) => a.subGroup === '(根目录)'));
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
