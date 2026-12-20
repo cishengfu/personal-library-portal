@@ -10,9 +10,18 @@
  * - 严格分级无痕隔离：命中 matureVault 配置的私密目录内容永不写入磁盘索引/封面缓存/TOC 缓存/SQLite user_marks
  */
 
+import {
+  trackWorkbenchSources,
+  tryReadWorkbenchSnapshot,
+  resolveSourceDiskUid,
+  resolveWorkbenchSourceRoot,
+  canonicalJson,
+  hash
+} from './guard.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import {
   isPrivacyPath,
   normalizeLocalWinPath,
@@ -245,46 +254,235 @@ export function resolveBookMetaStoragePaths(portalRoot, config = null) {
   };
 }
 
-export function readBookMetadataStore(portalRoot, config = null) {
-  const empty = { schemaVersion: BOOK_METADATA_SCHEMA, updatedAtMs: 0, entries: {} };
-  if (!portalRoot) return empty;
-  const { metadataFile: metaPath } = resolveBookMetaStoragePaths(portalRoot, config);
-  if (!metaPath || !fs.existsSync(metaPath)) return empty;
-  try {
-    const raw = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-    if (!raw || typeof raw !== 'object' || !raw.entries || typeof raw.entries !== 'object') return empty;
-    return {
-      schemaVersion: String(raw.schemaVersion || BOOK_METADATA_SCHEMA),
-      updatedAtMs: Number(raw.updatedAtMs || 0),
-      entries: raw.entries
-    };
-  } catch {
-    return empty;
-  }
+function metadataError(code, message, statusCode = 409) {
+  return Object.assign(new Error(message), { code: 'BOOK_METADATA_' + code, statusCode });
 }
 
-export function writeBookMetadataStore(portalRoot, store, config = null) {
-  if (!portalRoot) throw new Error('portalRoot 缺失，无法写入书籍元数据');
-  const { metadataFile: metaPath } = resolveBookMetaStoragePaths(portalRoot, config);
-  fs.mkdirSync(path.dirname(metaPath), { recursive: true });
-  const payload = {
-    schemaVersion: BOOK_METADATA_SCHEMA,
-    updatedAtMs: Date.now(),
-    entries: store && typeof store.entries === 'object' ? store.entries : {}
+function emptyMetadata() {
+  return { schemaVersion: BOOK_METADATA_SCHEMA, updatedAtMs: 0, entries: {} };
+}
+
+function metadataRevision(store, hasBytes) {
+  return hasBytes ? hash(canonicalJson(store.entries)) : '';
+}
+
+function normalizeOptionalTimestamp(val, invalid) {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) invalid();
+  const rounded = Math.round(val);
+  if (!Number.isSafeInteger(rounded) || rounded < 0) invalid();
+  return rounded;
+}
+
+function validateMetadata(store) {
+  const record = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const fields = ['title', 'author', 'description', 'coverHash', 'coverExt', 'coverSource', 'coverUrl', 'sourceSiteUrl', 'confidence'];
+  const invalid = () => {
+    throw metadataError('INVALID', '书籍资料文件结构异常，已停止写入。请保留原件并检查备份。');
   };
-  writeFileAtomic(metaPath, JSON.stringify(payload, null, 2), 'utf8');
-  return payload;
+  if (record(store) && store.schemaVersion !== undefined && store.schemaVersion !== null && store.schemaVersion !== BOOK_METADATA_SCHEMA) {
+    throw metadataError('VERSION', '书籍资料版本不兼容，已停止操作。请使用支持该版本的程序。');
+  }
+  if (!record(store) || !record(store.entries)) invalid();
+  if (store.schemaVersion === null) delete store.schemaVersion;
+  const rootTs = normalizeOptionalTimestamp(store.updatedAtMs, invalid);
+  if (rootTs !== undefined) store.updatedAtMs = rootTs;
+  else if (store.updatedAtMs === null) store.updatedAtMs = 0;
+
+  for (const [key, entry] of Object.entries(store.entries)) {
+    if (!isBookWorkKey(key) || !record(entry)) invalid();
+    const entryTs = normalizeOptionalTimestamp(entry.updatedAtMs, invalid);
+    if (entryTs !== undefined) entry.updatedAtMs = entryTs;
+    else if (entry.updatedAtMs === null) delete entry.updatedAtMs;
+
+    if (entry.deleted === false || entry.deleted === null) {
+      delete entry.deleted;
+    } else if (entry.deleted !== undefined) {
+      if (entry.deleted !== true || !entry.updatedAtMs) invalid();
+    }
+
+    for (const k of fields) {
+      if (entry[k] === null) delete entry[k];
+      else if (entry[k] !== undefined && typeof entry[k] !== 'string') invalid();
+    }
+
+    if (entry.genres === null) {
+      delete entry.genres;
+    } else if (entry.genres !== undefined) {
+      if (!Array.isArray(entry.genres) || entry.genres.some(g => typeof g !== 'string')) invalid();
+    }
+
+    if (entry.manualLocked === null) {
+      delete entry.manualLocked;
+    } else if (entry.manualLocked !== undefined && typeof entry.manualLocked !== 'boolean') {
+      invalid();
+    }
+
+    const scrapedTs = normalizeOptionalTimestamp(entry.scrapedAfterReset, invalid);
+    if (entry.manualLocked === true || entry.deleted === true || entry.scrapedAfterReset === null) {
+      // 锁定官封或重置条目绝不保留 scrapedAfterReset，自愈历史遗留脏标记
+      delete entry.scrapedAfterReset;
+    } else if (scrapedTs !== undefined) {
+      entry.scrapedAfterReset = scrapedTs;
+    }
+  }
 }
 
-export function writeBookMetadataEntry(portalRoot, workKey, patch = {}, { reset = false, config = null } = {}) {
-  if (!isBookWorkKey(workKey)) throw new Error('非法的 workKey');
-  const store = readBookMetadataStore(portalRoot, config);
-  if (reset) {
-    delete store.entries[workKey];
-    writeBookMetadataStore(portalRoot, store, config);
-    return null;
+function metadataFileExists(file) {
+  const st = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (st && (!st.isFile() || st.isSymbolicLink())) {
+    throw metadataError('IO', '书籍资料路径不是普通文件，已停止操作。', 503);
   }
-  const prev = (store.entries[workKey] && typeof store.entries[workKey] === 'object') ? store.entries[workKey] : {};
+  return Boolean(st);
+}
+
+// 只有首次缺少文件可以建空库。文件确认存在之后的任何读取失败都不能降级成空库。
+function readMetadataFile(file, { allowMissing = false } = {}) {
+  let bytes;
+  try {
+    if (!metadataFileExists(file)) {
+      if (!allowMissing && metadataFileExists(file + '.bak')) {
+        throw metadataError('MISSING', '书籍资料文件缺失，但备份仍在。请先检查备份再恢复。');
+      }
+      return { bytes: null, store: emptyMetadata() };
+    }
+    bytes = fs.readFileSync(file);
+  } catch (err) {
+    if (err.code === 'BOOK_METADATA_MISSING') throw err;
+    throw metadataError('IO', '暂时无法读取书籍资料，请检查磁盘和文件权限后重试。', 503);
+  }
+  let store;
+  try {
+    store = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    throw metadataError('INVALID', '书籍资料文件无法解析，原件已保留。请使用 --check-backup 检查备份。');
+  }
+  validateMetadata(store);
+  return { bytes, store };
+}
+
+// 不复用 portal-task.db，整馆同步时外层已经持有该锁。使用同目录独立的 SQLite
+// 事务锁，进程意外退出后由系统释放。锁只跨越本地读改写，不跨越网络请求。
+// 兼容 NTFS Junction 与 8.3 短路径：不再强检祖先目录 realpath 相等，仅通过 lstat 保护目标文件自身非软链。
+function withMetadataLocks(files, run) {
+  const locks = [];
+  const paths = new Map();
+  for (const file of files) {
+    const abs = path.resolve(file);
+    const dir = path.dirname(abs);
+    fs.mkdirSync(dir, { recursive: true });
+    let canonDir = dir;
+    try { canonDir = fs.realpathSync(dir); } catch {}
+    const canonFile = path.join(canonDir, path.basename(abs));
+    const key = process.platform === 'win32' ? canonFile.toLowerCase() : canonFile;
+    if (!paths.has(key)) paths.set(key, abs);
+  }
+  try {
+    try {
+      for (const k of [...paths.keys()].sort()) {
+        const file = paths.get(k);
+        metadataFileExists(file);
+        const lockPath = file + '.lock';
+        metadataFileExists(lockPath);
+        const lock = new DatabaseSync(lockPath);
+        locks.push(lock);
+        lock.exec('PRAGMA busy_timeout=1000; BEGIN IMMEDIATE');
+      }
+    } catch (err) {
+      if (err.code === 'BOOK_METADATA_IO') throw err;
+      throw metadataError('LOCKED', '书籍资料正在更新或目录不可写，请稍后重试。', 503);
+    }
+    return run();
+  } finally {
+    for (const lock of locks.reverse()) lock.close();
+  }
+}
+
+function nextMetadataTime(store, previous = null) {
+  const t = Math.max(Date.now(), (store.updatedAtMs || 0) + 1, (previous?.updatedAtMs || 0) + 1);
+  if (!Number.isSafeInteger(t)) throw metadataError('INVALID', '书籍资料的版本时间异常，已停止写入。');
+  return t;
+}
+
+function checkMetadataVersion(file, previous, { createdBackup = false } = {}) {
+  const current = readMetadataFile(file, { allowMissing: createdBackup && previous === null }).bytes;
+  if (previous === null ? current !== null : !current?.equals(previous)) {
+    throw metadataError('CONFLICT', '书籍资料已被其他操作更新，请重新读取后再保存。');
+  }
+}
+
+function commitMetadata(file, before, store) {
+  validateMetadata(store);
+  const bytes = Buffer.from(JSON.stringify(store, null, 2));
+  try {
+    checkMetadataVersion(file, before.bytes);
+    metadataFileExists(file + '.bak');
+    if (before.bytes === null) {
+      // 首次建库：先写主文件再建 .bak，避免主文件写失败残留孤立 .bak 导致永久 BOOK_METADATA_MISSING
+      writeFileAtomic(file, bytes, null);
+      writeFileAtomic(file + '.bak', bytes, null);
+    } else {
+      // 覆盖已有文件：先备份旧版再原子替换主文件
+      writeFileAtomic(file + '.bak', before.bytes, null);
+      writeFileAtomic(file, bytes, null);
+    }
+  } catch (err) {
+    if (String(err.code || '').startsWith('BOOK_METADATA_')) throw err;
+    throw metadataError('IO', '书籍资料或备份写入失败，请检查磁盘空间和权限。', 503);
+  }
+  return bytes;
+}
+
+function metadataView(file, { bytes, store }) {
+  const entries = {}, resets = {};
+  for (const [key, entry] of Object.entries(store.entries)) {
+    if (entry.deleted) resets[key] = entry.updatedAtMs;
+    else entries[key] = entry;
+  }
+  const view = { schemaVersion: BOOK_METADATA_SCHEMA, updatedAtMs: store.updatedAtMs || 0, entries, resets };
+  view.revision = metadataRevision(store, Boolean(bytes));
+  return view;
+}
+
+export function readBookMetadataStore(portalRoot, config = null) {
+  if (!portalRoot) return { ...emptyMetadata(), resets: {}, revision: '' };
+  const file = resolveBookMetaStoragePaths(portalRoot, config).metadataFile;
+  return metadataView(file, readMetadataFile(file));
+}
+
+// 兼容整库调用者，通过显式 expectedRevision / store.revision 防止过期或来源不明快照覆盖现存文件（支持 structuredClone）。
+export function writeBookMetadataStore(portalRoot, store, config = null, { expectedRevision } = {}) {
+  if (!portalRoot) throw new Error('portalRoot 缺失，无法写入书籍元数据');
+  const file = resolveBookMetaStoragePaths(portalRoot, config).metadataFile;
+  return withMetadataLocks([file], () => {
+    const before = readMetadataFile(file);
+    const currentRev = metadataRevision(before.store, Boolean(before.bytes));
+    const expectedRev = expectedRevision !== undefined ? expectedRevision : store?.revision;
+    if (before.bytes !== null) {
+      if (typeof expectedRev !== 'string' || expectedRev !== currentRev) {
+        throw metadataError('CONFLICT', '书籍资料快照已变化，请重新读取后再保存。');
+      }
+    } else if (expectedRev !== undefined && expectedRev !== '') {
+      throw metadataError('CONFLICT', '书籍资料快照已变化，请重新读取后再保存。');
+    }
+    const candidate = store && typeof store === 'object' ? structuredClone(store) : store;
+    validateMetadata(candidate);
+    const next = before.store;
+    for (const key of new Set([...Object.keys(next.entries), ...Object.keys(candidate.entries)])) {
+      const prev = next.entries[key], value = candidate.entries[key];
+      if ((!value && prev?.deleted) || canonicalJson(prev) === canonicalJson(value)) continue;
+      next.updatedAtMs = nextMetadataTime(next, prev);
+      const entry = { ...(value || { deleted: true }), updatedAtMs: next.updatedAtMs };
+      if (entry.manualLocked === true || entry.deleted === true) delete entry.scrapedAfterReset;
+      next.entries[key] = entry;
+    }
+    next.schemaVersion = BOOK_METADATA_SCHEMA;
+    const bytes = commitMetadata(file, before, next);
+    return metadataView(file, { bytes, store: next });
+  });
+}
+
+function patchBookMetadata(prev, patch) {
   const next = { ...prev };
   if (Object.prototype.hasOwnProperty.call(patch, 'description')) {
     next.description = String(patch.description || '').replace(/\r\n?/g, '\n').trim().slice(0, 2000);
@@ -319,10 +517,119 @@ export function writeBookMetadataEntry(portalRoot, workKey, patch = {}, { reset 
   if (Object.prototype.hasOwnProperty.call(patch, 'manualLocked')) {
     next.manualLocked = Boolean(patch.manualLocked);
   }
-  next.updatedAtMs = Date.now();
-  store.entries[workKey] = next;
-  writeBookMetadataStore(portalRoot, store, config);
   return next;
+}
+
+export function writeBookMetadataEntry(portalRoot, workKey, patch = {}, { reset = false, config = null, scrapedFrom, expectedRevision } = {}) {
+  if (!portalRoot || !isBookWorkKey(workKey)) throw new Error('书籍资料缺少有效的门户或作品标识');
+  const file = resolveBookMetaStoragePaths(portalRoot, config).metadataFile;
+  return withMetadataLocks([file], () => {
+    const before = readMetadataFile(file);
+    const store = before.store;
+    if (expectedRevision !== undefined && expectedRevision !== metadataRevision(store, Boolean(before.bytes))) {
+      throw metadataError('CONFLICT', '书籍资料快照已变化，请重新读取后再保存。');
+    }
+    const prev = store.entries[workKey];
+    if (scrapedFrom !== undefined) {
+      // 支持经 structuredClone 克隆的快照：以显式 revision 字段校验快照结构，仅比对目标书防止并发覆盖。
+      const validSnapshot = Boolean(
+        scrapedFrom && typeof scrapedFrom === 'object' &&
+        typeof scrapedFrom.revision === 'string' &&
+        scrapedFrom.entries && typeof scrapedFrom.entries === 'object'
+      );
+      if (!validSnapshot) return null;
+      const seen = scrapedFrom.entries[workKey] || (scrapedFrom.resets?.[workKey]
+        ? { deleted: true, updatedAtMs: scrapedFrom.resets[workKey] } : undefined);
+      if (reset || prev?.manualLocked || canonicalJson(prev) !== canonicalJson(seen)) return null;
+    }
+    const ts = nextMetadataTime(store, prev);
+    const update = typeof patch === 'function' ? patch() : patch;
+    const next = reset ? { deleted: true } : patchBookMetadata(prev?.deleted ? {} : (prev || {}), update);
+    // manualLocked: true 与重置条目绝不写入 scrapedAfterReset，避免锁定官封被旧重置反杀或破坏同步交换律。
+    if (scrapedFrom !== undefined && !reset && !next.manualLocked) {
+      next.scrapedAfterReset = prev?.deleted ? prev.updatedAtMs : (prev?.scrapedAfterReset || 0);
+    } else {
+      delete next.scrapedAfterReset;
+    }
+    next.updatedAtMs = ts;
+    store.entries[workKey] = next;
+    store.schemaVersion = BOOK_METADATA_SCHEMA;
+    store.updatedAtMs = ts;
+    commitMetadata(file, before, store);
+    return reset ? null : next;
+  });
+}
+
+// 在磁盘上沿用旧版按条目更新时间合并的结构。重置只留下版本，不保留旧书名、简介或封面。
+// 严格保证交换律：chooseMetadataEntry(a, b) 与 chooseMetadataEntry(b, a) 恒收敛至同一条目。
+export function chooseMetadataEntry(a, b) {
+  if (!a || !b) return a || b;
+  const ta = a.updatedAtMs || 0, tb = b.updatedAtMs || 0;
+  const aProtected = Boolean(a.manualLocked || a.deleted);
+  const bProtected = Boolean(b.manualLocked || b.deleted);
+  const aScraped = !aProtected && a.scrapedAfterReset !== undefined;
+  const bScraped = !bProtected && b.scrapedAfterReset !== undefined;
+  // 异机自动识别即使较晚完成，也不能覆盖未见过的手工锁定或重置操作（互斥判定确保对称性）。
+  if (aProtected && bScraped && b.scrapedAfterReset < ta) return a;
+  if (bProtected && aScraped && a.scrapedAfterReset < tb) return b;
+  if (ta !== tb) return ta > tb ? a : b;
+  if (!!a.deleted !== !!b.deleted) return a.deleted ? a : b;
+  if (!!a.manualLocked !== !!b.manualLocked) return a.manualLocked ? a : b;
+  if (aScraped !== bScraped) return aScraped ? b : a;
+  return canonicalJson(a) >= canonicalJson(b) ? a : b;
+}
+
+export function syncBookMetadataFiles(fileA, fileB) {
+  if (![fileA, fileB, fileA + '.bak', fileB + '.bak'].some(metadataFileExists)) {
+    return { merged: 0, wroteA: false, wroteB: false };
+  }
+  return withMetadataLocks([fileA, fileB], () => {
+    // 双端都必须读取、校验成功，才允许写入任一端。
+    const a = readMetadataFile(fileA), b = readMetadataFile(fileB);
+    const left = a.store.entries, right = b.store.entries;
+    const entries = {};
+    const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+    let time = Math.max(a.store.updatedAtMs || 0, b.store.updatedAtMs || 0);
+    for (const key of [...keys].sort()) {
+      const winner = chooseMetadataEntry(left[key], right[key]);
+      entries[key] = winner;
+      time = Math.max(time, winner.updatedAtMs || 0);
+    }
+    const merged = canonicalJson(entries);
+    const write = (file, original) => {
+      if (original.bytes && canonicalJson(original.store.entries) === merged) return false;
+      commitMetadata(file, original, { ...original.store, schemaVersion: BOOK_METADATA_SCHEMA, updatedAtMs: time, entries });
+      return true;
+    };
+    const wroteA = write(fileA, a), wroteB = write(fileB, b);
+    return { merged: keys.size, wroteA, wroteB };
+  });
+}
+
+// 恢复只接受同目录的已校验备份。正常资料不能通过此命令回滚。
+export function recoverBookMetadata(portalRoot, config, { restore = false } = {}) {
+  if (!portalRoot) throw new Error('缺少门户目录');
+  const file = resolveBookMetaStoragePaths(portalRoot, config).metadataFile;
+  const check = () => {
+    let state = 'missing';
+    try {
+      if (readMetadataFile(file, { allowMissing: true }).bytes) state = 'healthy';
+    } catch (err) {
+      if (err.code !== 'BOOK_METADATA_INVALID') throw err;
+      state = 'invalid';
+    }
+    const backup = readMetadataFile(file + '.bak', { allowMissing: true });
+    if (!backup.bytes) throw metadataError('BACKUP', '没有可用的书籍资料备份，原件未修改。');
+    const info = { state, updatedAtMs: backup.store.updatedAtMs || 0, restored: false };
+    if (!restore) return info;
+    if (state === 'healthy') throw metadataError('CONFLICT', '现有资料完整，拒绝覆盖。');
+    if (state === 'invalid') {
+      fs.copyFileSync(file, file + '.damaged-' + crypto.randomUUID(), fs.constants.COPYFILE_EXCL);
+    }
+    writeFileAtomic(file, backup.bytes, null);
+    return { ...info, restored: true };
+  };
+  return restore ? withMetadataLocks([file], check) : check();
 }
 
 export function saveBookCoverToCache(portalRoot, buffer, config = null) {
@@ -347,13 +654,14 @@ export function saveBookCoverToCache(portalRoot, buffer, config = null) {
   return { hash, ext: fmt.ext, mime: fmt.mime, filePath: dstPath, sizeBytes: buffer.length };
 }
 
-function tryIngestSidecarCover(absBookPath, portalRoot, writeCoversToDisk, config = null) {
+function tryIngestSidecarCover(absBookPath, portalRoot, writeCoversToDisk, config = null, blocked = () => false) {
   if (!absBookPath || !portalRoot || !writeCoversToDisk) return null;
   const dir = path.dirname(absBookPath);
   const ext = path.extname(absBookPath);
   const stem = ext ? path.basename(absBookPath, ext) : path.basename(absBookPath);
   for (const cExt of SIDECAR_COVER_EXTS) {
     const cand = path.join(dir, `${stem}${cExt}`);
+    if (blocked(cand)) continue;
     if (!fs.existsSync(cand)) continue;
     try {
       const st = fs.statSync(cand);
@@ -366,6 +674,21 @@ function tryIngestSidecarCover(absBookPath, portalRoot, writeCoversToDisk, confi
   return null;
 }
 
+// 索引内只记下被外部资料覆盖前的书籍字段。重扫时不能把合并过的 EPUB 当成原书。
+const bookMetadataFields = ['title', 'author', 'description', 'genres', 'hasCover', 'coverHash', 'coverExt',
+  'coverSource', 'sourceSiteUrl', 'manualLocked'];
+
+function originalBookFields(book) {
+  if (!book?.metadataBase) return book;
+  const original = { ...book };
+  for (const field of bookMetadataFields) delete original[field];
+  for (const field of bookMetadataFields) {
+    if (Object.hasOwn(book.metadataBase, field)) original[field] = book.metadataBase[field];
+  }
+  delete original.metadataBase;
+  return original;
+}
+
 export function mergeBookExternalMetadata(book, metaEntry, sidecarCover = null) {
   if (!book || book.isMature) return book;
   const out = { ...book };
@@ -373,8 +696,9 @@ export function mergeBookExternalMetadata(book, metaEntry, sidecarCover = null) 
   const m = metaEntry && typeof metaEntry === 'object' ? metaEntry : null;
 
   if (m) {
+    out.metadataBase = Object.fromEntries(bookMetadataFields.filter(k => Object.hasOwn(book, k)).map(k => [k, book[k]]));
     const locked = Boolean(m.manualLocked);
-    if (m.coverHash && m.coverExt && (locked || !out.hasCover)) {
+    if (m.coverHash && m.coverExt && (locked || !out.hasCover || out.coverSource === 'local')) {
       out.hasCover = true;
       out.coverHash = m.coverHash;
       out.coverExt = m.coverExt;
@@ -495,6 +819,14 @@ export function normalizeBookmarksList(raw) {
   return out;
 }
 
+// 目录下标从 0 开始。没有可靠的总章数时，保留章节位置供续读。
+export function hasValidBookChapterTotal(pos) {
+  const index = pos?.chapterIndex;
+  const n = typeof index === 'string' && /^\d+$/.test(index) ? Number(index) : index;
+  return Number.isSafeInteger(n) && n >= 0 &&
+    Number.isSafeInteger(pos.totalChapters) && pos.totalChapters > n;
+}
+
 export function extractBookMarkView(rawMark) {
   if (!rawMark || typeof rawMark !== 'object') {
     return {
@@ -522,6 +854,7 @@ export function extractBookMarkView(rawMark) {
   const progressPos = Number.isInteger(Number(pos.chapterIndex)) && Number(pos.chapterIndex) >= 0
     ? {
         chapterIndex: Number(pos.chapterIndex),
+        ...(hasValidBookChapterTotal(pos) ? { totalChapters: pos.totalChapters } : {}),
         chapterTitle: String(pos.chapterTitle || '').slice(0, 160),
         scrollRatio: Math.max(0, Math.min(1, Number(pos.scrollRatio || 0))),
         pageInChapter: Math.max(0, Math.round(Number(pos.pageInChapter || 0))),
@@ -1731,18 +2064,18 @@ function extractXmlTagInnerText(xml, tagRegexStr) {
   return decodeXmlEntities(m[1].replace(/<[^>]+>/g, '')).trim();
 }
 
-function parseNcxNavMap(ncxXml, ncxPath) {
+export function parseNcxNavMap(ncxXml, ncxPath) {
   const clean = stripXmlCommentsAndPi(ncxXml);
-  const mapMatch = clean.match(/<navMap\b[^>]*>([\s\S]*?)<\/navMap>/i);
+  const mapMatch = clean.match(/<(?:[a-z0-9_-]+:)?navMap\b[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?navMap>/i);
   if (!mapMatch) return [];
   const body = mapMatch[1];
-  const tokenRe = /<(\/?)navPoint\b[^>]*>|<navLabel\b[^>]*>[\s\S]*?<text\b[^>]*>([\s\S]*?)<\/text>[\s\S]*?<\/navLabel>|<content\b([^>]*?)\/?>/gi;
+  const tokenRe = /<(\/?)(?:[a-z0-9_-]+:)?navPoint\b[^>]*>|<(?:[a-z0-9_-]+:)?navLabel\b[^>]*>[\s\S]*?<(?:[a-z0-9_-]+:)?text\b[^>]*>([\s\S]*?)<\/(?:[a-z0-9_-]+:)?text>[\s\S]*?<\/(?:[a-z0-9_-]+:)?navLabel>|<(?:[a-z0-9_-]+:)?content\b([^>]*?)\/?>/gi;
   const stack = [];
   const flatItems = [];
   let m;
   while ((m = tokenRe.exec(body)) !== null) {
-    if (m[1] === undefined && m[2] === undefined && m[3] === undefined) {
-      // <navPoint>
+    if (m[1] === '' && m[2] === undefined && m[3] === undefined) {
+      // <navPoint>（起始标签捕获组 m[1] 为空串 ''）
       const node = {
         title: '',
         src: '',
@@ -2781,24 +3114,8 @@ export function getLiteratureSourcesFromConfig(config = {}) {
   if (!cat || !Array.isArray(cat.sources)) return [];
   return cat.sources.map((src) => ({
     ...src,
-    diskUid: src.diskUid || (config.drives || []).find((d) => d.id === src.drive)?.diskUid || `disk-${String(src.drive || 'f').toLowerCase()}`
+    diskUid: resolveSourceDiskUid(src, config)
   }));
-}
-
-function resolveLitSourceRoot(src, config, mounts) {
-  const effectiveMounts = buildFallbackMountMap(config, mounts);
-  const diskUid = String(src.diskUid || `disk-${String(src.drive || 'f').toLowerCase()}`).trim();
-  const rawRoot = effectiveMounts.get(diskUid) || (src.drive ? `${src.drive}:\\` : '');
-  if (!rawRoot) return null;
-  const rel = String(src.path || '').replace(/^[/\\]+|[/\\]+$/g, '');
-  const absRoot = normalizeLocalWinPath(path.win32.join(rawRoot, rel));
-  if (!absRoot) return null;
-  return {
-    diskUid,
-    drive: rawRoot.slice(0, 1).toUpperCase(),
-    relBase: rel.replace(/\\/g, '/'),
-    absRoot
-  };
 }
 
 function isColdArchiveName(fileName, litCfg) {
@@ -2905,7 +3222,7 @@ async function buildBookEntryRecord({
   }
 
   if (ext === '.epub') {
-    if (canReuse && prev.format === 'epub' && !prev.manualLocked) {
+    if (canReuse && prev.format === 'epub' && !prev.manualLocked && !prev.needsMetadataReload) {
       return {
         ...prev,
         id,
@@ -2992,31 +3309,44 @@ export async function scanBooksIndex({
   portalRoot,
   mounts = null,
   previousIndex = null,
-  writeToDisk = true
+  forceReprobe = false,
+  readCurrentConfig = null,
+  writeToDisk = true,
+  allowDamagedMetadata = false
 } = {}) {
   const startedAt = Date.now();
-  const privacyConfig = config?.privacy || {};
   const litCfg = getLiteratureConfig(config);
   const mountMap = mounts instanceof Map ? mounts : buildFallbackMountMap(config, mounts);
   const sources = getLiteratureSourcesFromConfig(config);
 
-  let prevData = previousIndex;
-  if (!prevData && portalRoot) {
-    const prevPath = path.join(portalRoot, 'data', 'books-index.json');
-    if (fs.existsSync(prevPath)) {
-      try {
-        prevData = JSON.parse(fs.readFileSync(prevPath, 'utf8'));
-      } catch {
-        prevData = null;
-      }
-    }
-  }
+  const scan = trackWorkbenchSources(config, 'books', sources);
+  const { data: prevData, error: prevReadError } = tryReadWorkbenchSnapshot(
+    portalRoot,
+    'books',
+    BOOKS_INDEX_SCHEMA,
+    'books',
+    previousIndex
+  );
 
   const prevBookByKey = new Map();
   const prevFontByKey = new Map();
-  const extMetaStore = readBookMetadataStore(portalRoot, config);
+  let extMetaStore;
+  let metadataWarning = '';
+  try {
+    extMetaStore = readBookMetadataStore(portalRoot, config);
+  } catch (err) {
+    if (
+      allowDamagedMetadata &&
+      ['BOOK_METADATA_INVALID', 'BOOK_METADATA_IO', 'BOOK_METADATA_MISSING', 'BOOK_METADATA_VERSION'].includes(err?.code)
+    ) {
+      metadataWarning = err.message;
+      extMetaStore = { ...emptyMetadata(), resets: {}, revision: '' };
+    } else {
+      throw err;
+    }
+  }
   const extMetaEntries = extMetaStore.entries || {};
-  if (prevData && prevData.schemaVersion === BOOKS_INDEX_SCHEMA) {
+  if (!forceReprobe && scan.trusted(prevData) && prevData && prevData.schemaVersion === BOOKS_INDEX_SCHEMA) {
     for (const bk of prevData.books || []) {
       if (bk?.diskUid && bk?.relPath) {
         prevBookByKey.set(`${bk.diskUid}|${normalizeRelPathKey(bk.relPath)}`, bk);
@@ -3031,34 +3361,30 @@ export async function scanBooksIndex({
 
   const books = [];
   const fonts = [];
-  const onlineDiskUids = new Set();
-  const offlineDiskUids = new Set();
 
   for (const src of sources) {
-    const resolved = resolveLitSourceRoot(src, config, mountMap);
-    if (!resolved || !fs.existsSync(resolved.absRoot)) {
-      offlineDiskUids.add(String(src.diskUid));
-      continue;
-    }
-    onlineDiskUids.add(resolved.diskUid);
+    const resolved = resolveWorkbenchSourceRoot(src, config, mountMap);
+    if (!scan.start(src, resolved?.absRoot)) continue;
+    const startAt = books.length, fontsAt = fonts.length;
 
     const scanFontsDir = (fontAbsDir, relSegs) => {
-      if (isPrivacyPath(fontAbsDir, privacyConfig)) return;
+      if (scan.blocked(fontAbsDir)) return;
       let fEntries;
       try {
         fEntries = fs.readdirSync(fontAbsDir, { withFileTypes: true });
       } catch {
+        scan.fail();
         return;
       }
       fEntries.sort((a, b) => winNaturalCompare(a.name, b.name));
       for (const ent of fEntries) {
         if (ent.isSymbolicLink() || !ent.isFile()) continue;
         const childAbs = path.win32.join(fontAbsDir, ent.name);
-        if (isPrivacyPath(childAbs, privacyConfig)) continue;
+        if (scan.blocked(childAbs)) continue;
         const ext = path.extname(ent.name).toLowerCase();
         if (!FONT_EXTS.has(ext)) continue; // 自动跳过 .zip 字体打包备份
         let st;
-        try { st = fs.statSync(childAbs); } catch { continue; }
+        try { st = fs.statSync(childAbs); } catch { scan.fail(); continue; }
         if (!st.isFile() || st.size <= 0) continue;
 
         const mtimeMs = Math.round(st.mtimeMs || 0);
@@ -3086,14 +3412,14 @@ export async function scanBooksIndex({
     };
 
     const walkLitDir = async (absDir, relSegments) => {
-      if (isPrivacyPath(absDir, privacyConfig)) return;
+      if (scan.blocked(absDir)) return;
       // 核心隔离铁律：命中 matureVault 配置的分级私密目录绝对跳过，绝不写入公开 books-index.json
-      if (isMatureVaultPath(absDir, config)) return;
 
       let entries;
       try {
         entries = fs.readdirSync(absDir, { withFileTypes: true });
       } catch {
+        scan.fail();
         return;
       }
       entries.sort((a, b) => winNaturalCompare(a.name, b.name));
@@ -3102,8 +3428,7 @@ export async function scanBooksIndex({
         if (ent.isSymbolicLink()) continue;
         if (ent.name.startsWith('.') || ent.name.startsWith('_')) continue;
         const childAbs = path.win32.join(absDir, ent.name);
-        if (isPrivacyPath(childAbs, privacyConfig)) continue;
-        if (isMatureVaultPath(childAbs, config)) continue;
+        if (scan.blocked(childAbs)) continue;
 
         if (ent.isDirectory()) {
           const nextSegs = [...relSegments, ent.name];
@@ -3123,7 +3448,7 @@ export async function scanBooksIndex({
         if (!BOOK_READABLE_EXTS.has(ext) && !BOOK_ARCHIVE_EXTS.has(ext)) continue;
 
         let st;
-        try { st = fs.statSync(childAbs); } catch { continue; }
+        try { st = fs.statSync(childAbs); } catch { scan.fail(); continue; }
         if (!st.isFile()) continue;
         // 过滤橙瓜草稿等 0 字节占位空文件
         if (st.size <= 0) continue;
@@ -3134,7 +3459,12 @@ export async function scanBooksIndex({
         const mtimeMs = Math.round(st.mtimeMs || 0);
         const relPath = [resolved.relBase, ...relSegments, ent.name].filter(Boolean).join('/');
         const cacheKey = `${resolved.diskUid}|${normalizeRelPathKey(relPath)}`;
-        const prev = prevBookByKey.get(cacheKey);
+        const cached = prevBookByKey.get(cacheKey);
+        // 旧索引尚无原始字段时，资料变化后仅重读受影响的 EPUB。
+        const legacyOverlay = cached?.format === 'epub' && !cached.metadataBase &&
+          (extMetaStore.resets[cached.workKey] || extMetaEntries[cached.workKey]) &&
+          prevData.metadataRevision !== extMetaStore.revision;
+        const prev = legacyOverlay ? null : originalBookFields(cached);
 
         const rec = await buildBookEntryRecord({
           absPath: childAbs,
@@ -3155,10 +3485,12 @@ export async function scanBooksIndex({
         });
         if (rec) {
           const metaEntry = extMetaEntries[rec.workKey] || null;
-          const sidecarCover = (!rec.hasCover && !(metaEntry && metaEntry.coverHash))
-            ? tryIngestSidecarCover(childAbs, portalRoot, writeToDisk, config)
+          // 有外部封面时也要记住本地原图，保证拔盘后重置可以恢复。
+          const sidecarCover = !rec.hasCover
+            ? tryIngestSidecarCover(childAbs, portalRoot, writeToDisk, config, scan.blocked)
             : null;
-          const merged = mergeBookExternalMetadata(rec, metaEntry, sidecarCover);
+          const base = sidecarCover ? mergeBookExternalMetadata(rec, null, sidecarCover) : rec;
+          const merged = mergeBookExternalMetadata(base, metaEntry);
           const seriesCtx = extractSeriesContext(relSegments, cls);
           if (seriesCtx) {
             merged.seriesKey = seriesCtx.seriesKey;
@@ -3175,17 +3507,36 @@ export async function scanBooksIndex({
     };
 
     await walkLitDir(resolved.absRoot, []);
+    if (scan.failed) {
+      books.length = startAt;
+      fonts.length = fontsAt;
+    }
   }
 
-  // 拔盘离线保护：保留离线盘上次索引条目
-  if (offlineDiskUids.size > 0 && prevData) {
-    for (const prevBk of prevData.books || []) {
-      if (!prevBk || !offlineDiskUids.has(prevBk.diskUid) || onlineDiskUids.has(prevBk.diskUid)) continue;
-      books.push({ ...prevBk, offline: true });
-    }
-    for (const prevFt of prevData.fonts || []) {
-      if (!prevFt || !offlineDiskUids.has(prevFt.diskUid) || onlineDiskUids.has(prevFt.diskUid)) continue;
-      fonts.push({ ...prevFt, offline: true });
+  // 拔盘离线保护：仅在 scan.partial 时依赖历史快照并保护损坏原件；全盘在线直接覆盖重建自愈
+  if (scan.partial) {
+    if (prevReadError) throw prevReadError;
+    if (prevData) {
+      scan.checkPrevious(prevData);
+      for (const prevBk of prevData.books || []) {
+        if (!scan.retain(prevBk)) continue;
+        let original = originalBookFields(prevBk);
+        const entry = extMetaEntries[prevBk.workKey];
+        if (!prevBk.metadataBase && extMetaStore.resets[prevBk.workKey] && prevData.metadataRevision !== extMetaStore.revision) {
+          // 旧数据离线且无原书可读，先退回文件名，待磁盘上线再重读书内资料。
+          const parsed = parseBookFileNameMeta(prevBk.fileName || '');
+          original = { ...prevBk, title: parsed.title, author: parsed.author, description: '', genres: [],
+            hasCover: false, coverHash: '', coverExt: '', coverSource: '', needsMetadataReload: true };
+          delete original.manualLocked;
+          delete original.sourceSiteUrl;
+        }
+        const current = prevBk.metadataBase || entry ? mergeBookExternalMetadata(original, entry) : original;
+        books.push({ ...current, offline: true });
+      }
+      for (const prevFt of prevData.fonts || []) {
+        if (!scan.retain(prevFt)) continue;
+        fonts.push({ ...prevFt, offline: true });
+      }
     }
   }
 
@@ -3241,6 +3592,8 @@ export async function scanBooksIndex({
 
   const indexData = {
     schemaVersion: BOOKS_INDEX_SCHEMA,
+    metadataRevision: extMetaStore.revision,
+    ...(metadataWarning ? { metadataWarning } : {}),
     generatedAtMs: Date.now(),
     scanDurationMs: Date.now() - startedAt,
     stats: {
@@ -3258,9 +3611,14 @@ export async function scanBooksIndex({
     fonts,
     books
   };
+  scan.finish(indexData);
+  if (readCurrentConfig) scan.verifyConfig(readCurrentConfig());
 
-  if (writeToDisk && portalRoot) {
+  if (writeToDisk && portalRoot && !metadataWarning) {
     const outPath = path.join(portalRoot, 'data', 'books-index.json');
+    if (readBookMetadataStore(portalRoot, config).revision !== extMetaStore.revision) {
+      throw metadataError('CONFLICT', '扫描时书籍资料已变化，已保留上次索引，请重新刷新。');
+    }
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     writeFileAtomic(outPath, JSON.stringify(indexData), 'utf8');
   }
@@ -3281,19 +3639,23 @@ export async function buildMatureBooksCatalog({ config = {}, disks = [], mounts 
   const privacyConfig = config?.privacy || {};
   const litCfg = getLiteratureConfig(config);
   const effectiveMounts = buildFallbackMountMap(config, mounts);
-  for (const d of disks || []) {
-    if (d?.diskUid && (d.currentRoot || d.root)) {
-      effectiveMounts.set(d.diskUid, d.currentRoot || d.root);
+  if (mounts == null) {
+    for (const d of disks || []) {
+      if (!d?.diskUid) continue;
+      if (d.isOnline === false) effectiveMounts.delete(d.diskUid);
+      else if (d.isOnline === true && d.currentRoot) effectiveMounts.set(d.diskUid, d.currentRoot);
+      else if (!config.libraryId && (d.currentRoot || d.root)) effectiveMounts.set(d.diskUid, d.currentRoot || d.root);
     }
   }
   const sources = getLiteratureSourcesFromConfig(config);
 
   for (const src of sources) {
-    const resolved = resolveLitSourceRoot(src, config, effectiveMounts);
+    const resolved = resolveWorkbenchSourceRoot(src, config, effectiveMounts);
     if (!resolved || !fs.existsSync(resolved.absRoot)) continue;
 
+    const driveRoot = effectiveMounts.get(resolved.diskUid);
     const walkForMature = async (absDir, relSegments, insideMature) => {
-      if (isPrivacyPath(absDir, privacyConfig)) return;
+      if (isPrivacyPath(absDir, privacyConfig, driveRoot)) return;
       let entries;
       try {
         entries = fs.readdirSync(absDir, { withFileTypes: true });
@@ -3305,8 +3667,9 @@ export async function buildMatureBooksCatalog({ config = {}, disks = [], mounts 
       for (const ent of entries) {
         if (ent.isSymbolicLink() || ent.name.startsWith('.') || ent.name.startsWith('_')) continue;
         const childAbs = path.win32.join(absDir, ent.name);
-        if (isPrivacyPath(childAbs, privacyConfig)) continue;
-        const isSelfMature = insideMature || isMatureVaultPath(childAbs, config, disks);
+        if (isPrivacyPath(childAbs, privacyConfig, driveRoot)) continue;
+        const childRel = [resolved.relBase, ...relSegments, ent.name].filter(Boolean).join('/');
+        const isSelfMature = insideMature || isMatureVaultPath(childAbs, config, disks, { diskUid: resolved.diskUid, relPath: childRel });
 
         if (ent.isDirectory()) {
           if (relSegments.length === 0 && (folderMatchesNameList(ent.name, [litCfg.fontsSubdir]) || folderMatchesNameList(ent.name, litCfg.auxFolderNames))) {
@@ -3354,7 +3717,11 @@ export async function buildMatureBooksCatalog({ config = {}, disks = [], mounts 
       }
     };
 
-    await walkForMature(resolved.absRoot, [], isMatureVaultPath(resolved.absRoot, config, disks));
+    await walkForMature(
+      resolved.absRoot,
+      [],
+      isMatureVaultPath(resolved.absRoot, config, disks, { diskUid: resolved.diskUid, relPath: resolved.relBase })
+    );
   }
 
   return { books, bookById: matureBookById };

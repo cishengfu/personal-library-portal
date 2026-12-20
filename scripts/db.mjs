@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { DatabaseSync, backup } from 'node:sqlite';
 import {
   extractDriveLetter,
@@ -188,6 +189,96 @@ function fieldClock(row,raw){
   if(!Object.keys(clock).length) for(const k of Object.keys(markGroups))clock[k]=ts;
   return clock;
 }
+// 文学标注仍使用原表。旧库只有 position 时间，第一次写入或合并时据此拆分。
+const bookGroups = ['progress', 'opened', 'labels', 'encoding'];
+function bookParts(row) {
+  const { tags, galleryTags, bookmarks, encoding, ...position } = safeJsonParse(row?.last_position_json, null) || {};
+  const entries = new Map();
+  for (const bm of Array.isArray(bookmarks) ? bookmarks : []) {
+    if (!bm || typeof bm !== 'object') continue;
+    const id = String(bm.id || `bm-${bm.chapterIndex}-${Number(bm.paraIndex || 0)}`);
+    if (!entries.has(id)) entries.set(id, bm);
+  }
+  return {
+    legacyReset: Boolean(row && !row.category_id && !row.title_snapshot && !row.last_position_json &&
+      !row.last_target_rel && !row.last_target_label && !row.note && !row.starred && row.rating == null &&
+      row.status === 'unwatched' && !row.open_count && !row.last_opened_at_ms),
+    legacyUpdatedAt: row?.updated_at_ms || 0,
+    progress: { position, rel: row?.last_target_rel ?? null, label: row?.last_target_label ?? null },
+    opened: { count: row?.open_count ?? 0, at: row?.last_opened_at_ms ?? null },
+    labels: { tags, galleryTags },
+    encoding,
+    entries
+  };
+}
+
+function bookClock(clock, parts) {
+  if (clock.book) return clock.book;
+  const t = clock.position || 0;
+  // 兼容旧版整条清空的墓碑。普通进度更新不能删除另一端独有的书签。
+  const cleared = parts.legacyReset && t > 0 && ['note', 'rating', 'starred', 'status'].every(k => clock[k] === t);
+  return {
+    progress: t, opened: t, labels: t, encoding: t, reset: cleared ? t : 0,
+    bookmarks: Array.from(parts.entries.keys(), id => [id, t || parts.legacyUpdatedAt || 1])
+  };
+}
+
+function updateBookClock(clock, old, next, ts, clearAll) {
+  const before = bookParts(old), after = bookParts(next);
+  const times = bookClock(clock, before);
+  for (const group of bookGroups) {
+    if (clearAll || !isDeepStrictEqual(before[group], after[group])) times[group] = ts;
+  }
+  const marks = new Map(times.bookmarks);
+  if (clearAll) {
+    times.reset = ts;
+    marks.clear();
+  } else {
+    for (const id of new Set([...before.entries.keys(), ...after.entries.keys()])) {
+      // 消失的 ID 仍留有修改时间，后续进度写入不能把旧书签带回来。
+      if (!isDeepStrictEqual(before.entries.get(id), after.entries.get(id))) marks.set(id, ts);
+    }
+  }
+  times.bookmarks = [...marks];
+  clock.book = times;
+}
+
+function mergeBookPosition(merged, x, y, ac, bc) {
+  const a = bookParts(x), b = bookParts(y);
+  const at = bookClock(ac, a), bt = bookClock(bc, b);
+  const times = {}, result = {};
+  for (const field of bookGroups) {
+    times[field] = Math.max(at[field], bt[field]);
+    const left = at[field] === bt[field]
+      ? (JSON.stringify(a[field]) ?? '') >= (JSON.stringify(b[field]) ?? '')
+      : at[field] > bt[field];
+    result[field] = left ? a[field] : b[field];
+  }
+  times.reset = Math.max(at.reset, bt.reset);
+  const ax = new Map(at.bookmarks), bx = new Map(bt.bookmarks);
+  const bookmarks = [];
+  times.bookmarks = [];
+  for (const id of [...new Set([...ax.keys(), ...bx.keys()])].sort()) {
+    const l = ax.get(id) || 0, r = bx.get(id) || 0;
+    if (Math.max(l, r) <= times.reset) continue;
+    times.bookmarks.push([id, Math.max(l, r)]);
+    const left = a.entries.get(id), right = b.entries.get(id);
+    // 同一毫秒的删除优先。双端同时编辑时采用与同步方向无关的稳定顺序。
+    if (l === r && (!left || !right)) continue;
+    const bm = l === r ? (JSON.stringify(left) >= JSON.stringify(right) ? left : right) : (l > r ? left : right);
+    if (bm) bookmarks.push(bm);
+  }
+  bookmarks.sort((u, v) => (v.createdAtMs || 0) - (u.createdAtMs || 0));
+  const pos = { ...result.progress.position, ...result.labels, encoding: result.encoding };
+  if (bookmarks.length) pos.bookmarks = bookmarks;
+  merged.last_position_json = Object.values(pos).some(value => value !== undefined) ? JSON.stringify(pos) : null;
+  merged.last_target_rel = result.progress.rel;
+  merged.last_target_label = result.progress.label;
+  merged.open_count = result.opened.count;
+  merged.last_opened_at_ms = result.opened.at;
+  return times;
+}
+
 function syncMarks(db,writeBack,stats) {
   const rows=s=>new Map(db.prepare("SELECT * FROM "+s+".user_marks").all().map(r=>[r.work_key,r]));
   const a=rows('main'),b=rows('peer');
@@ -218,6 +309,10 @@ function syncMarks(db,writeBack,stats) {
       const best=!x?y:!y?x:right>left?y:left>right?x:later(x,y);
       for(const col of cols)merged[col]=best[col];
       if(left||right)c[field]=Math.max(left,right);
+    }
+    if (key.startsWith('book::')) {
+      if (x && y) c.book = mergeBookPosition(merged, x, y, ac, bc);
+      else if (ac.book || bc.book) c.book = ac.book || bc.book;
     }
     if(y && (!x || y.updated_at_ms>x.updated_at_ms))stats[x?'userMarksUpdated':'userMarksInserted']++;
     save('main',merged,c,x,ax);
@@ -871,7 +966,8 @@ export class LibraryDb {
     if(!this._txDepth) return this.transaction(()=>this.upsertUserMark(workKey,patch));
     const key = String(workKey || '').trim();
     if (!key) throw new Error('workKey is required');
-    const prev = this.getUserMark(key);
+    const old = this.db.prepare('SELECT * FROM user_marks WHERE work_key=?').get(key);
+    const prev = mapUserMarkRow(old);
 
     const nextCategory = patch.categoryId !== undefined ? String(patch.categoryId || '') : (prev?.categoryId || '');
     const nextTitle = patch.titleSnapshot !== undefined ? String(patch.titleSnapshot || '') : (prev?.titleSnapshot || '');
@@ -898,17 +994,67 @@ export class LibraryDb {
     const nextLastOpened = patch.lastOpenedAtMs !== undefined
       ? (patch.lastOpenedAtMs == null ? null : Number(patch.lastOpenedAtMs))
       : (prev?.lastOpenedAtMs ?? null);
+
+    // 标量与位置字段新旧值实质 diff 门控：未变更字段绝不推进时钟，防止重发原值反覆盖对端新标注
+    const isClearAll = patch.clearAll === true;
+    const scalarChanged = {
+      note: patch.note !== undefined && nextNote !== (prev?.note || ''),
+      rating: patch.rating !== undefined && nextRating !== (prev?.rating ?? null),
+      starred: patch.starred !== undefined && nextStarred !== Boolean(prev?.starred),
+      status: patch.status !== undefined && nextStatus !== (prev?.status || 'unwatched')
+    };
+    const anyScalarChanged = scalarChanged.note || scalarChanged.rating || scalarChanged.starred || scalarChanged.status;
+    const prevPosObj = prev?.lastPosition ?? null;
+    const nextPosObj = safeJsonParse(nextPositionJson, null);
+    const positionChanged =
+      nextTargetRel !== (prev?.lastTargetRel ?? null) ||
+      nextTargetLabel !== (prev?.lastTargetLabel ?? null) ||
+      nextOpenCount !== (prev?.openCount || 0) ||
+      nextLastOpened !== (prev?.lastOpenedAtMs ?? null) ||
+      !isDeepStrictEqual(prevPosObj, nextPosObj);
+    const metaChanged = nextCategory !== (prev?.categoryId || '') || nextTitle !== (prev?.titleSnapshot || '');
+
+    if (!isClearAll && !anyScalarChanged && !positionChanged) {
+      if (!old) {
+        return {
+          workKey: key,
+          categoryId: nextCategory,
+          titleSnapshot: nextTitle,
+          status: 'unwatched',
+          starred: false,
+          rating: null,
+          note: '',
+          lastTargetRel: null,
+          lastTargetLabel: null,
+          lastPosition: null,
+          openCount: 0,
+          lastOpenedAtMs: null,
+          updatedAtMs: 0
+        };
+      }
+      if (!metaChanged) return prev;
+      // 仅补全展示元信息（categoryId / titleSnapshot）时原地更新，绝不推进字段时钟或 updated_at_ms
+      this.db.prepare('UPDATE user_marks SET category_id = ?, title_snapshot = ? WHERE work_key = ?')
+        .run(nextCategory, nextTitle, key);
+      return this.getUserMark(key);
+    }
+
     const nextUpdatedAtMs = patch.updatedAtMs !== undefined
       ? Number(patch.updatedAtMs)
       : Math.max(Date.now(), (prev?.updatedAtMs || 0) + 1);
 
     const revisionKey='fields:'+key;
-    const old=this.db.prepare('SELECT * FROM user_marks WHERE work_key=?').get(key);
     const clock=fieldClock(old,this.getMeta(revisionKey));
-    for(const field of ['note','rating','starred','status']) {
-      if(patch[field]!==undefined && !(field==='status'&&patch.autoProgress)) clock[field]=nextUpdatedAtMs;
+    if (key.startsWith('book::') && (isClearAll || positionChanged)) {
+      updateBookClock(clock, old, {
+        last_position_json: nextPositionJson, last_target_rel: nextTargetRel, last_target_label: nextTargetLabel,
+        open_count: nextOpenCount, last_opened_at_ms: nextLastOpened
+      }, nextUpdatedAtMs, isClearAll);
     }
-    if(['lastPosition','lastPositionJson','lastTargetRel','lastTargetLabel','lastOpenedAtMs','openCount'].some(k=>patch[k]!==undefined)) clock.position=nextUpdatedAtMs;
+    for(const field of ['note','rating','starred','status']) {
+      if((isClearAll || scalarChanged[field]) && !(field==='status'&&patch.autoProgress)) clock[field]=nextUpdatedAtMs;
+    }
+    if(isClearAll || positionChanged) clock.position=nextUpdatedAtMs;
     this.setMeta(revisionKey,JSON.stringify(clock));
     this.setMeta('pending_sync','1');
     this.db.prepare(`
@@ -990,6 +1136,7 @@ export class LibraryDb {
     const prev = this.getUserMark(workKey);
     const ts = Math.max(nowMs, (prev?.updatedAtMs || 0) + 1);
     return this.upsertUserMark(workKey, {
+      clearAll: true,
       categoryId: '',
       titleSnapshot: '',
       status: 'unwatched',
@@ -1007,36 +1154,23 @@ export class LibraryDb {
 
   /**
    * 清理个人追踪历史记录（支持「最近打开」「正在看 / 追番」或二者同时清空，支持单条或全量）：
-   * - 严守资产隔离：绝不触碰 starred（我的收藏）、rating（评分）、note（笔记）、completed/on_hold 状态及图库 galleryTags
+   * - 保留收藏、评分、笔记、已完成/搁置状态，以及位置对象中独立的标签、书签和编码偏好
    * - 经由 upsertUserMark 推进 status / position 分组时钟与 updated_at_ms 墓碑，双端同步绝不复活
    */
-  clearTrackingHistory({ scope = 'recent', workKeys = null, nowMs = Date.now() } = {}) {
+  planTrackingHistory({ scope = 'recent', workKeys = null } = {}) {
     const cleanScope = String(scope || '').trim().toLowerCase();
     if (!['recent', 'watching', 'all'].includes(cleanScope)) {
       throw new Error(`非法历史清理范围：${scope}`);
     }
-    if (!this._txDepth) {
-      return this.transaction(() => this.clearTrackingHistory({ scope: cleanScope, workKeys, nowMs }));
-    }
-
-    const stripResumePosition = (pos) => {
-      if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return null;
-      if (Array.isArray(pos.galleryTags) && pos.galleryTags.length > 0) {
-        return { galleryTags: pos.galleryTags.slice() };
-      }
-      return null;
-    };
-    const hasResumePosition = (pos) => {
-      if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
-      return Object.keys(pos).some((k) => k !== 'galleryTags');
-    };
+    // 书签内部的章节和段落属于用户标注。只检查顶层，避免重复清理时推进位置时钟。
+    const retainedKeys = new Set(['galleryTags', 'tags', 'bookmarks', 'encoding']);
 
     const keyFilter = Array.isArray(workKeys)
       ? new Set(workKeys.map((k) => String(k || '').trim()).filter(Boolean))
       : null;
 
     const allMarks = this.listUserMarks();
-    const clearedWorkKeys = [];
+    const updates = [];
     const clearRecent = cleanScope === 'recent' || cleanScope === 'all';
     const clearWatching = cleanScope === 'watching' || cleanScope === 'all';
 
@@ -1051,32 +1185,52 @@ export class LibraryDb {
       }
 
       if (clearRecent) {
+        const pos = m.lastPosition;
+        const keys = pos && typeof pos === 'object' && !Array.isArray(pos) ? Object.keys(pos) : [];
         const hasRecentTrace = Boolean(
           m.lastOpenedAtMs != null ||
           (m.openCount || 0) > 0 ||
           m.lastTargetRel != null ||
           m.lastTargetLabel != null ||
-          hasResumePosition(m.lastPosition)
+          keys.some((k) => !retainedKeys.has(k))
         );
         if (hasRecentTrace) {
           patch.lastOpenedAtMs = null;
           patch.openCount = 0;
           patch.lastTargetRel = null;
           patch.lastTargetLabel = null;
-          patch.lastPosition = stripResumePosition(m.lastPosition);
+          const retained = keys.filter((k) => retainedKeys.has(k));
+          patch.lastPosition = retained.length ? Object.fromEntries(retained.map((k) => [k, pos[k]])) : null;
           changed = true;
         }
       }
 
       if (changed) {
-        patch.updatedAtMs = Math.max(nowMs, (m.updatedAtMs || 0) + 1);
-        this.upsertUserMark(m.workKey, patch);
-        clearedWorkKeys.push(m.workKey);
+        updates.push({ workKey: m.workKey, previous: m.updatedAtMs || 0, patch });
       }
     }
 
+    const versions = updates.map(u => JSON.stringify([u.workKey, u.previous])).sort();
+    const revision = crypto.createHash('sha256').update(JSON.stringify([cleanScope, !!keyFilter, versions])).digest('hex');
+    return { scope: cleanScope, revision, updates };
+  }
+
+  clearTrackingHistory(options = {}) {
+    if (!this._txDepth) return this.transaction(() => this.clearTrackingHistory(options));
+    const { nowMs = Date.now(), expectedRevision } = options;
+    const plan = this.planTrackingHistory(options);
+    if (expectedRevision !== undefined && expectedRevision !== plan.revision) {
+      const err = new Error('历史记录已变化，请重新预览后再清理');
+      err.statusCode = 409;
+      throw err;
+    }
+    const clearedWorkKeys = [];
+    for (const { workKey, previous, patch } of plan.updates) {
+      this.upsertUserMark(workKey, { ...patch, updatedAtMs: Math.max(nowMs, previous + 1) });
+      clearedWorkKeys.push(workKey);
+    }
     return {
-      scope: cleanScope,
+      scope: plan.scope,
       affectedCount: clearedWorkKeys.length,
       clearedWorkKeys
     };

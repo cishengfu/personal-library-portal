@@ -16,25 +16,31 @@ import path from 'node:path';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
 import {
   BOOKS_INDEX_SCHEMA,
   buildBooksLookup,
+  chooseMetadataEntry,
   classifyLiteratureSegments,
   clearMatureBookTocCache,
   decodeBufferWithEncoding,
   detectEncodingFromBuffer,
   detectFileEncoding,
   detectImageFormatFromBuffer,
+  extractBookMarkView,
   getLiteratureConfig,
   matchTxtChapterHeading,
   parseBookFileNameMeta,
   parseEpubPackage,
+  parseNcxNavMap,
   parseOpenTypeFontMeta,
   parseTxtTocStream,
   readBookMetadataStore,
   readEpubChapterContent,
   readTxtChapterContent,
+  recoverBookMetadata,
   resolveBookMetaStoragePaths,
   restoreSafeNumericEntities,
   sanitizeEpubCss,
@@ -42,7 +48,8 @@ import {
   saveBookCoverToCache,
   scanBooksIndex,
   searchTxtBookStream,
-  writeBookMetadataEntry
+  writeBookMetadataEntry,
+  writeBookMetadataStore
 } from './books.mjs';
 import {
   clearZipCache,
@@ -51,9 +58,24 @@ import {
   sanitizeZipEntryName
 } from './zip-reader.mjs';
 import { createServer } from './server.mjs';
+import * as bookMetadata from './books.mjs';
+import { syncBookMetadataBidirectional } from './sync-home.mjs';
 import { openLibraryDb } from './db.mjs';
-import { buildHtml } from './build-portal.mjs';
-import { publish } from './projection.mjs';
+import {
+  SUPPORTED_PORTAL_TEMPLATE_SCHEMA,
+  buildHtml,
+  checkPortalTemplateCompatibility,
+  checkPortalTemplateFile,
+  parsePortalTemplateSchema,
+  runBuild
+} from './build-portal.mjs';
+import { publish, publishDetailed, publishAsyncDetailed } from './projection.mjs';
+import {
+  assertNoPendingPublication,
+  cleanupStalePublicationArtifacts,
+  commitPublication,
+  writeFileAtomic
+} from './lib-utils.mjs';
 import { createNewDiskIdentity, writeDiskIdentity } from './disk-id.mjs';
 import { setVaultPassword } from './vault.mjs';
 
@@ -243,6 +265,320 @@ p.lead { text-indent: 2em; color: #333; background-image: url("../images/pic1.jp
   ];
   return buildTestZip(entries);
 }
+
+function withMetadataHomes(fn) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'book-meta-test-'));
+  const roots = ['left', 'right'].map(n => path.join(dir, n));
+  const files = roots.map(root => resolveBookMetaStoragePaths(root).metadataFile);
+  for (const file of files) fs.mkdirSync(path.dirname(file), { recursive: true });
+  try { return fn(roots, files); }
+  finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('A06 损坏与首次建库分开处理，编辑、重置、整库写入和双向同步均保留原字节', () => {
+  withMetadataHomes(([left, right], [a, b]) => {
+    const key = 'book::old';
+    assert.deepEqual(readBookMetadataStore(left).entries, {});
+    writeBookMetadataEntry(right, key, { title: '有效' });
+    const good = fs.readFileSync(b);
+    const future = '{"schemaVersion":"99","entries":{}}';
+    for (const raw of ['{"entries":', '', '[]', '{"entries":[]}', '{"entries":{"book::a":null}}',
+      '{"entries":{"book::a":{"genres":[12]}}}', '{"entries":{"book::a":{"title":{}}}}',
+      Buffer.concat([Buffer.from('{"entries":{"book::a":{"author":"'), Buffer.from([0xff]), Buffer.from('"}}}')]),
+      '{"entries":{"book::a":{"updatedAtMs":"broken"}}}', future]) {
+      fs.writeFileSync(a, raw);
+      for (const op of [
+        () => readBookMetadataStore(left),
+        () => writeBookMetadataEntry(left, 'book::other', { title: '不可落盘' }),
+        () => writeBookMetadataEntry(left, key, {}, { reset: true }),
+        () => bookMetadata.writeBookMetadataStore(left, { entries: {} }),
+        () => syncBookMetadataBidirectional(a, b),
+        () => syncBookMetadataBidirectional(b, a)
+      ]) {
+        assert.throws(op, { code: raw === future ? 'BOOK_METADATA_VERSION' : 'BOOK_METADATA_INVALID' });
+        assert.deepEqual(fs.readFileSync(a), Buffer.from(raw));
+        assert.deepEqual(fs.readFileSync(b), good);
+      }
+    }
+    fs.writeFileSync(a, good);
+    const original = fs.readFileSync;
+    fs.readFileSync = function(file, ...args) {
+      if (file === a) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return original.call(this, file, ...args);
+    };
+    try {
+      assert.throws(() => writeBookMetadataEntry(left, key, { title: '错误' }), { code: 'BOOK_METADATA_IO' });
+      assert.throws(() => syncBookMetadataBidirectional(a, b), { code: 'BOOK_METADATA_IO' });
+    } finally { fs.readFileSync = original; }
+    assert.deepEqual(fs.readFileSync(a), good);
+    assert.deepEqual(fs.readFileSync(b), good);
+  });
+});
+
+test('A06 兼容旧版，时钟回拨仍可重置，同毫秒重置优先，交换方向后不重复改写', () => {
+  withMetadataHomes(([left, right], [a, b]) => {
+    const key = 'book::story';
+    const future = Date.now() + 86400000;
+    const old = { schemaVersion: '1.0.0', updatedAtMs: future, entries: { [key]: { title: '旧', updatedAtMs: future } } };
+    fs.writeFileSync(a, JSON.stringify(old));
+    syncBookMetadataBidirectional(a, b);
+    writeBookMetadataEntry(right, key, {}, { reset: true });
+    const resetTime = JSON.parse(fs.readFileSync(b, 'utf8')).updatedAtMs;
+    assert.ok(resetTime > future);
+    old.entries[key].updatedAtMs = resetTime;
+    old.updatedAtMs = resetTime;
+    fs.writeFileSync(a, JSON.stringify(old));
+    syncBookMetadataBidirectional(a, b);
+    const again = syncBookMetadataBidirectional(b, a);
+    assert.equal(again.wroteA || again.wroteB, false);
+    for (const home of [left, right]) assert.equal(readBookMetadataStore(home).entries[key], undefined);
+    const edited = writeBookMetadataEntry(left, key, { title: '新', manualLocked: true });
+    assert.ok(edited.updatedAtMs > resetTime);
+    syncBookMetadataBidirectional(b, a);
+    assert.equal(readBookMetadataStore(right).entries[key].title, '新');
+  });
+});
+
+test('A06 长任务不能用旧快照覆盖手动修改或重置，另一书仍可独立提交', () => {
+  withMetadataHomes(([left]) => {
+    const key = 'book::first';
+    writeBookMetadataEntry(left, key, { title: '原名' });
+    const stale = readBookMetadataStore(left);
+    writeBookMetadataEntry(left, key, { title: '手改', manualLocked: true });
+    assert.throws(() => bookMetadata.writeBookMetadataStore(left, stale), { code: 'BOOK_METADATA_CONFLICT' });
+    const submit = (target, snapshot) => writeBookMetadataEntry(left, target, { description: '自动简介' }, { scrapedFrom: snapshot });
+    assert.equal(submit(key, stale), null);
+    assert.equal(submit(key, readBookMetadataStore(left)), null);
+    assert.equal(submit('book::second', stale).description, '自动简介');
+    assert.equal(readBookMetadataStore(left).entries[key].title, '手改');
+    const beforeReset = readBookMetadataStore(left);
+    writeBookMetadataEntry(left, key, {}, { reset: true });
+    assert.equal(submit(key, beforeReset), null);
+    assert.equal(readBookMetadataStore(left).entries[key], undefined);
+    assert.equal(readBookMetadataStore(left).entries['book::second'].description, '自动简介');
+  });
+});
+
+function copyMetadataCli(root) {
+  const dir = path.join(root, 'scripts');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of fs.readdirSync(__dirname)) {
+    if (name.endsWith('.mjs') && !name.endsWith('.test.mjs')) fs.copyFileSync(path.join(__dirname, name), path.join(dir, name));
+  }
+  return (...args) => execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', ...args], {
+    cwd: root, windowsHide: true, timeout: 15000, encoding: 'utf8', stdio: 'pipe'
+  });
+}
+
+test('A06 异机离线补资料不能覆盖手改或重置，明确重置后启动的新补全仍生效', () => {
+  withMetadataHomes(([left, right], [a, b]) => {
+    const story = 'book::split';
+    writeBookMetadataEntry(left, story, { title: '原名' });
+    syncBookMetadataBidirectional(a, b);
+    const snapshot = readBookMetadataStore(right);
+    const manual = writeBookMetadataEntry(left, story, { title: '我的标题', manualLocked: true });
+    writeBookMetadataEntry(right, story, { title: '自动标题' }, { scrapedFrom: snapshot });
+    // 模拟自动补全所在机器的时间更晚。
+    const late = JSON.parse(fs.readFileSync(b, 'utf8'));
+    late.updatedAtMs = late.entries[story].updatedAtMs = manual.updatedAtMs + 100;
+    fs.writeFileSync(b, JSON.stringify(late));
+    syncBookMetadataBidirectional(b, a);
+    assert.equal(readBookMetadataStore(right).entries[story].title, '我的标题');
+    writeBookMetadataEntry(left, story, {}, { reset: true });
+    fs.writeFileSync(b, JSON.stringify(late));
+    syncBookMetadataBidirectional(a, b);
+    assert.equal(readBookMetadataStore(right).entries[story], undefined);
+    writeBookMetadataEntry(right, story, { description: '重新自动识别' }, { scrapedFrom: readBookMetadataStore(right) });
+    syncBookMetadataBidirectional(a, b);
+    assert.equal(readBookMetadataStore(left).entries[story].description, '重新自动识别');
+  });
+});
+
+test('A06 EPUB 外部资料重置后，离线和重新上线的索引均恢复书内原始字段', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'metadata-offline-'));
+  try {
+    const disk = path.join(root, 'disk');
+    const shelf = path.join(disk, '4.文学', '1.小说', '2.轻小说');
+    fs.mkdirSync(shelf, { recursive: true });
+    const config = { drives: [{ id: 'Q', diskUid: 'test' }],
+      categories: [{ id: 'literature', sources: [{ drive: 'Q', diskUid: 'test', path: '4.文学' }] }] };
+    const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+    fs.writeFileSync(path.join(shelf, '书内标题.epub'), buildSyntheticEpub({ title: '书内标题', creator: '原作者', coverPng: image, picJpg: image }));
+    const scan = async online => (await scanBooksIndex({ portalRoot: root, config,
+      mounts: new Map([['test', online ? disk : path.join(root, 'absent')]]) })).books[0];
+    const original = await scan(true);
+    assert.equal(original.author, '原作者');
+    writeBookMetadataEntry(root, original.workKey, { manualLocked: true, author: '自定义', title: '手工标题', genres: ['示例'] });
+    assert.equal((await scan(true)).author, '自定义');
+    writeBookMetadataEntry(root, original.workKey, {}, { reset: true });
+    for (const online of [false, true]) {
+      const book = await scan(online);
+      assert.equal(book.offline, !online);
+      assert.equal(book.author, original.author);
+      assert.equal(book.title, original.title);
+      assert.deepEqual(book.genres, original.genres);
+      assert.equal(book.coverHash, original.coverHash);
+      assert.ok(!book.manualLocked);
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('B08 EPUB 全量重读书内资料，手改继续生效，重置回到重新解析的原作者', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'metadata-full-'));
+  try {
+    const disk = path.join(root, 'disk');
+    const shelf = path.join(disk, '4.文学', '1.小说', '2.轻小说');
+    fs.mkdirSync(shelf, { recursive: true });
+    const config = { drives: [{ id: 'Q', diskUid: 'test' }],
+      categories: [{ id: 'literature', sources: [{ drive: 'Q', diskUid: 'test', path: '4.文学' }] }] };
+    const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+    fs.writeFileSync(path.join(shelf, '测试书.epub'), buildSyntheticEpub({ title: '测试书', creator: '原作者', coverPng: image, picJpg: image }));
+    const opts = { portalRoot: root, config, mounts: new Map([['test', disk]]) };
+    const original = (await scanBooksIndex(opts)).books[0];
+    assert.equal(original.author, '原作者');
+    writeBookMetadataEntry(root, original.workKey, { manualLocked: true, author: '手改作者' });
+    const previousIndex = await scanBooksIndex(opts);
+    previousIndex.books[0].metadataBase.author = '错误缓存';
+    const full = await scanBooksIndex({ ...opts, previousIndex, forceReprobe: true });
+    assert.equal(full.books[0].author, '手改作者');
+    assert.equal(full.books[0].metadataBase.author, '原作者');
+    writeBookMetadataEntry(root, original.workKey, {}, { reset: true });
+    const offline = await scanBooksIndex({ ...opts, mounts: new Map(), forceReprobe: true });
+    assert.equal(offline.books[0].offline, true);
+    assert.equal(offline.books[0].author, '原作者');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('A06 同名图片作为本地封面，手动换封后离线重置也能恢复原图', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'metadata-sidecar-'));
+  try {
+    const disk = path.join(root, 'disk');
+    const shelf = path.join(disk, '4.文学', '1.小说', '2.轻小说');
+    fs.mkdirSync(shelf, { recursive: true });
+    const config = { drives: [{ id: 'Q', diskUid: 'test' }],
+      categories: [{ id: 'literature', sources: [{ drive: 'Q', diskUid: 'test', path: '4.文学' }] }] };
+    fs.writeFileSync(path.join(shelf, '同名图片.txt'), '第一章\n故事开始。');
+    const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+    fs.writeFileSync(path.join(shelf, '同名图片.png'), image);
+    const scan = async online => (await scanBooksIndex({ portalRoot: root, config,
+      mounts: new Map([['test', online ? disk : path.join(root, 'absent')]]) })).books[0];
+    const book = await scan(true);
+    assert.equal(book.coverSource, 'local');
+    assert.ok(book.hasCover && book.coverHash);
+    const replacement = '1234567890abcdef';
+    writeBookMetadataEntry(root, book.workKey, { manualLocked: true, coverHash: replacement, coverExt: '.png' });
+    assert.equal((await scan(true)).coverHash, replacement);
+    writeBookMetadataEntry(root, book.workKey, {}, { reset: true });
+    for (const online of [false, true]) {
+      const current = await scan(online);
+      assert.equal(current.coverSource, 'local');
+      assert.equal(current.coverHash, book.coverHash);
+      assert.equal(current.offline, !online);
+    }
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('A06 资料备份命令仅在明确恢复时写入，留存损坏原件，拒绝覆盖正常资料和使用坏备份', () => {
+  withMetadataHomes(([left], [a, b]) => {
+    const run = copyMetadataCli(left);
+    const cli = 'scripts/scrape-book-meta.mjs';
+    fs.writeFileSync(path.join(left, 'config.json'), '{}');
+    fs.writeFileSync(path.join(left, 'offline.mjs'), "globalThis.fetch = () => process.exit(99);");
+    const invoke = (...args) => run('--import', './offline.mjs', cli, ...args);
+    writeBookMetadataEntry(left, 'book::A', { title: '可恢复' });
+    const snapshot = fs.readFileSync(a);
+    writeBookMetadataEntry(left, 'book::B', { title: '第二次更新' });
+    assert.deepEqual(fs.readFileSync(a + '.bak'), snapshot);
+    assert.throws(() => invoke('--restore-backup'));
+    const future = Buffer.from('{"schemaVersion":"99","newFormat":[]}');
+    fs.writeFileSync(a, future);
+    assert.throws(() => invoke('--restore-backup'));
+    assert.deepEqual(fs.readFileSync(a), future);
+    assert.deepEqual(fs.readFileSync(a + '.bak'), snapshot);
+    const broken = Buffer.from('{"entries":');
+    fs.writeFileSync(a, broken);
+    invoke('--check-backup');
+    assert.throws(() => invoke('--restore-backup', '--dry-run'));
+    assert.deepEqual(fs.readFileSync(a), broken);
+    invoke('--restore-backup');
+    assert.deepEqual(fs.readFileSync(a), snapshot);
+    const saved = fs.readdirSync(path.dirname(a)).filter(n => n.startsWith('book-metadata.json.damaged-'));
+    assert.equal(saved.length, 1);
+    assert.deepEqual(fs.readFileSync(path.join(path.dirname(a), saved[0])), broken);
+    fs.renameSync(a, a + '.moved');
+    assert.throws(() => writeBookMetadataEntry(left, 'book::other', {}), { code: 'BOOK_METADATA_MISSING' });
+    assert.throws(() => syncBookMetadataBidirectional(b, a), { code: 'BOOK_METADATA_MISSING' });
+    assert.ok(!fs.existsSync(a) && !fs.existsSync(b));
+    assert.deepEqual(fs.readFileSync(a + '.bak'), snapshot);
+    invoke('--restore-backup');
+    assert.deepEqual(fs.readFileSync(a), snapshot);
+    fs.writeFileSync(a, broken);
+    fs.writeFileSync(a + '.bak', 'not-json');
+    assert.throws(() => invoke('--restore-backup'));
+    assert.deepEqual(fs.readFileSync(a), broken);
+  });
+});
+
+test('A06 编辑与同步共用资料锁，争用时双方不改，持锁进程退出后可重试', () => {
+  withMetadataHomes(([left, right], [a, b]) => {
+    writeBookMetadataEntry(left, 'book::A', { title: '左' });
+    writeBookMetadataEntry(right, 'book::B', { title: '右' });
+    const initial = [fs.readFileSync(a), fs.readFileSync(b)];
+    const lock = new DatabaseSync(b + '.lock');
+    try {
+      lock.exec('BEGIN IMMEDIATE');
+      assert.throws(() => writeBookMetadataEntry(right, 'book::A', {}), { code: 'BOOK_METADATA_LOCKED' });
+      assert.throws(() => syncBookMetadataBidirectional(a, b), { code: 'BOOK_METADATA_LOCKED' });
+      assert.deepEqual([fs.readFileSync(a), fs.readFileSync(b)], initial);
+    } finally { lock.close(); }
+    assert.equal(syncBookMetadataBidirectional(a, b).merged, 2);
+  });
+});
+
+test('A06 后台补资料期间用户手改或重置，旧结果跳过，其他书的新资料保留', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'books-scrape-'));
+  try {
+    const run = copyMetadataCli(root);
+    const disk = path.join(root, 'disk');
+    const novels = path.join(disk, '4.文学', '1.小说', '1.网文', '1.网文-起点');
+    fs.mkdirSync(novels, { recursive: true });
+    const cfg = {
+      drives: [{ id: 'Q', diskUid: 'disk-books-qa', root: disk }],
+      categories: [{ id: 'literature', sources: [{ drive: 'Q', diskUid: 'disk-books-qa', path: '4.文学' }] }]
+    };
+    fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify(cfg));
+    for (const title of ['蓝色星球', '绿色星球', '红色星球']) {
+      fs.writeFileSync(path.join(novels, title + ' 作者：测试作家.txt'), '第一章 开始\n这里有足够的正文供识别。');
+    }
+    const idx = await scanBooksIndex({ config: cfg, portalRoot: root, writeToDisk: false });
+    assert.equal(idx.books.length, 3);
+    const keys = Object.fromEntries(idx.books.map(b => [b.title, b.workKey]));
+    fs.writeFileSync(path.join(root, 'fake-network.mjs'), `
+      import {writeBookMetadataEntry} from './scripts/books.mjs';
+      const keys = ${JSON.stringify(keys)};
+      let first = true;
+      globalThis.fetch = async (url) => {
+        if (first) {
+          first = false;
+          writeBookMetadataEntry(process.cwd(), keys['蓝色星球'], { title: '手动标题', manualLocked: true });
+          writeBookMetadataEntry(process.cwd(), keys['绿色星球'], {}, { reset: true });
+          writeBookMetadataEntry(process.cwd(), 'book::else', { title: '另一本书' });
+        }
+        if (!url.startsWith('https://m.qidian.com/')) return new Response('', { status: 404 });
+        const records = Object.keys(keys).map(bName => ({ bName, bAuth: '测试作家', desc: '这里是通过模拟网络取得的一段自动生成的书籍资料。' }));
+        const data = { pageContext: { pageProps: { pageData: { bookInfo: { records } } } } };
+        return new Response('<script id="vite-plugin-ssr_pageContext">' + JSON.stringify(data) + '</script>');
+      };
+    `);
+    run('--import', './fake-network.mjs', 'scripts/scrape-book-meta.mjs', '--force');
+    const { entries } = readBookMetadataStore(root);
+    assert.equal(entries[keys['蓝色星球']].title, '手动标题');
+    assert.equal(entries[keys['蓝色星球']].description, undefined);
+    assert.equal(entries[keys['绿色星球']], undefined);
+    assert.match(entries[keys['红色星球']].description, /模拟网络/);
+    assert.equal(entries['book::else'].title, '另一本书');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
 
 test('BKS-1: 书名/作者/版本标签智能提取与馆藏目录书架分类', () => {
   const m1 = parseBookFileNameMeta('衣冠不南渡 - ［1-4卷84章］ 作者：历史系之狼.txt');
@@ -524,6 +860,8 @@ test('BKS-5: /api/books/* 全接口端到端（五重安全门禁 403、TTF 206 
       Buffer.from([0xc6, 0xf0, 0xb5, 0xe3, 0xd5, 0xfd, 0xce, 0xc4, 0x0a])
     ]);
     fs.writeFileSync(path.join(webnovelDir, '问道长生 作者：测试作家.txt'), gbkBookBuf);
+    fs.writeFileSync(path.join(webnovelDir, '十章进度.txt'),
+      Array.from({ length: 10 }, (_, i) => '第' + (i + 1) + '章 旅途\n这是本章的正文。\n').join(''));
 
     // 轻小说 EPUB（含强对抗 XSS 与封面）
     const coverPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x11, 0x22, 0x33, 0x44]);
@@ -621,6 +959,8 @@ test('BKS-5: /api/books/* 全接口端到端（五重安全门禁 403、TTF 206 
     await new Promise((r) => srv.listen(0, '127.0.0.1', r));
     const port = srv.address().port;
     const base = `http://127.0.0.1:${port}`;
+    let progressKey;
+    const peerPath = path.join(tmpRoot, 'peer.db');
 
     try {
       // 门禁 1：未授权跨站访问全部拦截 403
@@ -741,6 +1081,101 @@ test('BKS-5: /api/books/* 全接口端到端（五重安全门禁 403、TTF 206 
       assert.equal(rIdxAfterMark.marks[txtBook.workKey]?.rating, 5);
       assert.equal(rIdxAfterMark.marks[txtBook.workKey]?.bookmarks?.length, 1);
 
+      // TXT 目录按需生成。写入位置、单独改笔记、重读书架都要保留总章数。
+      const ten = jIdx.books.books.find((b) => b.title === '十章进度');
+      progressKey = ten.workKey;
+      const toc = await (await fetch(base + '/api/books/toc?id=' + encodeURIComponent(ten.id), { headers: authHeaders })).json();
+      assert.equal(toc.chapters.length, 10);
+      const postMark = async (patch) => {
+        const res = await fetch(base + '/api/books/mark', {
+          method: 'POST', headers: { ...authHeaders, 'content-type': 'application/json' },
+          body: JSON.stringify({ bookId: ten.id, ...patch })
+        });
+        assert.equal(res.status, 200);
+        return (await res.json()).mark;
+      };
+      const lp = { chapterIndex: 5, scrollRatio: 0, totalChapters: toc.chapters.length };
+      assert.equal((await postMark({ lastPosition: lp })).lastPosition.totalChapters, 10);
+      assert.equal((await postMark({ note: '单改笔记' })).lastPosition.totalChapters, 10);
+      const refreshed = await (await fetch(base + '/api/books/index', { headers: authHeaders })).json();
+      assert.equal(refreshed.marks[progressKey].lastPosition.totalChapters, 10);
+      assert.equal((await postMark({ lastPosition: { ...lp, totalChapters: -1 } })).lastPosition.totalChapters, undefined);
+      const check = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+      try { assert.equal(check.getUserMark(progressKey).lastPosition.totalChapters, undefined); }
+      finally { check.close(); }
+      await postMark({ lastPosition: lp });
+
+      // A、B 从相同记录分开。A 更新标注，B 在还没同步时打开或继续阅读。
+      const localPath = path.join(portalRoot, 'data', 'library.db');
+      const syncFrom = async (from, to) => {
+        const source = openLibraryDb(from);
+        try { await source.syncBidirectional(to); } finally { source.close(); }
+      };
+      for (const touchOnly of [true, false]) {
+        const baseBookmark = { id: 'b', chapterIndex: 1, createdAtMs: 10 };
+        await postMark({ starred: false, rating: null, note: '初始笔记', tags: ['初始'], bookmarks: [baseBookmark] });
+        await syncFrom(localPath, peerPath);
+        const remote = openLibraryDb(peerPath);
+        const remoteNote = touchOnly ? '另一端打开前的修改' : '另一端翻章前的修改';
+        try {
+          const pos = remote.getUserMark(progressKey).lastPosition;
+          remote.upsertUserMark(progressKey, {
+            note: remoteNote, starred: true, rating: 5,
+            lastPosition: { ...pos, tags: ['初始', '新增'], bookmarks: [...pos.bookmarks, { id: 'a', chapterIndex: 4, createdAtMs: 20 }] }
+          });
+        } finally { remote.close(); }
+        await new Promise(resolve => setTimeout(resolve, 12));
+        await postMark(touchOnly ? { touchOpen: true } : { lastPosition: { ...lp, scrollRatio: 0.25 } });
+        await syncFrom(localPath, peerPath);
+        await syncFrom(peerPath, localPath);
+        for (const dbPath of [localPath, peerPath]) {
+          const db = openLibraryDb(dbPath);
+          try {
+            const view = extractBookMarkView(db.getUserMark(progressKey));
+            assert.equal(view.note, remoteNote);
+            assert.equal(view.starred, true);
+            assert.equal(view.rating, 5);
+            assert.deepEqual(view.tags, ['初始', '新增']);
+            assert.deepEqual(view.bookmarks.map(b => b.id).sort(), ['a', 'b']);
+            assert.equal(view.openCount, 1);
+            assert.equal(view.lastPosition.scrollRatio, touchOnly ? 0 : 0.25);
+          } finally { db.close(); }
+        }
+      }
+
+      // 真实阅读器函数联通本机临时 HTTP 服务。仅替换显示层和定时器。
+      const { ctx } = readerSessionFixture();
+      const html = fs.readFileSync(path.join(portalRoot, 'template', 'portal.html'), 'utf8');
+      const snippet = (a, b) => html.slice(html.indexOf(a), html.indexOf(b, html.indexOf(a)));
+      Object.assign(ctx, {
+        fetch, apiHeaders: () => authHeaders, findBookById: () => ten, clearTimeout: () => {},
+        getBookMark: b => ctx.booksState.marks[b.workKey] || {}
+      });
+      ctx.state.serverBase = base;
+      ctx.booksState.marks = {};
+      ctx.$bkRdScrollPaper.querySelector = () => null;
+      vm.runInContext(
+        snippet('async function saveBookMarkApi(', 'async function openBookTargetApi(') +
+        snippet('async function fetchBookChapterPayload(', 'function getNextScrollChapterTarget(') +
+        snippet('function buildCurrentProgressPayload()', 'function updateReaderHeaderAndProgressUi()') +
+        snippet('function getBookReadingPercent(', 'function getBookCoverHtml('), ctx);
+      const save = ctx.saveBookMarkApi;
+      const opened = [];
+      ctx.saveBookMarkApi = (...args) => {
+        const sent = save(...args);
+        opened.push(sent);
+        return sent;
+      };
+      await ctx.openBookReader(ten.id, { chapterIndex: 5 });
+      await Promise.all(opened);
+      assert.equal(opened.length, 1);
+      await ctx.closeBookReader();
+      const afterRead = await (await fetch(base + '/api/books/index', { headers: authHeaders })).json();
+      const freshBook = afterRead.books.books.find(b => b.id === ten.id);
+      assert.equal(afterRead.marks[progressKey].openCount, 2);
+      assert.equal(ctx.getBookProgressLabel(freshBook, afterRead.marks[progressKey]), '50%');
+      assert.equal(afterRead.marks[progressKey].bookmarks.length, 2);
+
       // 4. 分级私密无痕隔离完整闭环验证
       // 4a) 解锁 Vault
       const rUnlock = await fetch(`${base}/api/vault/unlock`, {
@@ -808,11 +1243,301 @@ test('BKS-5: /api/books/* 全接口端到端（五重安全门禁 403、TTF 206 
     } finally {
       await new Promise((r) => srv.close(r));
     }
+
+    const reopened = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+    try {
+      assert.equal(extractBookMarkView(reopened.getUserMark(progressKey)).lastPosition.totalChapters, 10);
+      await reopened.syncBidirectional(peerPath);
+    } finally { reopened.close(); }
+    const peer = openLibraryDb(peerPath);
+    try {
+      const view = extractBookMarkView(peer.getUserMark(progressKey));
+      assert.equal(view.lastPosition.totalChapters, 10);
+      assert.equal(view.lastPosition.chapterIndex, 5);
+      assert.equal(view.note, '另一端翻章前的修改');
+    } finally { peer.close(); }
   } finally {
     clearZipCache();
     clearMatureBookTocCache();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('文学书架进度：十章第六章为 50%，未知总数只显示章节，旧 EPUB 可用索引', () => {
+  const html = fs.readFileSync(path.join(REPO_PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const start = html.indexOf('function getBookReadingPercent(');
+  const end = html.indexOf('function getBookCoverHtml(', start);
+  assert.ok(start > 0 && end > start);
+  const api = vm.runInNewContext(html.slice(start, end) +
+    '\n({ percent: getBookReadingPercent, label: (...args) => getBookProgressLabel(...args) })');
+  const view = (totalChapters, scrollRatio = 0) =>
+    extractBookMarkView({ lastPosition: { chapterIndex: 5, totalChapters, scrollRatio } });
+  assert.equal(api.percent({}, view(10)), 50);
+  assert.equal(api.label({}, view(10, 0.5)), '55%');
+  assert.equal(api.label({ chapterCount: 10 }, view(undefined)), '50%');
+  assert.equal(api.label({}, { lastPosition: { encoding: 'auto' } }), '');
+  assert.equal(api.label({}, { lastPosition: { chapterIndex: 0, totalChapters: 1, scrollRatio: 1 } }), '100%');
+  for (const bad of [undefined, null, 0, -1, 5, 5.5, 1e25, true, [10], 'x']) {
+    const mk = view(bad, 0.7);
+    assert.equal(mk.lastPosition.totalChapters, undefined);
+    assert.equal(api.percent({}, mk), 0);
+    assert.equal(api.label({}, mk), '第 6 章');
+  }
+});
+
+test('文学双库按书签 ID 合并，保留删除记录，清历史不覆盖另一端的新增标注', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-bm-sync-'));
+  const paths = ['left.db', 'right.db'].map(name => path.join(dir, name));
+  const key = 'book::sync';
+  const mark = (id, chapterIndex) => ({ id, chapterIndex, createdAtMs: 100 });
+  const withDb = async (index, fn) => {
+    const db = openLibraryDb(paths[index]);
+    try { return await fn(db); } finally { db.close(); }
+  };
+  const sync = (i) => withDb(i, db => db.syncBidirectional(paths[1 - i]));
+  const save = (i, time, patch) => withDb(i, db => {
+    const pos = db.getUserMark(key)?.lastPosition || {};
+    db.upsertUserMark(key, { lastPosition: { ...pos, ...patch }, updatedAtMs: time });
+  });
+  try {
+    await save(0, 100, { chapterIndex: 1, bookmarks: [mark('old', 1)], tags: ['起点'] });
+    await withDb(0, db => db.setMeta('fields:' + key, JSON.stringify({ position: 100 }))); // 旧版位置时间
+    await sync(0);
+    await save(0, 200, { bookmarks: [mark('L', 3)], tags: ['重读'] });
+    await save(1, 300, { bookmarks: [mark('old', 1), mark('R', 4)], chapterIndex: 6 });
+    await sync(1);
+    await sync(0);
+    for (const i of [0, 1]) await withDb(i, db => {
+      const pos = db.getUserMark(key).lastPosition;
+      assert.deepEqual(pos.bookmarks.map(b => b.id).sort(), ['L', 'R']);
+      assert.deepEqual(pos.tags, ['重读']);
+      assert.equal(pos.chapterIndex, 6);
+    });
+    await save(0, 400, { bookmarks: [mark('Z', 7)] });
+    await withDb(1, db => db.clearTrackingHistory({ scope: 'recent', nowMs: 500 }));
+    await sync(1);
+    await sync(0);
+    await withDb(0, db => {
+      const pos = db.getUserMark(key).lastPosition;
+      assert.deepEqual(pos.bookmarks, [mark('Z', 7)]);
+      assert.equal(pos.chapterIndex, undefined);
+      db.clearUserMark(key, 600);
+    });
+    await sync(0);
+    await sync(1);
+    await withDb(1, db => assert.equal(db.getUserMark(key).lastPosition, null));
+    // 同毫秒冲突，删除优先。旧版本的整条清空也必须阻止异机旧书签复活。
+    await save(0, 700, { bookmarks: [mark('edit', 8)] });
+    await sync(0);
+    await save(0, 800, { bookmarks: [] });
+    await save(1, 800, { bookmarks: [mark('edit', 9), mark('new', 10)] });
+    await sync(1);
+    await withDb(0, db => {
+      assert.deepEqual(db.getUserMark(key).lastPosition.bookmarks, [mark('new', 10)]);
+      db.clearUserMark(key, 900);
+      db.setMeta('fields:' + key, JSON.stringify({ note: 900, starred: 900, status: 900, rating: 900, position: 900 }));
+    });
+    await sync(1);
+    await withDb(1, db => assert.equal(db.getUserMark(key).lastPosition, null));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+function bookSaveFixture() {
+  const html = fs.readFileSync(path.join(REPO_PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const code = html.slice(html.indexOf('function buildCurrentProgressPayload()'), html.indexOf('function updateReaderHeaderAndProgressUi()'));
+  const timers = new Set(), calls = [], messages = [];
+  const reader = {
+    book: { workKey: 'book::A', id: 'A' }, chapters: [{ title: '开头' }, { title: '结尾' }],
+    chapterIndex: 0, totalChapters: 2, totalPages: 5, pageIndex: 0
+  };
+  const ctx = {
+    bookReaderState: reader, bookPrefs: { pageMode: 'paged' },
+    state: { serverOnline: true, serverBase: '' }, booksState: { marks: {}, matureSessionProgress: new Map() },
+    setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); },
+    showToast: msg => messages.push(msg), apiHeaders: () => ({}),
+    fetch: async (_, opts) => {
+      const payload = JSON.parse(opts.body);
+      calls.push(payload);
+      return ctx.reply(payload);
+    },
+    reply: payload => ({ ok: true, json: async () => ({ ok: true, mark: payload }) })
+  };
+  vm.runInNewContext(code, ctx);
+  const tick = async () => {
+    const fn = timers.values().next().value;
+    assert.ok(fn);
+    timers.delete(fn);
+    await fn();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  return { ctx, reader, calls, messages, timers, tick };
+}
+
+test('文学保存失败可重试，关闭后仍按原书重发，私密书不进队列，永久错误不循环', async () => {
+  const { ctx, reader, calls, messages, timers, tick } = bookSaveFixture();
+  const ok = ctx.reply;
+  ctx.reply = () => ({ ok: false, status: 503 });
+  ctx.scheduleBookProgressSave();
+  await ctx.flushBookProgressSave(false);
+  assert.equal(reader.dirtyProgress, true);
+  assert.ok(messages.some(m => m.includes('尚未保存')));
+  reader.book = { id: 'private', isMature: true };
+  reader.dirtyProgress = false;
+  ctx.scheduleBookProgressSave();
+  assert.equal(ctx.booksState.matureSessionProgress.has('private'), true);
+  reader.book = null;
+  ctx.reply = ok;
+  await tick();
+  assert.deepEqual(calls.map(c => c.bookId), ['A', 'A']);
+  assert.equal(timers.size, 0);
+  reader.book = { workKey: 'book::B', id: 'B' };
+  ctx.reply = () => ({ ok: false, status: 403 });
+  ctx.scheduleBookProgressSave();
+  await ctx.flushBookProgressSave(false);
+  assert.equal(reader.dirtyProgress, true);
+  assert.equal(timers.size, 0);
+  ctx.reply = ok;
+  await ctx.flushBookProgressSave(true);
+  assert.equal(reader.dirtyProgress, false);
+  ctx.reply = () => ({ ok: false, status: 503 });
+  ctx.scheduleBookProgressSave();
+  await ctx.flushBookProgressSave(false);
+  const count = calls.length;
+  ctx.discardBookProgress('book::B');
+  await ctx.retryPendingBookProgress();
+  assert.equal(timers.size, 0);
+  assert.equal(calls.length, count, '主动清理阅读历史后不能重发该书旧进度');
+});
+
+test('文学保存串行处理同书新位置，旧成功回执不能清除新进度，断网重试有上限', async () => {
+  const { ctx, reader, calls, timers, tick } = bookSaveFixture();
+  const ok = ctx.reply, wait = Promise.withResolvers();
+  ctx.reply = () => wait.promise;
+  ctx.scheduleBookProgressSave();
+  const first = ctx.flushBookProgressSave(false);
+  reader.chapterIndex = 1;
+  ctx.scheduleBookProgressSave();
+  const second = ctx.flushBookProgressSave(false);
+  assert.equal(calls.length, 1);
+  ctx.reply = () => { throw new Error('offline'); };
+  wait.resolve(ok(calls[0]));
+  await Promise.all([first, second]);
+  assert.equal(reader.dirtyProgress, true);
+  assert.equal(calls[1].lastPosition.chapterIndex, 1);
+  await tick();
+  await tick();
+  assert.equal(calls.length, 4);
+  assert.equal(timers.size, 0);
+  ctx.reply = ok;
+  await ctx.retryPendingBookProgress();
+  assert.equal(ctx.booksState.marks['book::A'].lastPosition.chapterIndex, 1);
+  assert.equal(reader.dirtyProgress, false);
+});
+
+function readerSessionFixture() {
+  const html = fs.readFileSync(path.join(REPO_PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const part = (a, b) => {
+    const start = html.indexOf(a);
+    const end = html.indexOf(b, start);
+    assert.ok(start > 0 && end > start, a);
+    return html.slice(start, end);
+  };
+  const books = new Map(['A', 'B', 'private'].map(id => [id, { id, readable: true, isMature: id === 'private' }]));
+  const opened = [], focused = [], timers = [], requests = [];
+  const noop = () => {};
+  const ctx = {
+    state: { serverOnline: true, serverBase: 'http://localhost' }, bookPrefs: { pageMode: 'scroll' },
+    window: { scrollY: 0, scrollTo: noop }, document: { body: { style: {} } },
+    $drawerBackdrop: { hidden: true }, $loreDrawerBackdrop: { hidden: true },
+    booksState: { matureSessionEncodings: new Map() },
+    findBookById: (id) => books.get(id), getBookMark: () => ({}), esc: String, apiHeaders: () => ({}),
+    setTimeout: (fn) => timers.push(fn), requestAnimationFrame: (fn) => fn(),
+    $bkRdStage: { focus: () => focused.push(ctx.reader.book?.id) },
+    fetch: async (url) => {
+      const id = new URL(url).searchParams.get('id');
+      const deferred = Promise.withResolvers();
+      requests.push({ id, resolve: (n = 3) => deferred.resolve({
+        ok: true, bookId: id, chapters: Array.from({ length: n }, (_, i) => ({ title: id + i }))
+      }) });
+      return { ok: true, json: () => deferred.promise };
+    },
+    fetchBookChapterPayload: async (i) => ({ title: ctx.reader.chapters[i].title, chapterIndex: i }),
+    saveBookMarkApi: async (bk, patch) => { if (patch.touchOpen) opened.push(bk.id); },
+    flushBookProgressSave: async () => {}, scheduleBookProgressSave: noop
+  };
+  for (const key of ['Drawer', 'SettingsPanel', 'DrawerBtn', 'SettingsBtn', 'Title', 'ChapterName',
+    'MatureBadge', 'Overlay', 'PagedTrack', 'ScrollPaper']) ctx['$bkRd' + key] = { classList: { remove: noop } };
+  for (const key of ['clearReaderTtsSleepTimer', 'stopReaderTts', 'ensureSpeechVoicesListenerBound',
+    'clearReaderChromeAutoHideTimer', 'applyReaderVisualStyles', 'updateReaderModeButtons', 'showReaderChrome',
+    'syncReaderChromeMetrics', 'pushOverlayLayer', 'popOverlayLayersFrom', 'updateReaderHeaderAndProgressUi',
+    'renderLoadedChaptersToDom']) ctx[key] = noop;
+  vm.createContext(ctx);
+  vm.runInContext(
+    part('const bookReaderState = {', 'const loadedBookFontFaces') +
+    part('async function gotoBookChapter(', 'function getActiveBookBookmarks(') +
+    part('async function loadBookTocAndStart(', 'let bkSearchTimer') +
+    '\nthis.reader = bookReaderState;', ctx);
+  return { ctx, opened, focused, requests, runTimers: () => timers.splice(0).forEach(fn => fn()) };
+}
+
+test('阅读器首次显示正文后只记一次打开，翻章不重计，失败和分级书不记', async () => {
+  const { ctx, opened, focused, requests, runTimers } = readerSessionFixture();
+  const open = ctx.openBookReader('A');
+  requests.shift().resolve();
+  await open;
+  assert.equal(ctx.reader.loadedChapters[0].title, 'A0');
+  await ctx.gotoBookChapter(1);
+  runTimers();
+  assert.deepEqual(opened, ['A']);
+  assert.deepEqual(focused, ['A']);
+  await ctx.closeBookReader();
+  const privateOpen = ctx.openBookReader('private');
+  requests.shift().resolve();
+  await privateOpen;
+  await ctx.closeBookReader();
+  ctx.fetchBookChapterPayload = async () => { throw new Error('加载失败'); };
+  const failed = ctx.openBookReader('B');
+  requests.shift().resolve();
+  await failed;
+  assert.match(ctx.$bkRdScrollPaper.innerHTML, /章节载入失败/);
+  assert.deepEqual(opened, ['A']);
+});
+
+test('阅读器目录乱序及关闭后重开同一本书，旧目录、旧焦点和旧关闭操作均失效', async () => {
+  const { ctx, opened, focused, requests, runTimers } = readerSessionFixture();
+  const slow = ctx.openBookReader('A');
+  const fast = ctx.openBookReader('B');
+  requests[1].resolve(6);
+  await fast;
+  requests[0].resolve(2);
+  await slow;
+  assert.equal(ctx.reader.toc.bookId, 'B');
+  assert.equal(ctx.reader.totalChapters, 6);
+  assert.equal(ctx.reader.loadedChapters[0].title, 'B0');
+  await ctx.closeBookReader();
+  const first = ctx.openBookReader('A');
+  await ctx.closeBookReader();
+  const second = ctx.openBookReader('A');
+  requests[3].resolve(10);
+  await second;
+  requests[2].resolve(3);
+  await first;
+  runTimers();
+  assert.equal(ctx.reader.totalChapters, 10);
+  assert.deepEqual(focused, ['A']);
+  assert.deepEqual(opened, ['B', 'A']);
+  const saving = Promise.withResolvers();
+  ctx.flushBookProgressSave = () => saving.promise;
+  ctx.reader.dirtyProgress = true;
+  const closing = ctx.closeBookReader();
+  const reopened = ctx.openBookReader('B');
+  requests[4].resolve();
+  await reopened;
+  saving.resolve();
+  await closing;
+  assert.equal(ctx.reader.book?.id, 'B');
+  assert.equal(ctx.$bkRdOverlay.hidden, false);
+  assert.deepEqual(opened, ['B', 'A', 'B']);
 });
 
 test('BKS-6: 门户文学工作台与小说阅读器前端语法（vm.Script）、占位符清零与 DOM/JS 契约校验', () => {
@@ -1056,6 +1781,38 @@ test('BKS-7: V2.6 外挂元数据、网页换封与魔数/SSRF 防护、分级�
       const jMeta = await rMeta.json();
       assert.equal(jMeta.book.description, '完全潜行 MMORPG 生存物语。');
       assert.deepEqual(jMeta.book.genres, ['科幻', '冒险']);
+
+      // 对端重置后，已打开服务的内存索引和磁盘索引都不能继续展示旧资料。
+      const localMeta = resolveBookMetaStoragePaths(portalRoot, config).metadataFile;
+      const peerRoot = path.join(tmpRoot, 'peer-meta');
+      const peerMeta = resolveBookMetaStoragePaths(peerRoot, config).metadataFile;
+      syncBookMetadataBidirectional(localMeta, peerMeta);
+      writeBookMetadataEntry(peerRoot, vol1.workKey, {}, { reset: true, config });
+      syncBookMetadataBidirectional(peerMeta, localMeta);
+      const afterSync = await (await fetch(base + '/api/books/index', { headers: authHeaders })).json();
+      const fresh = afterSync.books.books.find(b => b.id === vol1.id);
+      assert.equal(fresh.description, vol1.description);
+      assert.equal(fresh.hasCover, vol1.hasCover);
+      assert.ok(!fresh.manualLocked);
+      const diskView = JSON.parse(fs.readFileSync(path.join(portalRoot, 'data', 'books-index.json'), 'utf8'));
+      assert.equal(diskView.books.find(b => b.id === vol1.id).description, vol1.description);
+      const metadataRequest = async patch => fetch(base + '/api/books/metadata', {
+        method: 'POST', headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({ bookId: vol1.id, ...patch })
+      });
+      assert.equal((await metadataRequest({ description: '重置后新简介' })).status, 200);
+      const resetRes = await metadataRequest({ reset: true });
+      assert.equal(resetRes.status, 200);
+      assert.equal((await resetRes.json()).book.description, vol1.description);
+      const healthy = fs.readFileSync(localMeta);
+      fs.writeFileSync(localMeta, healthy.subarray(0, healthy.length - 2));
+      const badWrite = await metadataRequest({ title: '不能覆盖' });
+      assert.equal(badWrite.status, 409);
+      const damaged = await (await fetch(base + '/api/books/index', { headers: authHeaders })).json();
+      assert.equal(damaged.ok, true);
+      assert.match(damaged.metadataWarning, /上次的书架/);
+      assert.deepEqual(fs.readFileSync(localMeta), healthy.subarray(0, healthy.length - 2));
+      fs.writeFileSync(localMeta, healthy);
 
       // 分级私密书即使解锁也严禁写入 book-metadata.json / 封面缓存
       const rUnl = await fetch(`${base}/api/vault/unlock`, {
@@ -3385,4 +4142,1411 @@ test('BKS-12: 卷轴连读双向续填（向下自动续填与向上触顶无缝
   assert.equal(localLs.size, lsBeforeMatureUp, '分级私密文学向上前置回看绝不可写入 localStorage');
   assert.equal(sandbox.booksState.matureSessionProgress.get(matureBook.id)?.chapterIndex, 0);
 });
+
+// ============================================================================
+// V3.0.2 Wave 1 W3 专项回归测试：NEW-03 / NEW-04 / NEW-05 / NEW-14 / NEW-15 /
+// EPUB 2.0 parseNcxNavMap / B09 轻原子发布（NEW-09/28/43）& B10 契约（NEW-29/30）
+// ============================================================================
+
+test('NEW-03: manualLocked 绝不写入 scrapedAfterReset，锁定官封不被旧重置反杀且严格满足交换律', () => {
+  withMetadataHomes(([left, right], [a, b]) => {
+    const key = 'book::a01-official-cover';
+
+    // 场景 1：节点 A 先重置，节点 B 晚写锁定官封（即便携带 scrapedFrom），绝不写 scrapedAfterReset 且不被旧重置反杀
+    const snapB = readBookMetadataStore(right);
+    writeBookMetadataEntry(left, key, {}, { reset: true });
+    const resetAt = JSON.parse(fs.readFileSync(a, 'utf8')).entries[key].updatedAtMs;
+    const savedB = writeBookMetadataEntry(right, key, {
+      title: '官方精校版',
+      manualLocked: true,
+      coverHash: 'abcdef1234567890',
+      coverExt: '.jpg'
+    }, { scrapedFrom: snapB });
+    assert.equal(savedB.manualLocked, true);
+    assert.equal(savedB.scrapedAfterReset, undefined, 'manualLocked: true 绝不可写入 scrapedAfterReset');
+    // 人工确保 B 时间戳晚于 A 重置
+    const rawB = JSON.parse(fs.readFileSync(b, 'utf8'));
+    rawB.updatedAtMs = rawB.entries[key].updatedAtMs = resetAt + 50;
+    fs.writeFileSync(b, JSON.stringify(rawB, null, 2));
+
+    // 正反两个同步方向必须均保留更晚的锁定官封
+    for (const [dirFirst, dirSecond] of [[a, b], [b, a]]) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'new03-dir-'));
+      try {
+        const fa = path.join(tmp, 'a.json');
+        const fb = path.join(tmp, 'b.json');
+        fs.copyFileSync(a, fa);
+        fs.copyFileSync(b, fb);
+        syncBookMetadataBidirectional(dirFirst === a ? fa : fb, dirSecond === b ? fb : fa);
+        assert.equal(JSON.parse(fs.readFileSync(fa, 'utf8')).entries[key].title, '官方精校版');
+        assert.equal(JSON.parse(fs.readFileSync(fb, 'utf8')).entries[key].title, '官方精校版');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+
+    // 场景 2：双端离线均写锁定官封或含历史遗留 scrapedAfterReset，chooseMetadataEntry 与双向同步严格满足交换律
+    const eEarlier = { title: 'A端较早官封', manualLocked: true, scrapedAfterReset: 0, updatedAtMs: 1000 };
+    const eLater = { title: 'B端较晚官封', manualLocked: true, scrapedAfterReset: 0, updatedAtMs: 1050 };
+    assert.equal(chooseMetadataEntry(eEarlier, eLater).title, 'B端较晚官封');
+    assert.equal(chooseMetadataEntry(eLater, eEarlier).title, 'B端较晚官封');
+
+    const eTieA = { title: '同毫秒甲', scrapedAfterReset: 0, updatedAtMs: 2000 };
+    const eTieB = { title: '同毫秒乙', scrapedAfterReset: 0, updatedAtMs: 2000 };
+    assert.deepEqual(chooseMetadataEntry(eTieA, eTieB), chooseMetadataEntry(eTieB, eTieA));
+
+    const eManualTie = { title: '同毫秒手改', manualLocked: true, updatedAtMs: 3000 };
+    const eScrapedTie = { title: '同毫秒刮削', scrapedAfterReset: 3000, updatedAtMs: 3000 };
+    assert.equal(chooseMetadataEntry(eManualTie, eScrapedTie).title, '同毫秒手改');
+    assert.equal(chooseMetadataEntry(eScrapedTie, eManualTie).title, '同毫秒手改');
+  });
+});
+
+test('NEW-04: upsertUserMark 标量与位置新旧值 diff 门控防空推时钟，绝不反覆盖对端新标注', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'new04-db-diff-'));
+  const dbPathA = path.join(dir, 'a.db');
+  const dbPathB = path.join(dir, 'b.db');
+  try {
+    const key = 'book::diff-guard-story';
+    const dbA = openLibraryDb(dbPathA);
+    const dbB = openLibraryDb(dbPathB);
+    try {
+      // 1. 建立初始同步基线
+      dbA.upsertUserMark(key, {
+        categoryId: 'literature_book',
+        titleSnapshot: '测试小说',
+        status: 'watching',
+        starred: false,
+        rating: 3,
+        note: '旧笔记',
+        lastPosition: { chapterIndex: 2, encoding: 'utf-8', tags: ['初始'] },
+        updatedAtMs: 1000
+      });
+      await dbA.syncBidirectional(dbPathB, { writeBack: true });
+      dbB.setMeta('pending_sync', '0');
+
+      // 2. A 端在 t=2000 更新全部标量
+      dbA.upsertUserMark(key, {
+        status: 'completed',
+        starred: true,
+        rating: 5,
+        note: 'A端最新笔记',
+        updatedAtMs: 2000
+      });
+
+      // 3. B 端在更晚时间 t=3000 重发完全相同的旧标量与语义等价的 lastPosition（键顺序故意打乱）
+      const clockBeforeB = dbB.getMeta('fields:' + key);
+      const rowBeforeB = dbB.getUserMark(key);
+      dbB.upsertUserMark(key, {
+        categoryId: 'literature_book',
+        status: 'watching',
+        starred: false,
+        rating: 3,
+        note: '旧笔记',
+        lastPosition: { tags: ['初始'], encoding: 'utf-8', chapterIndex: 2 },
+        updatedAtMs: 3000
+      });
+      assert.equal(dbB.getMeta('fields:' + key), clockBeforeB, '未变更字段绝不可推进任何字段时钟');
+      assert.equal(dbB.getUserMark(key).updatedAtMs, rowBeforeB.updatedAtMs, '无实质变更时绝不可推进 updated_at_ms');
+      assert.equal(dbB.getMeta('pending_sync'), '0', '无实质变更时绝不可置脏 pending_sync');
+
+      // 4. 双向同步后，A 端新标注必须 100% 保留零覆写
+      await dbB.syncBidirectional(dbPathA, { writeBack: true });
+      for (const db of [dbA, dbB]) {
+        const m = db.getUserMark(key);
+        assert.equal(m.status, 'completed');
+        assert.equal(m.starred, true);
+        assert.equal(m.rating, 5);
+        assert.equal(m.note, 'A端最新笔记');
+      }
+
+      // 5. 新建空记录上同时附带默认标量与 1 个新评分，仅推 rating 时钟，同步时不反覆盖对端已有笔记/收藏/状态
+      const keyNew = 'work:movie::fresh-merge';
+      dbA.upsertUserMark(keyNew, {
+        status: 'watching',
+        starred: true,
+        note: 'A端影评',
+        updatedAtMs: 4000
+      });
+      dbB.upsertUserMark(keyNew, {
+        status: 'unwatched',
+        starred: false,
+        rating: 4,
+        note: '',
+        updatedAtMs: 5000
+      });
+      const clockNewB = JSON.parse(dbB.getMeta('fields:' + keyNew));
+      assert.equal(clockNewB.rating, 5000);
+      assert.equal(clockNewB.note, undefined);
+      assert.equal(clockNewB.starred, undefined);
+      assert.equal(clockNewB.status, undefined);
+
+      await dbA.syncBidirectional(dbPathB, { writeBack: true });
+      for (const db of [dbA, dbB]) {
+        const m = db.getUserMark(keyNew);
+        assert.equal(m.status, 'watching');
+        assert.equal(m.starred, true);
+        assert.equal(m.note, 'A端影评');
+        assert.equal(m.rating, 4);
+      }
+
+      // 6. clearUserMark 墓碑仍须正常传播清空对端
+      dbB.clearUserMark(keyNew, 6000);
+      await dbA.syncBidirectional(dbPathB, { writeBack: true });
+      assert.equal(dbA.getUserMark(keyNew).note, '');
+      assert.equal(dbA.getUserMark(keyNew).rating, null);
+      assert.equal(dbA.getUserMark(keyNew).starred, false);
+      assert.equal(dbA.getUserMark(keyNew).status, 'unwatched');
+    } finally {
+      dbA.close();
+      dbB.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('NEW-05: 真实 NTFS Junction（mklink /J）目录下书籍元数据读写、同步与备份恢复完全正常', { skip: process.platform !== 'win32' }, () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'new05-junction-'));
+  const realPortal = path.join(base, 'real-portal');
+  const junctionPortal = path.join(base, 'junction-portal');
+  const peerPortal = path.join(base, 'peer-portal');
+  fs.mkdirSync(path.join(realPortal, 'data'), { recursive: true });
+  fs.mkdirSync(path.join(peerPortal, 'data'), { recursive: true });
+  try {
+    execFileSync('cmd.exe', ['/d', '/c', 'mklink', '/J', junctionPortal, realPortal], { windowsHide: true, stdio: 'pipe' });
+    const key = 'book::junction-book';
+
+    // 通过 Junction 路径写入与读取
+    const saved = writeBookMetadataEntry(junctionPortal, key, { title: '联接目录测试书', manualLocked: true });
+    assert.equal(saved.title, '联接目录测试书');
+    assert.equal(readBookMetadataStore(junctionPortal).entries[key].title, '联接目录测试书');
+
+    // 通过 Junction 路径双向同步
+    const jFile = resolveBookMetaStoragePaths(junctionPortal).metadataFile;
+    const pFile = resolveBookMetaStoragePaths(peerPortal).metadataFile;
+    const syncRes = syncBookMetadataBidirectional(jFile, pFile);
+    assert.equal(syncRes.merged, 1);
+    assert.equal(readBookMetadataStore(peerPortal).entries[key].title, '联接目录测试书');
+
+    // 同一物理目录同时传原路径与 Junction 路径也不自锁
+    const rFile = resolveBookMetaStoragePaths(realPortal).metadataFile;
+    const selfSync = syncBookMetadataBidirectional(jFile, rFile);
+    assert.equal(selfSync.wroteA, false);
+    assert.equal(selfSync.wroteB, false);
+
+    // 损坏后通过 Junction 路径执行恢复备份同样正常
+    writeBookMetadataEntry(junctionPortal, 'book::junction-second', { title: '第二本' });
+    fs.writeFileSync(jFile, '{"entries":');
+    const rec = recoverBookMetadata(junctionPortal, null, { restore: true });
+    assert.equal(rec.restored, true);
+    assert.equal(readBookMetadataStore(junctionPortal).entries[key].title, '联接目录测试书');
+
+    // 安全底线保留：目标文件本身若被目录占坑仍必须抛出 BOOK_METADATA_IO
+    const dirTargetPortal = path.join(base, 'dir-as-file');
+    fs.mkdirSync(resolveBookMetaStoragePaths(dirTargetPortal).metadataFile, { recursive: true });
+    assert.throws(
+      () => writeBookMetadataEntry(dirTargetPortal, key, { title: '禁止' }),
+      { code: 'BOOK_METADATA_IO' }
+    );
+  } finally {
+    try { fs.unlinkSync(junctionPortal); } catch {}
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('NEW-14 & NEW-15: 宽容规范化 null/浮点/deleted:false、首次建库先主后 bak、BOM 配置与 structuredClone 写回', () => {
+  withMetadataHomes(([left], [a]) => {
+    // 1. NEW-14a: 历史/手改含 null 字段、deleted:false、浮点 updatedAtMs 可正常读取并规范化
+    const legacyJson = {
+      schemaVersion: '1.0.0',
+      updatedAtMs: 1700000000123.6,
+      entries: {
+        'book::legacy-null': {
+          title: '历史书',
+          author: null,
+          description: null,
+          coverHash: null,
+          coverExt: null,
+          coverSource: null,
+          coverUrl: null,
+          sourceSiteUrl: null,
+          genres: null,
+          manualLocked: null,
+          deleted: false,
+          scrapedAfterReset: null,
+          updatedAtMs: 1700000000123.4
+        }
+      }
+    };
+    fs.writeFileSync(a, JSON.stringify(legacyJson, null, 2), 'utf8');
+    const store = readBookMetadataStore(left);
+    assert.equal(store.updatedAtMs, 1700000000124);
+    assert.equal(store.entries['book::legacy-null'].title, '历史书');
+    assert.equal(store.entries['book::legacy-null'].updatedAtMs, 1700000000123);
+    assert.equal('author' in store.entries['book::legacy-null'], false);
+    assert.equal('deleted' in store.entries['book::legacy-null'], false);
+
+    // 2. NEW-15: structuredClone(store) 后调 writeBookMetadataStore 与 scrapedFrom 均成功不误抛 CONFLICT
+    const cloned = structuredClone(store);
+    cloned.entries['book::cloned-write'] = { title: '克隆整库写回', manualLocked: true };
+    const writtenStore = writeBookMetadataStore(left, cloned);
+    assert.equal(writtenStore.entries['book::cloned-write'].title, '克隆整库写回');
+
+    // 显式 expectedRevision 支持
+    const freshSnap = readBookMetadataStore(left);
+    const customObj = { entries: { ...freshSnap.entries, 'book::explicit-rev': { title: '显式版本写回' } } };
+    const writtenExplicit = writeBookMetadataStore(left, customObj, null, { expectedRevision: freshSnap.revision });
+    assert.equal(writtenExplicit.entries['book::explicit-rev'].title, '显式版本写回');
+
+    // 过期克隆快照仍精确拦截 CONFLICT
+    assert.throws(() => writeBookMetadataStore(left, cloned), { code: 'BOOK_METADATA_CONFLICT' });
+    assert.throws(
+      () => writeBookMetadataEntry(left, 'book::explicit-rev', { title: '冲突' }, { expectedRevision: cloned.revision }),
+      { code: 'BOOK_METADATA_CONFLICT' }
+    );
+
+    // structuredClone(store) 作为 scrapedFrom 传入 writeBookMetadataEntry 正常生效
+    const clonedForScrape = structuredClone(readBookMetadataStore(left));
+    const scraped = writeBookMetadataEntry(left, 'book::cloned-scrape', { description: '克隆快照补全成功' }, { scrapedFrom: clonedForScrape });
+    assert.ok(scraped && scraped.description === '克隆快照补全成功');
+  });
+
+  // 3. NEW-14b: 首次建库先写主文件再建 .bak，主文件写失败绝不残留孤立 .bak 造成永久 BOOK_METADATA_MISSING
+  withMetadataHomes(([left], [a]) => {
+    const origRename = fs.renameSync;
+    let failedOnce = false;
+    fs.renameSync = function(from, to) {
+      if (!failedOnce && path.resolve(to).toLowerCase() === path.resolve(a).toLowerCase()) {
+        failedOnce = true;
+        throw Object.assign(new Error('simulated enospc on primary metadata'), { code: 'ENOSPC' });
+      }
+      return origRename.call(this, from, to);
+    };
+    try {
+      assert.throws(() => writeBookMetadataEntry(left, 'book::first-fail', { title: '失败首次' }), { code: 'BOOK_METADATA_IO' });
+    } finally {
+      fs.renameSync = origRename;
+    }
+    assert.equal(failedOnce, true);
+    assert.equal(fs.existsSync(a), false, '主文件未落盘');
+    assert.equal(fs.existsSync(a + '.bak'), false, '首次建库主文件失败时严禁留下孤立 .bak');
+    // 随后正常重试建库不再报 BOOK_METADATA_MISSING
+    assert.deepEqual(readBookMetadataStore(left).entries, {});
+    const ok = writeBookMetadataEntry(left, 'book::first-retry', { title: '重试成功' });
+    assert.equal(ok.title, '重试成功');
+    assert.equal(fs.existsSync(a), true);
+    assert.equal(fs.existsSync(a + '.bak'), true);
+  });
+
+  // 4. NEW-14c: scrape-book-meta.mjs 读带 UTF-8 BOM 的 config.json 正常通过（不报 SyntaxError）
+  withMetadataHomes(([left]) => {
+    const run = copyMetadataCli(left);
+    const bomCfg = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{"libraryTitle":"BOM测试馆"}', 'utf8')]);
+    fs.writeFileSync(path.join(left, 'config.json'), bomCfg);
+    writeBookMetadataEntry(left, 'book::bom-ok', { title: 'BOM配置可读' });
+    const out = run('scripts/scrape-book-meta.mjs', '--check-backup');
+    assert.match(out, /备份校验通过/);
+  });
+});
+
+test('EPUB 2.0 parseNcxNavMap 嵌套 navPoint 目录与纯 EPUB 2.0 端到端解析回归（不再退化为文件名）', async () => {
+  // 1. 直接单元测试 parseNcxNavMap（含 3 层嵌套 navPoint、XML 实体、#fragment 与 ncx: 命名空间前缀）
+  const ncxXml = `<?xml version="1.0" encoding="utf-8"?>
+<ncx:ncx xmlns:ncx="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <ncx:navMap>
+    <ncx:navPoint id="np-1" playOrder="1">
+      <ncx:navLabel><ncx:text>第一卷 &amp; 启程</ncx:text></ncx:navLabel>
+      <ncx:content src="Text/vol1.xhtml"/>
+      <ncx:navPoint id="np-2" playOrder="2">
+        <ncx:navLabel><ncx:text>第一章 初入星海</ncx:text></ncx:navLabel>
+        <ncx:content src="Text/ch01.xhtml#sec-1"/>
+        <ncx:navPoint id="np-3" playOrder="3">
+          <ncx:navLabel><ncx:text>第一节 晨雾</ncx:text></ncx:navLabel>
+          <ncx:content src="Text/ch01.xhtml#sec-1-1"/>
+        </ncx:navPoint>
+      </ncx:navPoint>
+      <ncx:navPoint id="np-4" playOrder="4">
+        <ncx:navLabel><ncx:text>第二章 命运回响</ncx:text></ncx:navLabel>
+        <ncx:content src="Text/ch02.xhtml"/>
+      </ncx:navPoint>
+    </ncx:navPoint>
+  </ncx:navMap>
+</ncx:ncx>`;
+  const parsedNcx = parseNcxNavMap(ncxXml, 'OEBPS/toc.ncx');
+  assert.deepEqual(
+    parsedNcx.map((x) => ({ title: x.title, level: x.level, entry: x.resolved?.entryPath, fragment: x.resolved?.fragment })),
+    [
+      { title: '第一卷 & 启程', level: 1, entry: 'OEBPS/Text/vol1.xhtml', fragment: '' },
+      { title: '第一章 初入星海', level: 2, entry: 'OEBPS/Text/ch01.xhtml', fragment: 'sec-1' },
+      { title: '第一节 晨雾', level: 3, entry: 'OEBPS/Text/ch01.xhtml', fragment: 'sec-1-1' },
+      { title: '第二章 命运回响', level: 2, entry: 'OEBPS/Text/ch02.xhtml', fragment: '' }
+    ]
+  );
+
+  // 2. 端到端构造纯 EPUB 2.0 压缩包（仅 toc.ncx，无 nav.xhtml），验证 parseEpubPackage 解析出完整章节标题与嵌套层级
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'epub2-ncx-'));
+  try {
+    const epub2Path = path.join(tmpDir, 'pure-epub2.epub');
+    const epub2Buf = buildTestZip([
+      { name: 'mimetype', data: 'application/epub+zip', compress: false },
+      {
+        name: 'META-INF/container.xml',
+        data: '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+        compress: true
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: `<?xml version="1.0" encoding="utf-8"?>
+<package version="2.0" xmlns="http://www.idpf.org/2007/opf">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>纯EPUB2测试集</dc:title>
+    <dc:creator>古典作者</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="v1" href="Text/vol1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c1" href="Text/ch01.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="Text/ch02.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="v1"/>
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>`,
+        compress: true
+      },
+      { name: 'OEBPS/toc.ncx', data: ncxXml, compress: true },
+      { name: 'OEBPS/Text/vol1.xhtml', data: '<html><body><h1>卷一</h1></body></html>', compress: true },
+      { name: 'OEBPS/Text/ch01.xhtml', data: '<html><body><h2 id="sec-1">第一章</h2><p id="sec-1-1">正文</p></body></html>', compress: true },
+      { name: 'OEBPS/Text/ch02.xhtml', data: '<html><body><h2>第二章</h2></body></html>', compress: true }
+    ]);
+    fs.writeFileSync(epub2Path, epub2Buf);
+    clearZipCache();
+
+    const pkg = await parseEpubPackage(epub2Path);
+    assert.deepEqual(
+      pkg.chapters.map((c) => ({ title: c.title, level: c.level })),
+      [
+        { title: '第一卷 & 启程', level: 1 },
+        { title: '第一章 初入星海', level: 2 },
+        { title: '第二章 命运回响', level: 2 }
+      ],
+      '纯 EPUB 2.0 章节标题必须来自 toc.ncx，绝不可退化为 vol1/ch01/ch02 文件名'
+    );
+    assert.equal(pkg.navTree.length, 4);
+    assert.equal(pkg.navTree[2].title, '第一节 晨雾');
+    assert.equal(pkg.navTree[2].level, 3);
+    assert.equal(pkg.navTree[2].fragment, 'sec-1-1');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('B09 & B10: 轻量 3 步发布（10MB 仅 1 遍哈希、超预算零盘改、杀软 EPERM 不回滚、镜像解耦、相对路径与模板契约）', async () => {
+  assert.equal(assertNoPendingPublication(), true);
+  assert.equal(SUPPORTED_PORTAL_TEMPLATE_SCHEMA, 1);
+  assert.equal(parsePortalTemplateSchema('<html><body>no tag</body></html>'), 0);
+  assert.equal(parsePortalTemplateSchema('<!-- portal-template-schema: 1 --><html></html>'), 1);
+  assert.equal(parsePortalTemplateSchema('<!-- portal-template-schema: 2 --><html></html>'), 2);
+  assert.equal(parsePortalTemplateSchema('<!-- portal-template-schema: bad --><html></html>'), null);
+  assert.equal(checkPortalTemplateCompatibility('<!-- portal-template-schema: 1 -->').compatible, true);
+  assert.equal(checkPortalTemplateCompatibility('<!-- portal-template-schema: 2 -->').compatible, false);
+  assert.equal(checkPortalTemplateCompatibility('<!-- portal-template-schema: 2 -->').reason, 'template-schema-newer');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'w3-b09-b10-'));
+  const home = path.join(tmp, 'home');
+  const mirrorOk = path.join(tmp, 'ok-mirror.html');
+  const mirrorBadExt = path.join(tmp, 'bad-mirror.txt');
+  const obstacleFile = path.join(tmp, 'obstacle');
+  const mirrorBlocked = path.join(obstacleFile, 'blocked-mirror.html');
+  fs.mkdirSync(path.join(home, 'data'), { recursive: true });
+  fs.mkdirSync(path.join(home, 'template'), { recursive: true });
+  fs.writeFileSync(obstacleFile, 'not-a-directory');
+
+  const baseTpl = `<!-- portal-template-schema: 1 -->
+<!doctype html><html><head><title>__PORTAL_TITLE__</title></head><body>
+<script id="libraryIndexJson" type="application/json">__LIBRARY_INDEX_JSON__</script>
+<script id="mangaIntrosJson" type="application/json">__MANGA_INTROS_JSON__</script>
+<script id="mangaThumbsJson" type="application/json">__MANGA_THUMBS_JSON__</script>
+<script id="portalMetaJson" type="application/json">__PORTAL_META_JSON__</script>
+</body></html>`;
+  const tplPath = path.join(home, 'template', 'portal.html');
+  fs.writeFileSync(tplPath, baseTpl, 'utf8');
+
+  const baseCfg = {
+    libraryTitle: 'B09测试馆',
+    drives: [],
+    categories: [],
+    thumbnails: { offlineMaxInlineTotalMB: 12 },
+    offlineMirrorPaths: [mirrorOk]
+  };
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(baseCfg, null, 2), 'utf8');
+  const dbPath = path.join(home, 'data', 'library.db');
+  const putNote = (note) => {
+    const db = openLibraryDb(dbPath);
+    try { db.upsertUserMark('work:b09::demo', { note }); } finally { db.close(); }
+  };
+  putNote('v1');
+
+  try {
+    // 1. 相对路径调用 publish() 不再抛 ERR_INVALID_ARG_TYPE（NEW-43）
+    const relRoot = path.relative(process.cwd(), home);
+    const relRes = publishDetailed(relRoot, { mirror: true });
+    assert.equal(relRes.published, true);
+    assert.equal(relRes.coreOk, true);
+    assert.equal(relRes.mirrorResults.length, 1);
+    assert.equal(relRes.mirrorResults[0].ok, true);
+    assert.equal(fs.existsSync(mirrorOk), true);
+    // 幂等跳过
+    assert.equal(publish(relRoot, { mirror: true }), false);
+
+    // 核验 templateId 在 published.json 与 HTML meta 中均统一为 12 位（NEW-29）
+    const receiptV1 = JSON.parse(fs.readFileSync(path.join(home, 'data', 'published.json'), 'utf8'));
+    const htmlV1 = fs.readFileSync(path.join(home, '3.个人图书馆（纯离线备用版）.html'), 'utf8');
+    const metaV1 = JSON.parse(htmlV1.match(/id="portalMetaJson" type="application\/json">([\s\S]+?)<\/script>/)[1]);
+    assert.equal(receiptV1.templateId.length, 12);
+    assert.equal(metaV1.templateId, receiptV1.templateId);
+    assert.equal(receiptV1.templateSchema, 1);
+
+    // 2. generationId 剔除运行端 codeId，修改 scripts/ 下的维护脚本不触发重建乒乓（NEW-29）
+    fs.mkdirSync(path.join(home, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'scripts', 'extra-tool.mjs'), 'export const x = 1;\n');
+    assert.equal(publish(home, { mirror: true }), false, '无数据/模板变更时绝不因脚本指纹不同重打 HTML');
+
+    // 3. 超预算前置失败、零磁盘写入（NEW-09）
+    const coreFiles = [
+      path.join(home, 'data', 'library-index.json'),
+      path.join(home, 'data', 'manga-intros.json'),
+      path.join(home, '3.个人图书馆（纯离线备用版）.html'),
+      path.join(home, '4.全馆目录清单.md'),
+      path.join(home, 'data', 'published.json')
+    ];
+    const snapCore = () => coreFiles.map((f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'));
+    const beforeBudgetSnap = snapCore();
+    putNote('v2-over-budget');
+    fs.writeFileSync(tplPath, baseTpl + '<!--' + 'X'.repeat(13 * 1024 * 1024) + '-->', 'utf8');
+    assert.throws(() => publish(home, { mirror: true }), /预算/);
+    assert.deepEqual(snapCore(), beforeBudgetSnap, '超预算时原磁盘核心件必须 0 字节改动');
+
+    // 4. B10 模板契约版本高于支持上限时，安全拦截并零盘改（NEW-30）
+    fs.writeFileSync(tplPath, baseTpl.replace('portal-template-schema: 1', 'portal-template-schema: 2'), 'utf8');
+    const fileCompat = checkPortalTemplateFile(home);
+    assert.equal(fileCompat.exists, true);
+    assert.equal(fileCompat.compatible, false);
+    assert.equal(fileCompat.schemaVersion, 2);
+    assert.throws(() => publish(home, { mirror: true }), { code: 'PORTAL_TEMPLATE_SCHEMA_UNSUPPORTED' });
+    assert.throws(() => runBuild({ portalRoot: home, quiet: true }), { code: 'PORTAL_TEMPLATE_SCHEMA_UNSUPPORTED' });
+    assert.deepEqual(snapCore(), beforeBudgetSnap, '模板契约不兼容时严禁修改磁盘既有产物');
+    fs.writeFileSync(tplPath, baseTpl, 'utf8');
+
+    // 5. 外部镜像彻底解耦：非法路径 + 障碍不可写路径只记入 mirrorResults，绝不连坐主馆回滚（NEW-09）
+    const cfgWithBadMirrors = { ...baseCfg, offlineMirrorPaths: [mirrorBadExt, mirrorBlocked, mirrorOk] };
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(cfgWithBadMirrors, null, 2), 'utf8');
+    putNote('v3-mirror-decoupled');
+    const decRes = publishDetailed(home, { mirror: true });
+    assert.equal(decRes.published, true);
+    assert.equal(decRes.coreOk, true);
+    assert.equal(decRes.mirrorResults.length, 3);
+    assert.equal(decRes.mirrorResults.find((r) => r.path === mirrorBadExt)?.ok, false);
+    assert.equal(decRes.mirrorResults.find((r) => r.path === mirrorBlocked)?.ok, false);
+    assert.equal(decRes.mirrorResults.find((r) => r.path === mirrorOk)?.ok, true);
+    assert.notDeepEqual(snapCore(), beforeBudgetSnap, '主馆核心件必须已成功更新，绝不被外部镜像连坐');
+    const asyncRes = await publishAsyncDetailed(home, { mirror: true, withLock: true });
+    assert.equal(asyncRes.coreOk, true);
+
+    // 6. 杀软瞬时 EPERM / 旧版残留 .publication-pending.json 删除失败绝不回滚已提交新版，且清理旧孤儿（NEW-09 & NEW-28）
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(baseCfg, null, 2), 'utf8');
+    const legacyPending = path.join(home, 'data', '.publication-pending.json');
+    const orphanNext = path.join(home, '3.个人图书馆（纯离线备用版）.html.deadbeef-1111-2222-3333-444444444444.next');
+    const orphanPrev = path.join(home, 'data', 'library-index.json.deadbeef-1111-2222-3333-444444444444.previous');
+    const staleTmp = path.join(home, 'data', 'published.json.99999.1000.abcdef.tmp');
+    fs.writeFileSync(legacyPending, '{"stamp":"old"}');
+    fs.writeFileSync(orphanNext, 'orphan-next');
+    fs.writeFileSync(orphanPrev, 'orphan-prev');
+    fs.writeFileSync(staleTmp, 'stale-tmp');
+    const oldTime = new Date(Date.now() - 120_000);
+    fs.utimesSync(staleTmp, oldTime, oldTime);
+
+    putNote('v4-eperm-resilient');
+    const origUnlink = fs.unlinkSync;
+    const origRename = fs.renameSync;
+    let renameEpermInjected = false;
+    let pendingUnlinkEpermInjected = false;
+    fs.renameSync = function(from, to) {
+      if (!renameEpermInjected && path.resolve(to).toLowerCase() === path.resolve(coreFiles[2]).toLowerCase()) {
+        renameEpermInjected = true;
+        throw Object.assign(new Error('AV transient lock'), { code: 'EPERM' });
+      }
+      return origRename.call(this, from, to);
+    };
+    fs.unlinkSync = function(target) {
+      if (path.resolve(target).toLowerCase() === path.resolve(legacyPending).toLowerCase()) {
+        pendingUnlinkEpermInjected = true;
+        throw Object.assign(new Error('pending locked by AV'), { code: 'EPERM' });
+      }
+      return origUnlink.call(this, target);
+    };
+    let resV4;
+    try {
+      resV4 = publishDetailed(home, { mirror: true });
+    } finally {
+      fs.unlinkSync = origUnlink;
+      fs.renameSync = origRename;
+    }
+    assert.equal(renameEpermInjected, true);
+    assert.equal(pendingUnlinkEpermInjected, true);
+    assert.equal(resV4.published, true);
+    assert.equal(resV4.coreOk, true);
+    assert.equal(fs.existsSync(orphanNext), false, '旧版 .next 孤儿应已自动清扫');
+    assert.equal(fs.existsSync(orphanPrev), false, '旧版 .previous 孤儿应已自动清扫');
+    assert.equal(fs.existsSync(staleTmp), false, '陈旧 .tmp 孤儿应已自动清扫');
+    const receiptV4 = JSON.parse(fs.readFileSync(path.join(home, 'data', 'published.json'), 'utf8'));
+    const indexV4 = JSON.parse(fs.readFileSync(path.join(home, 'data', 'library-index.json'), 'utf8'));
+    assert.equal(receiptV4.generationId, indexV4.generationId, '提交后删残留标记遇 EPERM 绝不可误回滚已提交新版');
+    try { fs.unlinkSync(legacyPending); } catch {}
+
+    // 7. 主流程写入 ENOSPC 绝不被清理路径异常吞掉（NEW-09）
+    const origRename2 = fs.renameSync;
+    const origUnlink2 = fs.unlinkSync;
+    fs.renameSync = function(from, to) {
+      if (path.resolve(to).toLowerCase() === path.resolve(coreFiles[4]).toLowerCase()) {
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      }
+      return origRename2.call(this, from, to);
+    };
+    fs.unlinkSync = function() {
+      throw Object.assign(new Error('cleanup EPERM'), { code: 'EPERM' });
+    };
+    try {
+      assert.throws(
+        () => commitPublication(home, [[coreFiles[4], '{"test":1}']]),
+        (err) => err && err.code === 'ENOSPC'
+      );
+    } finally {
+      fs.renameSync = origRename2;
+      fs.unlinkSync = origUnlink2;
+    }
+
+    // 8. 10MB 离线 HTML 单次发布仅对大 HTML 算 1 遍 SHA-256、0 次 .previous 拷贝、0 次 fsyncSync（NEW-28）
+    const bigTpl = baseTpl + '<!--' + 'A'.repeat(10 * 1024 * 1024) + '-->';
+    fs.writeFileSync(tplPath, bigTpl, 'utf8');
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
+      ...baseCfg,
+      thumbnails: { offlineMaxInlineTotalMB: 20 },
+      offlineMirrorPaths: [mirrorOk]
+    }, null, 2), 'utf8');
+    putNote('v5-10mb-perf');
+
+    let bigHashCalls = 0;
+    let copyCalls = 0;
+    let fsyncCalls = 0;
+    const origCreateHash = crypto.createHash;
+    const origCopyFileSync = fs.copyFileSync;
+    const origFsyncSync = fs.fsyncSync;
+    crypto.createHash = function(alg, opts) {
+      const h = origCreateHash.call(this, alg, opts);
+      const origUpdate = h.update.bind(h);
+      let bytes = 0;
+      h.update = function(data, enc) {
+        bytes += Buffer.isBuffer(data) ? data.length : Buffer.byteLength(String(data ?? ''), enc || 'utf8');
+        return origUpdate(data, enc);
+      };
+      const origDigest = h.digest.bind(h);
+      h.digest = function(enc) {
+        if (bytes > 5 * 1024 * 1024) bigHashCalls++;
+        return origDigest(enc);
+      };
+      return h;
+    };
+    fs.copyFileSync = function(...args) { copyCalls++; return origCopyFileSync.apply(this, args); };
+    fs.fsyncSync = function(...args) { fsyncCalls++; return origFsyncSync.apply(this, args); };
+    try {
+      const perfRes = publishDetailed(home, { mirror: true });
+      assert.equal(perfRes.published, true);
+      assert.equal(perfRes.coreOk, true);
+      assert.equal(perfRes.mirrorResults[0].ok, true);
+    } finally {
+      crypto.createHash = origCreateHash;
+      fs.copyFileSync = origCopyFileSync;
+      fs.fsyncSync = origFsyncSync;
+    }
+    // 10MB 模板 1 次（templateId）+ 10MB 生成主 HTML 1 次（checksums），总计严格 2 次（生成 HTML 仅 1 遍！旧版曾高达 17 次 >5MB / 51 次总哈希）
+    assert.equal(bigHashCalls, 2, `10MB 模板 + 主 HTML 应严格各算 1 遍哈希（实际 ${bigHashCalls} 次）`);
+    assert.equal(copyCalls, 0, '严禁 .previous 全量文件拷贝');
+    assert.equal(fsyncCalls, 0, '严禁同步 fsyncSync 重装甲阻塞');
+
+    // cleanupStalePublicationArtifacts 与 writeFileAtomic 基本可用性校验
+    const cleanRes = cleanupStalePublicationArtifacts(home, { maxTmpAgeMs: 0 });
+    assert.equal(typeof cleanRes.removed, 'number');
+    const atomFile = path.join(tmp, 'atomic-check.txt');
+    writeFileAtomic(atomFile, 'hello-atomic', 'utf8');
+    assert.equal(fs.readFileSync(atomFile, 'utf8'), 'hello-atomic');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('W5 NEW-21, NEW-14 & NEW-17: 跨盘同名公开书打标、损坏元数据冷启动/强刷 200 降级、配对模式显式 book::* 历史清理与分级隔离', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-w5-books-'));
+  const diskA = path.join(tmp, 'disk-a');
+  const diskB = path.join(tmp, 'disk-b');
+  const portalRoot = path.join(tmp, 'portal');
+  let srv = null;
+  try {
+    // 盘 A 有分级源 5.文学\专题；盘 B 在完全相同的相对路径 5.文学\专题 下放一本公开书，外加一个字体
+    const matBookA = path.join(diskA, '5.文学', '专题', '同路秘本.txt');
+    const pubBookB = path.join(diskB, '5.文学', '专题', '同路秘本.txt');
+    const fontFile = path.join(diskB, '5.文学', '字体', 'DemoSerif.ttf');
+    fs.mkdirSync(path.dirname(matBookA), { recursive: true });
+    fs.mkdirSync(path.dirname(pubBookB), { recursive: true });
+    fs.mkdirSync(path.dirname(fontFile), { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    fs.writeFileSync(matBookA, '第一章 盘A密卷\n禁止保存记录。', 'utf8');
+    fs.writeFileSync(pubBookB, '第一章 盘B公开书\n可以正常记录阅读进度与书签。', 'utf8');
+    fs.writeFileSync(fontFile, Buffer.from([0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00]));
+
+    const uidA = 'disk-w5-bk-a';
+    const uidB = 'disk-w5-bk-b';
+    writeDiskIdentity(diskA, createNewDiskIdentity({ diskUid: uidA, label: 'A盘', role: 'primary' }));
+    writeDiskIdentity(diskB, createNewDiskIdentity({ diskUid: uidB, label: 'B盘', role: 'media-overflow' }));
+
+    const cfg = {
+      libraryId: 'lib-w5-books-paired',
+      drives: [
+        { id: 'F', diskUid: uidA, root: diskA, label: 'A盘', role: 'primary', volumeSerial: 'W5BKA001' },
+        { id: 'G', diskUid: uidB, root: diskB, label: 'B盘', role: 'media-overflow', volumeSerial: 'W5BKB002' }
+      ],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: ['.library-disk.json'] },
+      matureVault: {
+        enabled: true,
+        folderNames: ['福利向'],
+        sources: [{ drive: 'F', diskUid: uidA, path: '5.文学\\专题', strategy: 'tree' }]
+      },
+      categories: [
+        {
+          id: 'literature',
+          order: 1,
+          title: '文学',
+          sources: [
+            { drive: 'F', diskUid: uidA, path: '5.文学', strategy: 'tree' },
+            { drive: 'G', diskUid: uidB, path: '5.文学', strategy: 'tree' }
+          ]
+        }
+      ]
+    };
+    fs.writeFileSync(path.join(portalRoot, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+    setVaultPassword(portalRoot, 'books-vault-pass');
+    const db = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+    try {
+      db.setMeta('library_id', cfg.libraryId);
+      db.upsertDisk({ diskUid: uidA, displayCode: 'F', label: 'A盘', role: 'primary', lastSeenMs: Date.now() });
+      db.upsertDisk({ diskUid: uidB, displayCode: 'G', label: 'B盘', role: 'media-overflow', lastSeenMs: Date.now() });
+    } finally {
+      db.close();
+    }
+    publish(portalRoot, {
+      templateRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+      mounts: new Map([[uidA, diskA], [uidB, diskB]])
+    });
+
+    // 先写入损坏的 book-metadata.json 且无旧 books-index.json（冷启动损坏场景 NEW-14）
+    const metaPath = resolveBookMetaStoragePaths(portalRoot, cfg).metadataFile;
+    const brokenMeta = '{"schemaVersion":"1.0.0","entries":{"broken":';
+    fs.writeFileSync(metaPath, brokenMeta, 'utf8');
+    const booksIdxPath = path.join(portalRoot, 'data', 'books-index.json');
+    assert.equal(fs.existsSync(booksIdxPath), false);
+
+    srv = createServer({
+      portalRoot,
+      port: 0,
+      host: '127.0.0.1',
+      mountedDrivesProvider: () => [
+        { root: diskA, driveLetter: 'F', volumeLabel: 'A盘', volumeSerial: 'W5BKA001', driveType: 'Removable', ready: true },
+        { root: diskB, driveLetter: 'G', volumeLabel: 'B盘', volumeSerial: 'W5BKB002', driveType: 'Removable', ready: true }
+      ]
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    const rc = await fetch(`${base}/api/catalog`, {
+      method: 'POST',
+      headers: { 'x-portal-app': 'catalog', origin: base, 'sec-fetch-site': 'same-origin' }
+    });
+    const token = (await rc.json()).session;
+    const hdrs = { 'x-portal-token': token, origin: base, 'sec-fetch-site': 'same-origin' };
+
+    // 1. NEW-14: 冷启动损坏 book-metadata.json，/api/books/index 与 /api/books/fonts 均应 200 降级返回并带 metadataWarning，绝不覆写坏原件
+    const rColdIdx = await fetch(`${base}/api/books/index`, { headers: hdrs });
+    assert.equal(rColdIdx.status, 200, '冷启动坏元数据应 200 降级而非 409 锁死');
+    const jColdIdx = await rColdIdx.json();
+    assert.equal(jColdIdx.ok, true);
+    assert.ok(jColdIdx.metadataWarning && jColdIdx.metadataWarning.length > 0);
+    assert.equal(jColdIdx.books.books.length, 1);
+    assert.equal(jColdIdx.books.books[0].diskUid, uidB, '仅盘 B 公开书可见，盘 A 分级书已隔离');
+    assert.equal(fs.readFileSync(metaPath, 'utf8'), brokenMeta, '降级浏览绝不覆写损坏的 book-metadata.json');
+    assert.equal(fs.existsSync(booksIdxPath), false, '降级扫描绝不覆写/落盘 books-index.json');
+
+    const rColdFonts = await fetch(`${base}/api/books/fonts`, { headers: hdrs });
+    assert.equal(rColdFonts.status, 200, '冷启动坏元数据 /api/books/fonts 应 200 降级');
+    const jColdFonts = await rColdFonts.json();
+    assert.equal(jColdFonts.fonts.length, 1);
+    assert.ok(jColdFonts.metadataWarning);
+
+    // ?refresh=1 遇损坏元数据同样 200 降级
+    const rRefIdx = await fetch(`${base}/api/books/index?refresh=1`, { headers: hdrs });
+    assert.equal(rRefIdx.status, 200);
+    assert.ok((await rRefIdx.json()).metadataWarning);
+
+    // 修复 book-metadata.json 后，下次请求自动恢复并落盘 books-index.json 且无 metadataWarning
+    fs.unlinkSync(metaPath);
+    const rHealed = await fetch(`${base}/api/books/index`, { headers: hdrs });
+    assert.equal(rHealed.status, 200);
+    const jHealed = await rHealed.json();
+    assert.equal(jHealed.metadataWarning, undefined);
+    assert.equal(fs.existsSync(booksIdxPath), true);
+    const pubBook = jHealed.books.books[0];
+
+    // 2. NEW-21: 盘 B 同相对路径公开书调 POST /api/books/mark（带/不带 bookId）必须 200 成功，不被盘 A 分级规则误杀
+    const rMarkPub = await fetch(`${base}/api/books/mark`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        workKey: pubBook.workKey,
+        status: 'watching',
+        starred: true,
+        note: '保留笔记',
+        tags: ['仙侠'],
+        bookmarks: [{ id: 'bm1', chapterIndex: 0, label: '书签1', snippet: '片段', createdAtMs: 1000 }],
+        lastPosition: { chapterIndex: 2, scrollRatio: 0.5, encoding: 'utf-8' }
+      })
+    });
+    assert.equal(rMarkPub.status, 200, '跨盘同名公开书打标不得被他盘分级规则误杀');
+    const jMarkPub = await rMarkPub.json();
+    assert.equal(jMarkPub.ok, true);
+
+    // 盘 A 同名分级书即使解锁也必须 403 拒绝写库
+    const rUnl = await fetch(`${base}/api/vault/unlock`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'books-vault-pass' })
+    });
+    const vt = (await rUnl.json()).vaultToken;
+    const rIdxMat = await fetch(`${base}/api/books/index`, { headers: { ...hdrs, 'x-vault-token': vt } });
+    const matBook = (await rIdxMat.json()).books.books.find((b) => b.isMature && b.diskUid === uidA);
+    assert.ok(matBook);
+    const rMarkMat = await fetch(`${base}/api/books/mark`, {
+      method: 'POST',
+      headers: { ...hdrs, 'x-vault-token': vt, 'content-type': 'application/json' },
+      body: JSON.stringify({ bookId: matBook.id, status: 'watching' })
+    });
+    assert.equal(rMarkMat.status, 403);
+
+    // 3. NEW-17: 配对模式（ctx.strict===true）显式传 workKeys:['book::...'] 允许预览与清理阅读进度，并保留书签/标签/编码/笔记
+    const rPrevBook = await fetch(`${base}/api/marks/clear-history/preview`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ scope: 'all', workKeys: [pubBook.workKey] })
+    });
+    assert.equal(rPrevBook.status, 200, '配对模式显式传入公开书籍 workKey 预览必须放通');
+    const jPrevBook = await rPrevBook.json();
+    assert.equal(jPrevBook.range, 'selection');
+    assert.equal(jPrevBook.affectedCount, 1);
+
+    const rClearBook = await fetch(`${base}/api/marks/clear-history`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ scope: 'all', workKeys: [pubBook.workKey], expectedRevision: jPrevBook.revision })
+    });
+    assert.equal(rClearBook.status, 200);
+    const jClearBook = await rClearBook.json();
+    assert.equal(jClearBook.affectedCount, 1);
+
+    // 确认阅读进度与 watching 已清除，同时完整保留书签、标签、编码与笔记
+    const checkDb = openLibraryDb(path.join(portalRoot, 'data', 'library.db'), { readonly: true });
+    try {
+      const m = checkDb.getUserMark(pubBook.workKey);
+      assert.equal(m.status, 'unwatched');
+      assert.equal(m.starred, true);
+      assert.equal(m.note, '保留笔记');
+      assert.equal(m.lastPosition?.chapterIndex, undefined);
+      assert.equal(m.lastPosition?.encoding, 'utf-8');
+      assert.deepEqual(m.lastPosition?.tags, ['仙侠']);
+      assert.equal(m.lastPosition?.bookmarks?.length, 1);
+    } finally {
+      checkDb.close();
+    }
+
+    // 不存在的 book::* 与显式分级路径仍必须 403 拦截
+    const rFakeBook = await fetch(`${base}/api/marks/clear-history/preview`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ scope: 'all', workKeys: ['book::不存在的书.txt'] })
+    });
+    assert.equal(rFakeBook.status, 403);
+    const rMatClear = await fetch(`${base}/api/marks/clear-history/preview`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ scope: 'all', workKeys: ['book::5.文学\\福利向\\密本.txt'] })
+    });
+    assert.equal(rMatClear.status, 403);
+  } finally {
+    if (srv) await new Promise((r) => srv.close(r));
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('W6a NEW-04 & NEW-34: 前端切 TXT 编码只发增量 encoding、跳过重排自动保存，且抵御连切编码乱序与旧防抖定时器覆写', async () => {
+  const html = fs.readFileSync(path.join(REPO_PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const slice = (a, b) => {
+    const start = html.indexOf(a);
+    const end = html.indexOf(b, start);
+    assert.ok(start > 0 && end > start, `未找到片段：${a}`);
+    return html.slice(start, end);
+  };
+
+  let changeHandler = null;
+  const markPayloads = [];
+  const tocCalls = [];
+  const toasts = [];
+  let scheduleSaveCount = 0;
+  const timers = new Map();
+  let nextTimerId = 1;
+  const noop = () => {};
+  const bk = { id: 'txt-1', workKey: 'book::10章中文.txt', title: '10章中文', readable: true, isMature: false };
+
+  let markHandler = async (payload) => ({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      mark: {
+        workKey: bk.workKey,
+        lastPosition: { chapterIndex: 7, totalChapters: 10, encoding: payload.lastPosition?.encoding || 'auto' },
+        updatedAtMs: Date.now()
+      }
+    })
+  });
+  let tocHandler = async (enc) => ({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      encoding: enc,
+      // 模拟 UTF-8 中文 TXT 切错为 GB18030 后被重排成仅 1 章
+      chapters: enc === 'gb18030' ? [{ title: '乱码整本' }] : Array.from({ length: 10 }, (_, i) => ({ title: `第${i + 1}章` }))
+    })
+  });
+
+  const ctx = {
+    state: { serverOnline: true, serverBase: 'http://127.0.0.1:18420' },
+    bookPrefs: { pageMode: 'scroll' },
+    booksState: {
+      marks: {
+        [bk.workKey]: {
+          workKey: bk.workKey,
+          openCount: 2,
+          lastPosition: { chapterIndex: 7, totalChapters: 10, scrollRatio: 0.42, pageInChapter: 2, encoding: 'utf-8' },
+          updatedAtMs: 1000
+        }
+      },
+      pendingProgress: new Map(),
+      encodingChains: new Map(),
+      historyClearSeq: 0,
+      globalHistoryClearSeq: 0,
+      clearedAtSeq: new Map(),
+      clearedMarkWatermarks: new Map(),
+      matureSessionEncodings: new Map(),
+      matureSessionProgress: new Map()
+    },
+    getBookMark: () => ctx.booksState.marks[bk.workKey] || {},
+    apiHeaders: () => ({}),
+    esc: String,
+    showToast: (m) => toasts.push(m),
+    setTimeout: (fn) => { const id = nextTimerId++; timers.set(id, fn); return id; },
+    clearTimeout: (id) => { timers.delete(id); },
+    requestAnimationFrame: (fn) => fn(),
+    $bkRdSettingsPanel: { addEventListener: (ev, fn) => { if (ev === 'change') changeHandler = fn; } },
+    $bkRdScrollPaper: { innerHTML: '', querySelector: () => null },
+    $bkRdScrollStage: { clientHeight: 600, getBoundingClientRect: () => ({ top: 0 }) },
+    $bkRdPagedTrack: { innerHTML: '' },
+    $bkRdStage: { focus: noop },
+    clearReaderTtsSleepTimer: noop,
+    stopReaderTts: noop,
+    updateReaderHeaderAndProgressUi: noop,
+    renderLoadedChaptersToDom: noop,
+    renderReaderDrawerBody: noop,
+    renderReaderSettingsPanel: noop,
+    fetchBookChapterPayload: async (idx) => ({ chapterIndex: idx, totalChunks: 1, title: `ch-${idx}` }),
+    fetch: async (url, opts) => {
+      if (String(url).includes('/api/books/mark')) {
+        const body = JSON.parse(opts.body);
+        markPayloads.push(body);
+        return markHandler(body);
+      }
+      if (String(url).includes('/api/books/toc')) {
+        const enc = new URL(url).searchParams.get('encoding');
+        tocCalls.push(enc);
+        return tocHandler(enc);
+      }
+      throw new Error('unexpected url: ' + url);
+    }
+  };
+
+  vm.createContext(ctx);
+  vm.runInContext(
+    slice('const bookReaderState = {', 'const loadedBookFontFaces') +
+    slice('async function saveBookMarkApi(', 'async function openBookTargetApi(') +
+    slice('function buildCurrentProgressPayload()', 'function updateReaderHeaderAndProgressUi()') +
+    slice('async function gotoBookChapter(', 'function getActiveBookBookmarks(') +
+    slice('async function loadBookTocAndStart(', 'async function openBookReader(') +
+    slice("$bkRdSettingsPanel.addEventListener('change',", "window.addEventListener('online',") +
+    '\nconst _origSchedule = scheduleBookProgressSave; scheduleBookProgressSave = () => { __onSchedule(); return _origSchedule(); }; this.reader = bookReaderState;',
+    ctx
+  );
+  ctx.__onSchedule = () => { scheduleSaveCount++; };
+
+  assert.equal(typeof changeHandler, 'function');
+  ctx.reader.open = true;
+  ctx.reader.book = bk;
+  ctx.reader.sessionSeq = 1;
+  ctx.reader.chapterIndex = 7;
+  ctx.reader.totalChapters = 10;
+  ctx.reader.encoding = 'utf-8';
+  ctx.reader.chapters = Array.from({ length: 10 }, (_, i) => ({ title: `第${i + 1}章` }));
+
+  // 1) NEW-04 & NEW-34(旧防抖定时器): 先挂起旧防抖保存与待重试队列，再切为 gb18030
+  ctx.scheduleBookProgressSave();
+  assert.equal(scheduleSaveCount, 1);
+  assert.equal(timers.size, 1);
+  const queuedJob = {
+    payload: { workKey: bk.workKey, lastPosition: { chapterIndex: 7, totalChapters: 10, encoding: 'utf-8' } },
+    version: 1,
+    attempts: 0,
+    running: null
+  };
+  ctx.booksState.pendingProgress.set(bk.workKey, queuedJob);
+
+  await changeHandler({ target: { id: 'bkRdEncSelect', value: 'gb18030' } });
+  // 旧防抖定时器必须被立即清除，不遗留携旧编码的定时写入
+  assert.equal(timers.size, 0, '切编码必须清除同书挂起的旧 saveTimer');
+  assert.equal(ctx.reader.dirtyProgress, false);
+  assert.equal(queuedJob.payload.lastPosition.encoding, 'gb18030', '挂起待重试任务编码必须同步为新编码');
+  // NEW-04：提交给 /api/books/mark 的 lastPosition 只能含 encoding，严禁夹带 chapterIndex/totalChapters
+  assert.equal(markPayloads.length, 1);
+  assert.deepEqual(markPayloads[0].lastPosition, { encoding: 'gb18030' });
+  // NEW-04：切编码重载目录（重排成 1 章）绝不能自动调用 scheduleBookProgressSave()
+  assert.equal(scheduleSaveCount, 1, '切编码进入 gotoBookChapter 时必须跳过自动保存进度');
+  assert.deepEqual(tocCalls, ['gb18030']);
+
+  // 2) NEW-34(同会话连切编码乱序反杀): gbk 慢返回时连切 big5 -> utf-8
+  ctx.booksState.pendingProgress.clear();
+  markPayloads.length = 0;
+  tocCalls.length = 0;
+  const gbkGate = Promise.withResolvers();
+  let tsSeq = 2000;
+  markHandler = async (payload) => {
+    const enc = payload.lastPosition?.encoding;
+    if (enc === 'gbk') await gbkGate.promise;
+    return {
+      ok: true,
+      json: async () => ({
+        ok: true,
+        mark: { workKey: bk.workKey, lastPosition: { encoding: enc }, updatedAtMs: ++tsSeq }
+      })
+    };
+  };
+
+  const pGbk = changeHandler({ target: { id: 'bkRdEncSelect', value: 'gbk' } });
+  const pBig5 = changeHandler({ target: { id: 'bkRdEncSelect', value: 'big5' } });
+  const pUtf8 = changeHandler({ target: { id: 'bkRdEncSelect', value: 'utf-8' } });
+  gbkGate.resolve();
+  await Promise.all([pGbk, pBig5, pUtf8]);
+
+  // 过期中间项 big5 不发网，最终顺序严格为 gbk -> utf-8，且仅用最终 utf-8 重载目录
+  assert.deepEqual(markPayloads.map((p) => p.lastPosition.encoding), ['gbk', 'utf-8']);
+  assert.deepEqual(tocCalls, ['utf-8']);
+  assert.equal(ctx.reader.encoding, 'utf-8');
+
+  // 3) 切编码 TOC 接口报错时安全兜底提示，不产生未捕获异常
+  tocHandler = async () => ({ ok: false, json: async () => ({ ok: false, error: '编码解析超时' }) });
+  await changeHandler({ target: { id: 'bkRdEncSelect', value: 'big5' } });
+  assert.ok(toasts.some((m) => m.includes('切换编码重新加载目录失败') && m.includes('编码解析超时')));
+});
+
+test('W6a NEW-35, NEW-36 & NEW-46: 重连补发滞留进度、清历史推进时间戳防在途 touchOpen 复活、关阅读器同步收起不阻塞', async () => {
+  const html = fs.readFileSync(path.join(REPO_PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const slice = (a, b) => {
+    const start = html.indexOf(a);
+    const end = html.indexOf(b, start);
+    assert.ok(start > 0 && end > start, `未找到片段：${a}`);
+    return html.slice(start, end);
+  };
+
+  // --- A) NEW-35: setServerOnline(true) 自动调用 retryPendingBookProgress 补发内存滞留进度 ---
+  {
+    const calls = [];
+    const timers = new Set();
+    const reader = {
+      book: { workKey: 'book::reconnect', id: 'R1', title: '重连测试' },
+      chapters: [{ title: '第一章' }, { title: '第二章' }],
+      chapterIndex: 1, totalChapters: 2, totalPages: 4, pageIndex: 1, encoding: 'utf-8'
+    };
+    const ctx = {
+      state: { serverOnline: false, serverBase: 'http://127.0.0.1:18420', browseRootId: '' },
+      PORTAL_META: { isMirror: false },
+      $modePill: { classList: { toggle: () => {} } },
+      $modePillText: { textContent: '' },
+      $rescanBtn: { style: {} },
+      document: { querySelectorAll: () => [] },
+      updateRestartServerBtn: () => {},
+      updateTrustPlayersBtn: () => {},
+      render: () => {},
+      fetchLiveBrowse: () => {},
+      bookReaderState: reader,
+      bookPrefs: { pageMode: 'paged' },
+      booksState: {
+        marks: {},
+        pendingProgress: new Map(),
+        encodingChains: new Map(),
+        historyClearSeq: 0,
+        globalHistoryClearSeq: 0,
+        clearedAtSeq: new Map(),
+        clearedMarkWatermarks: new Map(),
+        matureSessionProgress: new Map()
+      },
+      setTimeout: (fn) => { timers.add(fn); return fn; },
+      clearTimeout: (fn) => { timers.delete(fn); },
+      showToast: () => {},
+      apiHeaders: () => ({}),
+      fetch: async (_, opts) => {
+        const body = JSON.parse(opts.body);
+        calls.push({ body, keepalive: opts.keepalive });
+        return { ok: true, json: async () => ({ ok: true, mark: { ...body, updatedAtMs: 5000 } }) };
+      }
+    };
+    vm.runInNewContext(
+      slice('function setServerOnline(', 'function stripLaunchParamFromUrl(') +
+      slice('function buildCurrentProgressPayload()', 'function updateReaderHeaderAndProgressUi()'),
+      ctx
+    );
+    // 离线期间触发保存并耗尽 2 次自动重试，滞留于 pendingProgress
+    ctx.scheduleBookProgressSave();
+    await ctx.flushBookProgressSave(false);
+    while (timers.size > 0) {
+      const fn = timers.values().next().value;
+      timers.delete(fn);
+      await fn();
+    }
+    assert.equal(calls.length, 0, '离线时不发网');
+    assert.equal(ctx.booksState.pendingProgress.has('book::reconnect'), true, '重试耗尽后进度应滞留在内存队列');
+
+    // 本地服务重启恢复在线 -> 自动补发
+    ctx.setServerOnline(true, 'http://127.0.0.1:18420');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls.length, 1, 'setServerOnline(true) 必须自动补发滞留阅读进度');
+    assert.equal(calls[0].body.lastPosition.chapterIndex, 1);
+    assert.equal(ctx.booksState.pendingProgress.size, 0);
+    assert.equal(reader.dirtyProgress, false);
+  }
+
+  // --- B) NEW-36: clearTrackingHistory 推进内存 updatedAtMs 并以严格 > 与序号守卫杜绝在途 touchOpen 复活 ---
+  {
+    const bk = { id: 'B1', workKey: 'book::clear-race', title: '竞态清理测试', isMature: false };
+    const touchGate = Promise.withResolvers();
+    let touchReplyTs = 1005;
+    let markReplyKind = 'touch';
+    const ctx = {
+      state: { serverOnline: true, serverBase: 'http://127.0.0.1:18420', activeCategory: 'home', drawerWorkKey: '' },
+      USER_MARKS: {},
+      booksState: {
+        marks: {
+          [bk.workKey]: {
+            workKey: bk.workKey,
+            openCount: 3,
+            lastOpenedAtMs: 1000,
+            lastPosition: { chapterIndex: 5, totalChapters: 10, encoding: 'gb18030' },
+            updatedAtMs: 1000
+          }
+        },
+        pendingProgress: new Map([[bk.workKey, { payload: { workKey: bk.workKey }, timer: null }]]),
+        historyClearSeq: 0,
+        globalHistoryClearSeq: 0,
+        clearedAtSeq: new Map(),
+        clearedMarkWatermarks: new Map()
+      },
+      mangaState: { pendingSavePayload: { workKey: 'work:manga-unflushed' } },
+      bookReaderState: { book: null, saveTimer: null, dirtyProgress: false },
+      $drawerBackdrop: { hidden: true },
+      $settingsDlg: { open: false },
+      apiHeaders: () => ({}),
+      showToast: () => {},
+      render: () => {},
+      isEffectiveMark: () => true,
+      rebuildSearchForWorkKey: () => {},
+      clearTimeout: () => {},
+      fetch: async (url) => {
+        if (String(url).includes('/api/books/mark')) {
+          if (markReplyKind === 'touch') {
+            await touchGate.promise;
+            return {
+              ok: true,
+              json: async () => ({
+                ok: true,
+                mark: {
+                  workKey: bk.workKey,
+                  openCount: 4,
+                  lastOpenedAtMs: touchReplyTs,
+                  lastPosition: { chapterIndex: 5, totalChapters: 10, encoding: 'gb18030' },
+                  updatedAtMs: touchReplyTs
+                }
+              })
+            };
+          }
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              mark: {
+                workKey: bk.workKey,
+                openCount: 1,
+                lastOpenedAtMs: touchReplyTs,
+                lastPosition: { chapterIndex: 0, totalChapters: 10, encoding: 'gb18030' },
+                updatedAtMs: touchReplyTs
+              }
+            })
+          };
+        }
+        if (String(url).includes('/api/marks/clear-history')) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: true,
+              range: 'visible',
+              affectedCount: 1,
+              clearedWorkKeys: [bk.workKey],
+              marks: {}
+            })
+          };
+        }
+        throw new Error('unexpected url');
+      }
+    };
+    vm.runInNewContext(
+      slice('async function clearTrackingHistory(', 'async function hydrateBootstrap(') +
+      slice('async function saveBookMarkApi(', 'async function openBookTargetApi(') +
+      slice('function discardBookProgress(', 'function retryPendingBookProgress('),
+      ctx
+    );
+
+    // 1. 先发出在途 touchOpen
+    const inFlightTouch = ctx.saveBookMarkApi(bk, { touchOpen: true }, true);
+    // 2. 在途期间执行清历史（配对模式 range:'visible'）
+    const clearRes = await ctx.clearTrackingHistory('recent', null);
+    assert.equal(clearRes.ok, true);
+    assert.equal(ctx.booksState.pendingProgress.size, 0, '配对模式 range:visible 全清必须清空 pendingProgress');
+    assert.equal(ctx.mangaState.pendingSavePayload, null, '配对模式 range:visible 全清必须清空漫画待存队列');
+    const clearedTs = ctx.booksState.marks[bk.workKey].updatedAtMs;
+    assert.ok(clearedTs > 1000, '清历史后必须推进内存中该书的 updatedAtMs');
+    assert.equal(ctx.booksState.marks[bk.workKey].openCount, 0);
+    assert.deepEqual({ ...ctx.booksState.marks[bk.workKey].lastPosition }, { encoding: 'gb18030' });
+
+    // 3. 迟到 touchOpen 返回（即使伪造超大时间戳或相等时间戳），也绝不允许复活旧计数与进度
+    touchReplyTs = clearedTs + 999999;
+    touchGate.resolve();
+    await inFlightTouch;
+    assert.equal(ctx.booksState.marks[bk.workKey].openCount, 0, '迟到 touchOpen 绝不可复活 openCount');
+    assert.deepEqual({ ...ctx.booksState.marks[bk.workKey].lastPosition }, { encoding: 'gb18030' }, '迟到 touchOpen 绝不可复活旧章节进度');
+
+    // 4. 非 touchOpen 同毫秒回执被严格 > 拦截；严格更新时间戳的新打开则正常记录
+    markReplyKind = 'normal';
+    touchReplyTs = clearedTs;
+    await ctx.saveBookMarkApi(bk, { starred: true }, true);
+    assert.equal(ctx.booksState.marks[bk.workKey].openCount, 0, '同毫秒相等 updatedAtMs 不得覆盖');
+
+    touchReplyTs = clearedTs + 10;
+    await ctx.saveBookMarkApi(bk, { touchOpen: true }, true);
+    assert.equal(ctx.booksState.marks[bk.workKey].openCount, 1, '清历史之后的新打开应正常记录');
+  }
+
+  // --- C) NEW-46: closeBookReader 同步入队最新进度并立即隐藏遮罩，不 await 慢保存卡顿 8 秒 ---
+  {
+    const { ctx, requests } = readerSessionFixture();
+    const hungSave = Promise.withResolvers();
+    let flushCapturedBookId = null;
+    ctx.flushBookProgressSave = () => {
+      flushCapturedBookId = ctx.reader.book?.id || null;
+      return hungSave.promise;
+    };
+    const openP = ctx.openBookReader('A');
+    requests.shift().resolve();
+    await openP;
+    ctx.reader.dirtyProgress = true;
+    assert.equal(ctx.$bkRdOverlay.hidden, false);
+
+    // 调用 closeBookReader 后（不等 hungSave），遮罩应已同步立即关闭，且已同步捕获旧书快照入队
+    const closeP = ctx.closeBookReader();
+    assert.equal(flushCapturedBookId, 'A', '必须在清空 reader.book 之前同步入队保存');
+    assert.equal(ctx.$bkRdOverlay.hidden, true, '慢保存未返回时阅读器遮罩必须立刻隐藏');
+    assert.equal(ctx.reader.open, false);
+    assert.equal(ctx.reader.dirtyProgress, false);
+    await closeP;
+    hungSave.resolve();
+  }
+});
+
+test('W6a NEW-17: 书籍详情页单书「清除阅读进度」出口（离线禁用、在线两步预览确认、保留书签编码与刷新书架）', async () => {
+  const html = fs.readFileSync(path.join(REPO_PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const slice = (a, b) => {
+    const start = html.indexOf(a);
+    const end = html.indexOf(b, start);
+    assert.ok(start > 0 && end > start, `未找到片段：${a}`);
+    return html.slice(start, end);
+  };
+
+  const bk = {
+    id: 'bk-17',
+    workKey: 'book::5.文学\\单书清理.txt',
+    title: '单书清理测试',
+    fileName: '单书清理.txt',
+    relPath: '5.文学\\单书清理.txt',
+    format: 'txt',
+    encoding: 'gb18030',
+    readable: true,
+    isMature: false,
+    chapterCount: 10
+  };
+  let dlgClickHandler = null;
+  let studioRenderCount = 0;
+  const fetchCalls = [];
+  const toasts = [];
+  const $bkDlgBody = { innerHTML: '' };
+  const $bkDlg = {
+    open: true,
+    showModal: () => { $bkDlg.open = true; },
+    close: () => { $bkDlg.open = false; },
+    addEventListener: (ev, fn) => { if (ev === 'click') dlgClickHandler = fn; }
+  };
+
+  const ctx = {
+    state: { serverOnline: false, serverBase: 'http://127.0.0.1:18420', activeCategory: 'literature', literatureView: 'studio', drawerWorkKey: '' },
+    USER_MARKS: {},
+    ICONS: { bookRead: '', folderOpen: '', launch: '' },
+    BOOK_STATUS_LABELS: { unwatched: '未读', watching: '在读', completed: '读完', on_hold: '搁置' },
+    BOOK_GEN_PALETTE_NAMES: ['纸墨'],
+    booksState: {
+      data: { books: [bk] },
+      marks: {
+        [bk.workKey]: {
+          workKey: bk.workKey,
+          status: 'watching',
+          starred: true,
+          note: '精校好书',
+          openCount: 5,
+          lastOpenedAtMs: 2000,
+          lastPosition: { chapterIndex: 4, totalChapters: 10, encoding: 'gb18030' },
+          bookmarks: [{ id: 'bm1', chapterIndex: 2 }],
+          updatedAtMs: 2000
+        }
+      },
+      pendingProgress: new Map(),
+      detailBookId: bk.id,
+      detailEditMetaOpen: false,
+      detailCoverUrlOpen: false,
+      detailClearConfirm: null,
+      detailClearSeq: 0,
+      historyClearSeq: 0,
+      globalHistoryClearSeq: 0,
+      clearedAtSeq: new Map(),
+      clearedMarkWatermarks: new Map()
+    },
+    bookReaderState: { book: null, saveTimer: null, dirtyProgress: false },
+    mangaState: { pendingSavePayload: null },
+    $bkDlg,
+    $bkDlgTitle: { textContent: '' },
+    $bkDlgBody,
+    $bkDlgCloseBtn: { addEventListener: () => {} },
+    $drawerBackdrop: { hidden: true },
+    $settingsDlg: { open: false },
+    document: { getElementById: () => null },
+    esc: String,
+    apiHeaders: () => ({}),
+    showToast: (m) => toasts.push(m),
+    render: () => {},
+    renderBooksStudio: () => { studioRenderCount++; },
+    isEffectiveMark: () => true,
+    rebuildSearchForWorkKey: () => {},
+    clearTimeout: () => {},
+    findBookById: (id) => (id === bk.id ? bk : null),
+    getBookMark: (b) => ctx.booksState.marks[b.workKey] || { bookmarks: [], lastPosition: null },
+    getBookProgressLabel: (_b, mk) => (mk?.lastPosition && Number.isInteger(mk.lastPosition.chapterIndex) ? `第 ${mk.lastPosition.chapterIndex + 1} 章` : ''),
+    hashBookTitlePalette: () => 0,
+    getSeriesSiblingBooks: () => [bk],
+    getBookCoverHtml: () => '',
+    formatBookWords: () => '1万字',
+    formatBytes: () => '100 KB',
+    attachBookCoverFallbacks: () => {},
+    pushOverlayLayer: () => {},
+    popOverlayLayer: () => {},
+    fetch: async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      fetchCalls.push({ url, body });
+      if (String(url).endsWith('/preview')) {
+        return {
+          ok: true,
+          json: async () => ({ ok: true, scope: 'recent', range: 'selection', revision: 'rev-bk-17', affectedCount: 1, recentCount: 1 })
+        };
+      }
+      if (String(url).endsWith('/clear-history')) {
+        return {
+          ok: true,
+          json: async () => ({ ok: true, scope: 'recent', range: 'selection', affectedCount: 1, clearedWorkKeys: [bk.workKey], marks: {} })
+        };
+      }
+      throw new Error('unexpected url: ' + url);
+    }
+  };
+
+  vm.runInNewContext(
+    slice('async function clearTrackingHistory(', 'async function hydrateBootstrap(') +
+    slice('function discardBookProgress(', 'function retryPendingBookProgress(') +
+    slice('let bkDlgCloseOpts = null;', '// ---------- 沉浸式小说阅读器核心逻辑'),
+    ctx
+  );
+
+  // 1) 离线模式：按钮存在且禁用
+  ctx.renderBookDetailContent(bk);
+  assert.match($bkDlgBody.innerHTML, /id="bkDlgClearProgressBtn"[^>]*disabled/);
+
+  // 2) 在线模式：按钮可用，点按钮进入两步预览确认
+  ctx.state.serverOnline = true;
+  ctx.renderBookDetailContent(bk);
+  assert.match($bkDlgBody.innerHTML, /id="bkDlgClearProgressBtn"/);
+  assert.doesNotMatch($bkDlgBody.innerHTML, /id="bkDlgClearProgressBtn"[^>]*disabled/);
+  assert.match($bkDlgBody.innerHTML, /继续阅读 \(第 5 章\)/);
+
+  await dlgClickHandler({ target: { closest: (sel) => (sel === '#bkDlgClearProgressBtn' ? {} : null) } });
+  assert.equal(fetchCalls.length, 1);
+  assert.match(fetchCalls[0].url, /\/api\/marks\/clear-history\/preview$/);
+  assert.deepEqual(fetchCalls[0].body, { scope: 'recent', workKeys: [bk.workKey] });
+  assert.match($bkDlgBody.innerHTML, /id="bkDlgClearConfirmBox"/);
+  assert.match($bkDlgBody.innerHTML, /仅清除续读位置与打开次数，保留书签、笔记、标签与编码/);
+
+  // 3) 点击确认清除 -> 提交 expectedRevision 并同步刷新内存书架与详情
+  await dlgClickHandler({ target: { closest: (sel) => (sel === '#bkDlgConfirmClearProgressBtn' ? {} : null) } });
+  assert.equal(fetchCalls.length, 2);
+  assert.match(fetchCalls[1].url, /\/api\/marks\/clear-history$/);
+  assert.deepEqual(fetchCalls[1].body, { scope: 'recent', workKeys: [bk.workKey], expectedRevision: 'rev-bk-17' });
+  const afterMark = ctx.booksState.marks[bk.workKey];
+  assert.equal(afterMark.openCount, 0);
+  assert.deepEqual({ ...afterMark.lastPosition }, { encoding: 'gb18030' }, '必须保留编码');
+  assert.equal(afterMark.note, '精校好书', '必须保留书评笔记');
+  assert.equal(afterMark.bookmarks.length, 1, '必须保留书签');
+  assert.match($bkDlgBody.innerHTML, /立即在线阅读/, '详情弹窗按钮应立即更新为无续读进度状态');
+  assert.ok(studioRenderCount >= 1, '清除后必须同步刷新书架卡片');
+  assert.ok(toasts.some((m) => m.includes('书签、笔记、标签与编码已保留')));
+
+  // 4) 分级私密书绝不渲染清除进度按钮
+  ctx.renderBookDetailContent({ ...bk, isMature: true });
+  assert.doesNotMatch($bkDlgBody.innerHTML, /bkDlgClearProgressBtn/);
+});
+
 

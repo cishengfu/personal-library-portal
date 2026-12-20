@@ -10,6 +10,13 @@
  * - 严格复用门户隐私防线（isPrivacyPath）与跨盘抗漂移相对路径（gallery-asset::*）
  */
 
+import {
+  trackWorkbenchSources,
+  tryReadWorkbenchSnapshot,
+  resolveSourceDiskUid,
+  buildWorkbenchFallbackMountMap,
+  resolveWorkbenchSourceRoot
+} from './guard.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,11 +24,11 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import {
-  isPrivacyPath,
   winNaturalCompare,
   writeFileAtomic
 } from './lib-utils.mjs';
 import {
+  discoverDrives,
   normalizeRelPath,
   normalizeRelPathKey,
   resolveDiskPath
@@ -655,20 +662,13 @@ function joinSafeRelPath(baseRel, ...parts) {
   return segs.join('\\');
 }
 
-function readWallpaperEngineSummary(weDirAbs, weRelPath, diskUid, driveCode, diskRoot = '') {
+function readWallpaperEngineSummary(weDirAbs, weRelPath, diskUid, driveCode, diskRoot = '', blocked = () => false) {
   const catalogPath = path.join(weDirAbs, 'wallpaper_catalog.json');
   const htmlPath = path.join(weDirAbs, '0.动态壁纸离线索引.html');
-  const catalog = readJsonSafe(catalogPath, null);
+  const catalog = blocked(catalogPath) ? null : readJsonSafe(catalogPath, null);
   const rawItems = Array.isArray(catalog)
     ? catalog
     : (Array.isArray(catalog?.items) ? catalog.items : []);
-  const byType = Object.create(null);
-  const playlistsSet = new Set();
-  const tagsCount = Object.create(null);
-  let matureCount = 0;
-  let totalBytes = 0;
-  let sceneCount = 0;
-  let scenePreviewCount = 0;
   const normalizedItems = [];
 
   // 一次轻量 readdir 探测已缓存的 2K 实景预览视频（位于 <diskRoot>\0.个人图书馆门户\data\we-scene-previews）
@@ -696,26 +696,25 @@ function readWallpaperEngineSummary(weDirAbs, weRelPath, diskUid, driveCode, dis
     const workshopId = String(it.workshop_id || it.workshopId || it.id || `item-${i}`).trim();
     const folderName = String(it.folder_name || it.folderName || '').trim();
     if (!isSafeRelativeSubPath(folderName)) continue;
+    const itemRoot = path.join(weDirAbs,folderName);
+    if (blocked(itemRoot)) continue;
+    const related = [it.preview_rel || it.previewRel, it.entry_file || it.entryFile, 'project.json'];
+    if (related.some(p => p && isSafeRelativeSubPath(String(p)) && blocked(path.join(itemRoot,String(p))))) continue;
 
     const t = String(it.display_type || it.raw_type || it.type || 'other').toLowerCase();
-    byType[t] = (byType[t] || 0) + 1;
 
     const rating = String(it.content_rating || it.contentrating || 'Unrated').trim() || 'Unrated';
     const mature = Boolean(it.mature) || /mature|adult|nsfw|questionable/i.test(rating);
-    if (mature) matureCount++;
 
     const sizeBytes = Number(it.total_bytes || it.sizeBytes || 0);
-    if (Number.isFinite(sizeBytes) && sizeBytes > 0) totalBytes += sizeBytes;
 
     const tags = Array.isArray(it.tags)
       ? it.tags.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 12)
       : [];
-    for (const tg of tags) tagsCount[tg] = (tagsCount[tg] || 0) + 1;
 
     const playlists = Array.isArray(it.playlists)
       ? it.playlists.map((x) => String(x || '').trim()).filter(Boolean)
       : [];
-    for (const pl of playlists) playlistsSet.add(pl);
 
     const folderRelPath = joinSafeRelPath(weRelPath, folderName);
 
@@ -779,14 +778,12 @@ function readWallpaperEngineSummary(weDirAbs, weRelPath, diskUid, driveCode, dis
 
     let scenePreviewRelPath = null;
     let scenePreviewSizeBytes = 0;
-    if (t === 'scene') sceneCount++;
     if (!videoRelPath && t !== 'application') {
       const expectedName = buildWeScenePreviewFileName(workshopId, folderRelPath);
       const cachedSz = scenePreviewSizes.get(expectedName.toLowerCase()) || 0;
       if (cachedSz > 0) {
         scenePreviewRelPath = buildWeScenePreviewRelPath(workshopId, folderRelPath);
         scenePreviewSizeBytes = cachedSz;
-        if (t === 'scene') scenePreviewCount++;
       }
     }
 
@@ -825,25 +822,48 @@ function readWallpaperEngineSummary(weDirAbs, weRelPath, diskUid, driveCode, dis
   }
 
   normalizedItems.sort((a, b) => winNaturalCompare(a.title, b.title));
+  return summarizeWallpapers({
+    diskUid,
+    drive: driveCode,
+    relPath: weRelPath,
+    indexHtmlRelPath: !blocked(htmlPath) && fs.existsSync(htmlPath) ? `${weRelPath}\\0.动态壁纸离线索引.html` : null,
+    items: normalizedItems
+  });
+}
+
+// 锁定时按实际可见条目重算，避免沿用包含隐藏作品的标签和播放列表。
+export function summarizeWallpapers(view) {
+  const byType = Object.create(null);
+  const playlistsSet = new Set();
+  const tagsCount = Object.create(null);
+  let matureCount = 0, totalBytes = 0, sceneCount = 0, scenePreviewCount = 0;
+  for (const item of view.items) {
+    const t = item.type || 'other';
+    byType[t] = (byType[t] || 0) + 1;
+    if (item.mature) matureCount++;
+    if (Number.isFinite(item.sizeBytes) && item.sizeBytes > 0) totalBytes += item.sizeBytes;
+    if (t === 'scene') {
+      sceneCount++;
+      if (item.scenePreviewRelPath) scenePreviewCount++;
+    }
+    for (const tag of item.tags || []) tagsCount[tag] = (tagsCount[tag] || 0) + 1;
+    for (const list of item.playlists || []) playlistsSet.add(list);
+  }
   const topTags = Object.entries(tagsCount)
     .sort((a, b) => b[1] - a[1] || winNaturalCompare(a[0], b[0]))
     .slice(0, 24)
     .map(([name, count]) => ({ name, count }));
 
   return {
-    diskUid,
-    drive: driveCode,
-    relPath: weRelPath,
-    indexHtmlRelPath: fs.existsSync(htmlPath) ? `${weRelPath}\\0.动态壁纸离线索引.html` : null,
-    totalCount: normalizedItems.length || Number(catalog?.summary?.total_items || catalog?.total || 0),
-    totalBytes: totalBytes || Number(catalog?.summary?.total_bytes || 0),
+    ...view,
+    totalCount: view.items.length,
+    totalBytes,
     matureCount,
     sceneCount,
     scenePreviewCount,
     byType,
     playlists: Array.from(playlistsSet).sort(winNaturalCompare),
-    topTags,
-    items: normalizedItems
+    topTags
   };
 }
 
@@ -852,48 +872,36 @@ function getGallerySourcesFromConfig(config) {
   if (!cat || !Array.isArray(cat.sources)) return [];
   return cat.sources.map((src) => ({
     ...src,
-    diskUid: src.diskUid || (config.drives || []).find((d) => d.id === src.drive)?.diskUid || `disk-${String(src.drive || 'f').toLowerCase()}`
+    diskUid: resolveSourceDiskUid(src, config)
   }));
 }
 
+// 无主扫描结果的独立命令须自行确认配对盘，不能为此创建身份文件。
+export function discoverWorkbenchMounts(config, mountedDrives = null) {
+  if (!config?.libraryId && mountedDrives == null) return null;
+  return discoverDrives({
+    paired: Boolean(config?.libraryId), configDrives: config?.drives || [], mountedDrives, autoIssueIdentity: false
+  }).mountMap;
+}
+
 export function buildFallbackMountMap(config, mounts = null) {
-  const map = new Map();
-  for (const d of config?.drives || []) {
-    if (d && d.diskUid && d.root) {
-      map.set(d.diskUid, d.root);
-    }
-  }
-  if (mounts instanceof Map) {
-    for (const [k, v] of mounts.entries()) {
-      if (k && v) map.set(k, v);
-    }
-  } else if (mounts && typeof mounts === 'object') {
-    for (const [k, v] of Object.entries(mounts)) {
-      if (k && v) map.set(k, v);
-    }
-  }
-  return map;
+  return buildWorkbenchFallbackMountMap(config, mounts);
 }
 
 export function resolveGalleryDiskPath(diskUid, relPath, config, mounts = null) {
-  const effectiveMounts = buildFallbackMountMap(config, mounts);
+  const effectiveMounts = buildWorkbenchFallbackMountMap(config, mounts);
   return resolveDiskPath(diskUid, relPath, effectiveMounts);
 }
 
 function resolveSourceRoot(src, config, mounts) {
-  const effectiveMounts = buildFallbackMountMap(config, mounts);
-  const rawRoot = effectiveMounts.get(src.diskUid) || (src.drive ? `${src.drive}:\\` : '');
-  if (!rawRoot) return { online: false, drive: src.drive || '', rootDir: null };
-  if (!effectiveMounts.has(src.diskUid)) {
-    effectiveMounts.set(src.diskUid, rawRoot);
-  }
-  const target = resolveDiskPath(src.diskUid, src.path || '', effectiveMounts);
-  const online = Boolean(target && fs.existsSync(target));
+  const resolved = resolveWorkbenchSourceRoot(src, config, mounts);
+  if (!resolved) return { online: false, drive: String(src.drive || '').toUpperCase(), rootDir: null };
+  const online = Boolean(resolved.absRoot && fs.existsSync(resolved.absRoot));
   return {
     online,
-    drive: rawRoot.slice(0, 1).toUpperCase(),
-    diskRoot: rawRoot,
-    rootDir: target
+    drive: resolved.drive,
+    diskRoot: resolved.diskRoot,
+    rootDir: resolved.absRoot
   };
 }
 
@@ -902,49 +910,55 @@ export async function scanGalleryIndex({
   portalRoot,
   mounts = null,
   previousIndex = null,
+  forceReprobe = false,
+  readCurrentConfig = null,
   writeToDisk = true
 } = {}) {
   const t0 = Date.now();
-  const privacyConfig = config?.privacy || {};
-  const prev = previousIndex || (portalRoot ? readJsonSafe(path.join(portalRoot, 'data', 'gallery-index.json'), null) : null);
+  const sources = getGallerySourcesFromConfig(config);
+  const scan = trackWorkbenchSources(config, 'gallery', sources);
+  const { data: prev, error: prevReadError } = tryReadWorkbenchSnapshot(
+    portalRoot,
+    'gallery',
+    GALLERY_INDEX_SCHEMA,
+    'assets',
+    previousIndex
+  );
 
+  // 全量扫描不复用在线解析结果。prev 仍供离线盘保留目录。
+  const reusable = forceReprobe || !scan.trusted(prev) ? null : prev;
   const prevAssetByKey = new Map();
-  for (const a of prev?.assets || []) {
+  for (const a of reusable?.assets || []) {
     if (a && a.diskUid && a.relPath) {
       prevAssetByKey.set(`${a.diskUid}::${normalizeRelPathKey(a.relPath)}`, a);
     }
   }
   const prevArtistByKey = new Map();
-  for (const c of prev?.artistCollections || []) {
+  for (const c of reusable?.artistCollections || []) {
     if (c && c.diskUid && c.relPath) {
       prevArtistByKey.set(`${c.diskUid}::${normalizeRelPathKey(c.relPath)}`, c);
     }
   }
 
-  const sources = getGallerySourcesFromConfig(config);
   const assets = [];
   const artistCollections = [];
   let wallpaperEngine = null;
-  const scannedDiskUids = new Set();
-  const offlineDiskUids = new Set();
   let reusedCount = 0;
   let probedCount = 0;
 
   for (const src of sources) {
-    const { online, drive, diskRoot, rootDir } = resolveSourceRoot(src, config, mounts);
-    if (!online || !rootDir || !fs.existsSync(rootDir)) {
-      offlineDiskUids.add(src.diskUid);
-      continue;
-    }
-    scannedDiskUids.add(src.diskUid);
+    const { drive, diskRoot, rootDir } = resolveSourceRoot(src, config, mounts);
+    if (!scan.start(src, rootDir)) continue;
+    const startAt = assets.length, collectionsAt = artistCollections.length, priorWallpaper = wallpaperEngine;
     const baseRel = normalizeRelPath(src.path || '') || '';
 
     const walkDir = async (absDir, relSegments) => {
-      if (isPrivacyPath(absDir, privacyConfig)) return;
+      if (scan.blocked(absDir)) return;
       let entries;
       try {
         entries = await fs.promises.readdir(absDir, { withFileTypes: true });
       } catch {
+        scan.fail();
         return;
       }
 
@@ -953,7 +967,7 @@ export async function scanGalleryIndex({
       for (const ent of entries) {
         if (ent.name.startsWith('.') && ent.name !== '.nomedia') continue;
         const fullPath = path.join(absDir, ent.name);
-        if (isPrivacyPath(fullPath, privacyConfig)) continue;
+        if (scan.blocked(fullPath)) continue;
 
         const nextSegs = [...relSegments, ent.name];
         const relPathFromDisk = normalizeRelPath(baseRel ? `${baseRel}/${nextSegs.join('/')}` : nextSegs.join('/'));
@@ -961,14 +975,14 @@ export async function scanGalleryIndex({
 
         // 1) 动态壁纸目录：只读摘要卡片，不递归 7,000+ 零碎素材
         if (ent.isDirectory() && ent.name.includes('动态壁纸_WallpaperEngine')) {
-          wallpaperEngine = readWallpaperEngineSummary(fullPath, relPathFromDisk, src.diskUid, drive, diskRoot);
+          wallpaperEngine = readWallpaperEngineSummary(fullPath, relPathFromDisk, src.diskUid, drive, diskRoot, scan.blocked);
           continue;
         }
 
         // 2) 画师与作品集/设定集一等展区：顶层子目录 / ZIP 画册独立纳管（兼容 2.画师与作品集 / 2.作品集、设定集等改名）
         if (relSegments.length === 1 && isArtistsCollectionTopDir(relSegments[0])) {
           let st;
-          try { st = await fs.promises.stat(fullPath); } catch { continue; }
+          try { st = await fs.promises.stat(fullPath); } catch { scan.fail(); continue; }
           const mtimeMs = Math.round(st.mtimeMs);
           const cacheKey = `${src.diskUid}::${normalizeRelPathKey(relPathFromDisk)}`;
           const ext = path.extname(ent.name).toLowerCase();
@@ -976,7 +990,7 @@ export async function scanGalleryIndex({
           if (ent.isFile() && (ext === '.zip' || ext === '.cbz')) {
             const cached = prevArtistByKey.get(cacheKey);
             if (cached && cached.kind === 'zip' && cached.mtimeMs === mtimeMs && cached.sizeBytes === st.size) {
-              artistCollections.push({ ...cached, drive });
+              artistCollections.push({ ...cached, drive, offline: false });
               reusedCount++;
               continue;
             }
@@ -1001,6 +1015,18 @@ export async function scanGalleryIndex({
               : [];
 
             const title = ent.name.replace(/\.(zip|cbz)$/i, '').replace(/_/g, ' ').trim();
+            const isZipPathMature = /福利向|mature|nsfw/i.test(nextSegs.join('/'));
+            const mappedPages = directPages.map((pg, idx) => ({
+              index: idx,
+              id: makeArtistPageAssetId(colId, idx),
+              workKey: buildArtistPageWorkKey(relPathFromDisk, pg.name),
+              name: path.basename(pg.name),
+              entryName: pg.name,
+              folder: pg.name.includes('/') ? pg.name.slice(0, pg.name.lastIndexOf('/')) : '',
+              sizeBytes: Number(pg.uncompressedSize || 0),
+              mature: isZipPathMature || /福利向|mature|nsfw/i.test(pg.name)
+            }));
+            const isZipMature = isZipPathMature || (mappedPages.length > 0 && mappedPages.every((pg) => pg.mature));
             artistCollections.push({
               id: colId,
               workKey: buildGalleryAssetWorkKey(relPathFromDisk),
@@ -1017,16 +1043,9 @@ export async function scanGalleryIndex({
               pageCount: directPages.length,
               coverPageIndex: directPages.length > 0 ? 0 : -1,
               subFolders,
-              pages: directPages.map((pg, idx) => ({
-                index: idx,
-                id: makeArtistPageAssetId(colId, idx),
-                workKey: buildArtistPageWorkKey(relPathFromDisk, pg.name),
-                name: path.basename(pg.name),
-                entryName: pg.name,
-                folder: pg.name.includes('/') ? pg.name.slice(0, pg.name.lastIndexOf('/')) : '',
-                sizeBytes: Number(pg.uncompressedSize || 0)
-              })),
-              nestedArchives
+              pages: mappedPages,
+              nestedArchives,
+              mature: isZipMature
             });
             probedCount++;
             continue;
@@ -1038,19 +1057,19 @@ export async function scanGalleryIndex({
             const dirImages = [];
             const folderCounts = new Map();
             const walkArtistFolder = async (subAbs, subRelSegs) => {
-              if (isPrivacyPath(subAbs, privacyConfig)) return;
+              if (scan.blocked(subAbs)) return;
               let subEnts;
-              try { subEnts = await fs.promises.readdir(subAbs, { withFileTypes: true }); } catch { return; }
+              try { subEnts = await fs.promises.readdir(subAbs, { withFileTypes: true }); } catch { scan.fail(); return; }
               subEnts.sort((a, b) => winNaturalCompare(a.name, b.name));
               for (const se of subEnts) {
                 const sf = path.join(subAbs, se.name);
-                if (isPrivacyPath(sf, privacyConfig)) continue;
+                if (scan.blocked(sf)) continue;
                 const sRel = [...subRelSegs, se.name];
                 if (se.isDirectory()) {
                   await walkArtistFolder(sf, sRel);
                 } else if (se.isFile() && GALLERY_IMAGE_EXTS.has(path.extname(se.name).toLowerCase())) {
                   let sst;
-                  try { sst = await fs.promises.stat(sf); } catch { continue; }
+                  try { sst = await fs.promises.stat(sf); } catch { scan.fail(); continue; }
                   const fileRel = normalizeRelPath(baseRel ? `${baseRel}/${sRel.join('/')}` : sRel.join('/'));
                   if (!fileRel) continue;
                   const aid = makeGalleryAssetId(src.diskUid, fileRel);
@@ -1103,6 +1122,8 @@ export async function scanGalleryIndex({
             };
             await walkArtistFolder(fullPath, nextSegs);
             const subFolders = Array.from(folderCounts.entries()).map(([name, count]) => ({ name, count }));
+            const isFolderMature = /福利向|mature|nsfw/i.test(nextSegs.join('/')) ||
+              (dirImages.length > 0 && dirImages.every((x) => x.mature));
             artistCollections.push({
               id: colId,
               workKey: buildGalleryAssetWorkKey(relPathFromDisk),
@@ -1120,7 +1141,8 @@ export async function scanGalleryIndex({
               coverAssetId: dirImages[0]?.id || null,
               subFolders,
               pages: [],
-              nestedArchives: []
+              nestedArchives: [],
+              mature: isFolderMature
             });
             continue;
           }
@@ -1137,7 +1159,7 @@ export async function scanGalleryIndex({
         if (!GALLERY_IMAGE_EXTS.has(ext)) continue;
 
         let st;
-        try { st = await fs.promises.stat(fullPath); } catch { continue; }
+        try { st = await fs.promises.stat(fullPath); } catch { scan.fail(); continue; }
         const mtimeMs = Math.round(st.mtimeMs);
         const cacheKey = `${src.diskUid}::${normalizeRelPathKey(relPathFromDisk)}`;
         const prevAsset = prevAssetByKey.get(cacheKey);
@@ -1177,22 +1199,31 @@ export async function scanGalleryIndex({
     };
 
     await walkDir(rootDir, []);
+    if (scan.failed) {
+      assets.length = startAt;
+      artistCollections.length = collectionsAt;
+      wallpaperEngine = priorWallpaper;
+    }
   }
 
-  // 拔盘保护：对离线盘保留上次缓存的画廊元数据
-  if (offlineDiskUids.size > 0 && prev) {
-    for (const a of prev.assets || []) {
-      if (a && offlineDiskUids.has(a.diskUid) && !scannedDiskUids.has(a.diskUid)) {
-        assets.push({ ...a, offline: true });
+  // 拔盘保护：仅在存在离线/失败来源（scan.partial）时依赖历史快照并保护损坏原件；全盘在线直接覆盖自愈
+  if (scan.partial) {
+    if (prevReadError) throw prevReadError;
+    if (prev) {
+      scan.checkPrevious(prev);
+      for (const a of prev.assets || []) {
+        if (scan.retain(a)) {
+          assets.push({ ...a, offline: true });
+        }
       }
-    }
-    for (const c of prev.artistCollections || []) {
-      if (c && offlineDiskUids.has(c.diskUid) && !scannedDiskUids.has(c.diskUid)) {
-        artistCollections.push({ ...c, offline: true });
+      for (const c of prev.artistCollections || []) {
+        if (scan.retain(c) && scan.trusted(prev)) {
+          artistCollections.push({ ...c, offline: true });
+        }
       }
-    }
-    if (!wallpaperEngine && prev.wallpaperEngine && offlineDiskUids.has(prev.wallpaperEngine.diskUid)) {
-      wallpaperEngine = { ...prev.wallpaperEngine, offline: true };
+      if (scan.trusted(prev) && !wallpaperEngine && scan.retain(prev.wallpaperEngine)) {
+        wallpaperEngine = { ...prev.wallpaperEngine, offline: true };
+      }
     }
   }
 
@@ -1258,6 +1289,8 @@ export async function scanGalleryIndex({
     wallpaperEngine,
     assets
   };
+  scan.finish(payload);
+  if (readCurrentConfig) scan.verifyConfig(readCurrentConfig());
 
   if (writeToDisk && portalRoot) {
     const outPath = path.join(portalRoot, 'data', 'gallery-index.json');
@@ -1267,31 +1300,203 @@ export async function scanGalleryIndex({
   return payload;
 }
 
+/**
+ * 构造画廊上锁态视图：
+ * - 过滤全部 mature 资产与动态壁纸并汇总 hiddenMatureWorkKeys；
+ * - 对文件夹形态画集（以及混含限制级子目录的流式 ZIP 画集）基于过滤后的公开资产重算 subFolders、pageCount、sizeBytes 与 coverAssetId，
+ *   若过滤后无公开页则隐藏该画集，绝不泄露限制级子目录名与页数。
+ */
+export function filterGalleryIndexForLockedView(indexData) {
+  const hiddenMatureWorkKeys = new Set();
+  if (!indexData || typeof indexData !== 'object') {
+    return { galleryView: indexData, hiddenMatureWorkKeys };
+  }
+
+  const safeAssets = [];
+  const safeAssetsByCollectionId = new Map();
+  for (const a of indexData.assets || []) {
+    if (!a) continue;
+    if (a.mature) {
+      if (a.workKey) hiddenMatureWorkKeys.add(a.workKey);
+      continue;
+    }
+    safeAssets.push(a);
+    if (a.artistCollectionId) {
+      let list = safeAssetsByCollectionId.get(a.artistCollectionId);
+      if (!list) {
+        list = [];
+        safeAssetsByCollectionId.set(a.artistCollectionId, list);
+      }
+      list.push(a);
+    }
+  }
+
+  const safeCollections = [];
+  for (const c of indexData.artistCollections || []) {
+    if (!c) continue;
+    if (c.mature) {
+      if (c.workKey) hiddenMatureWorkKeys.add(c.workKey);
+      for (const pg of c.pages || []) {
+        if (pg?.workKey) hiddenMatureWorkKeys.add(pg.workKey);
+      }
+      continue;
+    }
+    if (c.mode === 'folder' || c.kind === 'dir') {
+      const pubAssets = safeAssetsByCollectionId.get(c.id) || [];
+      if (pubAssets.length === 0) {
+        if (c.workKey) hiddenMatureWorkKeys.add(c.workKey);
+        continue;
+      }
+      const folderCounts = new Map();
+      let totalSize = 0;
+      for (const a of pubAssets) {
+        const label = a.subGroup || '(根目录)';
+        folderCounts.set(label, (folderCounts.get(label) || 0) + 1);
+        totalSize += Number(a.sizeBytes || 0);
+      }
+      safeCollections.push({
+        ...c,
+        sizeBytes: totalSize,
+        pageCount: pubAssets.length,
+        coverAssetId: pubAssets[0]?.id || null,
+        subFolders: Array.from(folderCounts.entries()).map(([name, count]) => ({ name, count }))
+      });
+      continue;
+    }
+    if (c.mode === 'streamable-zip' && Array.isArray(c.pages) && c.pages.length > 0) {
+      const safePages = [];
+      let hadMaturePage = false;
+      for (const pg of c.pages) {
+        const isPgMature = Boolean(pg?.mature) || /福利向|mature|nsfw/i.test(String(pg?.entryName || pg?.folder || ''));
+        if (isPgMature) {
+          hadMaturePage = true;
+          if (pg?.workKey) hiddenMatureWorkKeys.add(pg.workKey);
+          continue;
+        }
+        safePages.push(pg);
+      }
+      if (hadMaturePage) {
+        if (safePages.length === 0) {
+          if (c.workKey) hiddenMatureWorkKeys.add(c.workKey);
+          continue;
+        }
+        const folderCounts = new Map();
+        for (const pg of safePages) {
+          const label = pg.folder || '(根目录)';
+          folderCounts.set(label, (folderCounts.get(label) || 0) + 1);
+        }
+        safeCollections.push({
+          ...c,
+          pageCount: safePages.length,
+          coverPageIndex: safePages[0]?.index ?? 0,
+          subFolders: Array.from(folderCounts.entries()).map(([name, count]) => ({ name, count })),
+          pages: safePages
+        });
+        continue;
+      }
+    }
+    safeCollections.push(c);
+  }
+
+  const safeArtChannels = (indexData.artChannels || []).map((ah) => {
+    const safeChs = (ah.channels || []).filter((ch) => !ch.mature);
+    const total = safeChs.reduce((s, ch) => s + Number(ch.count || 0), 0);
+    return {
+      ...ah,
+      total,
+      count: total,
+      channels: safeChs
+    };
+  }).filter((ah) => ah.total > 0 || (ah.channels && ah.channels.length > 0));
+
+  const safeWe = indexData.wallpaperEngine
+    ? summarizeWallpapers({
+        ...indexData.wallpaperEngine,
+        items: (indexData.wallpaperEngine.items || []).filter((w) => {
+          if (w && w.mature) {
+            if (w.workKey) hiddenMatureWorkKeys.add(w.workKey);
+            return false;
+          }
+          return true;
+        })
+      })
+    : null;
+
+  const hallCounts = Object.create(null);
+  for (const a of safeAssets) {
+    hallCounts[a.hall] = (hallCounts[a.hall] || 0) + 1;
+  }
+
+  const galleryView = {
+    ...indexData,
+    stats: {
+      ...(indexData.stats || {}),
+      totalAssets: safeAssets.length,
+      artistCollectionsCount: safeCollections.length,
+      artistStreamablePages: safeCollections.reduce(
+        (s, c) => s + ((c.mode === 'streamable-zip' || c.mode === 'folder') ? Number(c.pageCount || 0) : 0),
+        0
+      ),
+      matureCount: 0,
+      matureLocked: true,
+      hallCounts
+    },
+    artChannels: safeArtChannels,
+    artistCollections: safeCollections,
+    wallpaperEngine: safeWe,
+    assets: safeAssets
+  };
+
+  return {
+    galleryView,
+    hiddenMatureWorkKeys
+  };
+}
+
 export function buildGalleryLookup(indexData) {
   const assetById = new Map();
   const collectionById = new Map();
   const weById = new Map();
   const visibleWorkKeys = new Set();
+  const matureWorkKeys = new Set();
   const workKeyByRelKey = new Map();
+  const folderColTotalCount = new Map();
+  const folderColPublicCount = new Map();
 
   for (const a of indexData?.assets || []) {
     if (!a || !a.id) continue;
     assetById.set(a.id, a);
+    if (a.artistCollectionId) {
+      folderColTotalCount.set(a.artistCollectionId, (folderColTotalCount.get(a.artistCollectionId) || 0) + 1);
+      if (!a.mature) {
+        folderColPublicCount.set(a.artistCollectionId, (folderColPublicCount.get(a.artistCollectionId) || 0) + 1);
+      }
+    }
     if (a.workKey) {
       visibleWorkKeys.add(a.workKey);
+      if (a.mature) matureWorkKeys.add(a.workKey);
       if (a.relPath) workKeyByRelKey.set(normalizeRelPathKey(a.relPath), a.workKey);
     }
   }
   for (const c of indexData?.artistCollections || []) {
     if (!c || !c.id) continue;
     collectionById.set(c.id, c);
+    const colAllMature = Boolean(c.mature) || (
+      (c.mode === 'folder' || c.kind === 'dir') &&
+      (folderColTotalCount.get(c.id) || 0) > 0 &&
+      (folderColPublicCount.get(c.id) || 0) === 0
+    );
     if (c.workKey) {
       visibleWorkKeys.add(c.workKey);
+      if (colAllMature) matureWorkKeys.add(c.workKey);
       if (c.relPath) workKeyByRelKey.set(normalizeRelPathKey(c.relPath), c.workKey);
     }
     for (const pg of c.pages || []) {
       if (pg && pg.workKey) {
         visibleWorkKeys.add(pg.workKey);
+        if (colAllMature || pg.mature || /福利向|mature|nsfw/i.test(String(pg.entryName || pg.folder || ''))) {
+          matureWorkKeys.add(pg.workKey);
+        }
       }
     }
   }
@@ -1300,6 +1505,7 @@ export function buildGalleryLookup(indexData) {
     weById.set(w.id, w);
     if (w.workKey) {
       visibleWorkKeys.add(w.workKey);
+      if (w.mature) matureWorkKeys.add(w.workKey);
       if (w.folderRelPath) workKeyByRelKey.set(normalizeRelPathKey(w.folderRelPath), w.workKey);
     }
   }
@@ -1309,6 +1515,7 @@ export function buildGalleryLookup(indexData) {
     collectionById,
     weById,
     visibleWorkKeys,
+    matureWorkKeys,
     workKeyByRelKey
   };
 }

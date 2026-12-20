@@ -9,6 +9,12 @@
  * - 歌词解析同时兼容「双行同时间戳」与「单行混排双语」两种格式，输出 { time, text, translation, subLines }
  */
 
+import {
+  trackWorkbenchSources,
+  tryReadWorkbenchSnapshot,
+  resolveSourceDiskUid,
+  resolveWorkbenchSourceRoot
+} from './guard.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -67,10 +73,10 @@ const MUSIC_EXTRA_README_RE = /^(处理与复原说明|处理说明|复原说明
  * 轻量探测实体专辑目录内的 _附带资料\（画册 BK / DVD 镜像 / EAC 日志 / 处理与复原说明）
  * 仅做浅层 readdir + stat，不读取大文件内容，忽略符号链接与隐私路径
  */
-export function scanAlbumExtrasSync(albumAbsDir, albumRelDir, privacyConfig = {}) {
+export function scanAlbumExtrasSync(albumAbsDir, albumRelDir, privacyConfig = {}, blocked = p => isPrivacyPath(p,privacyConfig)) {
   if (!albumAbsDir || !albumRelDir) return null;
   const extraAbsDir = path.win32.join(albumAbsDir, MUSIC_EXTRA_DIR_NAME);
-  if (isPrivacyPath(extraAbsDir, privacyConfig)) return null;
+  if (blocked(extraAbsDir)) return null;
 
   let extraStat;
   try {
@@ -101,7 +107,7 @@ export function scanAlbumExtrasSync(albumAbsDir, albumRelDir, privacyConfig = {}
   for (const ent of entries) {
     if (ent.isSymbolicLink()) continue;
     const childAbs = path.win32.join(extraAbsDir, ent.name);
-    if (isPrivacyPath(childAbs, privacyConfig)) continue;
+    if (blocked(childAbs)) continue;
     const childRel = `${extraRelDir}/${ent.name}`;
 
     if (ent.isFile()) {
@@ -135,7 +141,7 @@ export function scanAlbumExtrasSync(albumAbsDir, albumRelDir, privacyConfig = {}
       for (const bf of bkFiles) {
         if (!bf.isFile() || bf.isSymbolicLink()) continue;
         const bAbs = path.win32.join(childAbs, bf.name);
-        if (isPrivacyPath(bAbs, privacyConfig)) continue;
+        if (blocked(bAbs)) continue;
         const bExt = path.extname(bf.name).toLowerCase();
         if (!MUSIC_EXTRA_IMAGE_EXTS.has(bExt)) continue;
         bkCount++;
@@ -156,7 +162,7 @@ export function scanAlbumExtrasSync(albumAbsDir, albumRelDir, privacyConfig = {}
       for (const df of dvdFiles) {
         if (!df.isFile() || df.isSymbolicLink()) continue;
         const dAbs = path.win32.join(childAbs, df.name);
-        if (isPrivacyPath(dAbs, privacyConfig)) continue;
+        if (blocked(dAbs)) continue;
         const dExt = path.extname(df.name).toLowerCase();
         if (!MUSIC_EXTRA_VIDEO_EXTS.has(dExt)) continue;
         try {
@@ -179,7 +185,7 @@ export function scanAlbumExtrasSync(albumAbsDir, albumRelDir, privacyConfig = {}
       for (const lf of logFiles) {
         if (!lf.isFile() || lf.isSymbolicLink()) continue;
         const lAbs = path.win32.join(childAbs, lf.name);
-        if (isPrivacyPath(lAbs, privacyConfig)) continue;
+        if (blocked(lAbs)) continue;
         const lExt = path.extname(lf.name).toLowerCase();
         if (MUSIC_EXTRA_RIPLOG_EXTS.has(lExt)) ripLogCount++;
       }
@@ -196,7 +202,7 @@ export function scanAlbumExtrasSync(albumAbsDir, albumRelDir, privacyConfig = {}
         if (!re.isFile() || re.isSymbolicLink()) continue;
         if (!MUSIC_EXTRA_README_RE.test(re.name)) continue;
         const rAbs = path.win32.join(albumAbsDir, re.name);
-        if (isPrivacyPath(rAbs, privacyConfig)) continue;
+        if (blocked(rAbs)) continue;
         readmeRelPath = `${albumRelDir}/${re.name}`;
         readmeName = re.name;
         break;
@@ -1282,7 +1288,7 @@ export async function findCompanionLrcFile(audioRealPath, privacyConfig = {}) {
   return null;
 }
 
-function findCompanionLrcSync(audioAbsPath, privacyConfig = {}) {
+function findCompanionLrcSync(audioAbsPath, privacyConfig = {}, blocked = p => isPrivacyPath(p,privacyConfig)) {
   const dir = path.dirname(audioAbsPath);
   const base = path.basename(audioAbsPath);
   const ext = path.extname(base);
@@ -1300,7 +1306,7 @@ function findCompanionLrcSync(audioAbsPath, privacyConfig = {}) {
     const hit = dirents.find((d) => d && !d.isDirectory() && String(d.name || '').toLowerCase() === wantedLower);
     if (!hit) continue;
     const candidate = path.join(dir, hit.name);
-    if (isPrivacyPath(candidate, privacyConfig)) continue;
+    if (blocked(candidate)) continue;
     try {
       const st = fs.statSync(candidate);
       if (st.isFile() && st.size > 0 && st.size <= 4 * 1024 * 1024) {
@@ -1401,24 +1407,8 @@ function getMusicSourcesFromConfig(config) {
   if (!cat || !Array.isArray(cat.sources)) return [];
   return cat.sources.map((src) => ({
     ...src,
-    diskUid: src.diskUid || (config.drives || []).find((d) => d.id === src.drive)?.diskUid || `disk-${String(src.drive || 'f').toLowerCase()}`
+    diskUid: resolveSourceDiskUid(src, config)
   }));
-}
-
-function resolveMusicSourceRoot(src, config, mounts) {
-  const effectiveMounts = buildFallbackMountMap(config, mounts);
-  const diskUid = String(src.diskUid || `disk-${String(src.drive || 'f').toLowerCase()}`).trim();
-  const rawRoot = effectiveMounts.get(diskUid) || (src.drive ? `${src.drive}:\\` : '');
-  if (!rawRoot) return null;
-  const rel = String(src.path || '').replace(/^[/\\]+|[/\\]+$/g, '');
-  const absRoot = normalizeLocalWinPath(path.win32.join(rawRoot, rel));
-  if (!absRoot) return null;
-  return {
-    diskUid,
-    drive: rawRoot.slice(0, 1).toUpperCase(),
-    relBase: rel.replace(/\\/g, '/'),
-    absRoot
-  };
 }
 
 function splitArtistNames(artistStr) {
@@ -1436,6 +1426,8 @@ export async function scanMusicIndex({
   portalRoot,
   mounts = null,
   previousIndex = null,
+  forceReprobe = false,
+  readCurrentConfig = null,
   writeToDisk = true
 } = {}) {
   const startedAt = Date.now();
@@ -1443,20 +1435,17 @@ export async function scanMusicIndex({
   const mountMap = mounts instanceof Map ? mounts : buildFallbackMountMap(config, mounts);
   const sources = getMusicSourcesFromConfig(config);
 
-  let prevData = previousIndex;
-  if (!prevData && portalRoot) {
-    const prevPath = path.join(portalRoot, 'data', 'music-index.json');
-    if (fs.existsSync(prevPath)) {
-      try {
-        prevData = JSON.parse(fs.readFileSync(prevPath, 'utf8'));
-      } catch {
-        prevData = null;
-      }
-    }
-  }
+  const scan = trackWorkbenchSources(config, 'music', sources);
+  const { data: prevData, error: prevReadError } = tryReadWorkbenchSnapshot(
+    portalRoot,
+    'music',
+    MUSIC_INDEX_SCHEMA,
+    'tracks',
+    previousIndex
+  );
 
   const prevByKey = new Map();
-  if (prevData && prevData.schemaVersion === MUSIC_INDEX_SCHEMA && Array.isArray(prevData.tracks)) {
+  if (!forceReprobe && scan.trusted(prevData) && prevData && prevData.schemaVersion === MUSIC_INDEX_SCHEMA && Array.isArray(prevData.tracks)) {
     for (const tr of prevData.tracks) {
       if (tr && tr.diskUid && tr.relPath) {
         prevByKey.set(`${tr.diskUid}|${normalizeRelPathKey(tr.relPath)}`, tr);
@@ -1466,31 +1455,19 @@ export async function scanMusicIndex({
 
   const tracks = [];
   const albumExtrasById = new Map();
-  const onlineDiskUids = new Set();
-  const offlineDiskUids = new Set();
-
-  if (prevData && Array.isArray(prevData.albums)) {
-    for (const pa of prevData.albums) {
-      if (pa && pa.id && pa.extras && pa.diskUid) {
-        albumExtrasById.set(pa.id, { diskUid: pa.diskUid, extras: pa.extras });
-      }
-    }
-  }
 
   for (const src of sources) {
-    const resolved = resolveMusicSourceRoot(src, config, mountMap);
-    if (!resolved || !fs.existsSync(resolved.absRoot)) {
-      offlineDiskUids.add(String(src.diskUid));
-      continue;
-    }
-    onlineDiskUids.add(resolved.diskUid);
+    const resolved = resolveWorkbenchSourceRoot(src, config, mountMap);
+    if (!scan.start(src, resolved?.absRoot)) continue;
+    const startAt = tracks.length;
 
     const walk = (absDir, relSegments) => {
-      if (isPrivacyPath(absDir, privacyConfig)) return;
+      if (scan.blocked(absDir)) return;
       let entries;
       try {
         entries = fs.readdirSync(absDir, { withFileTypes: true });
       } catch {
+        scan.fail();
         return;
       }
       entries.sort((a, b) => winNaturalCompare(a.name, b.name));
@@ -1498,7 +1475,7 @@ export async function scanMusicIndex({
       for (const ent of entries) {
         if (ent.isSymbolicLink()) continue;
         const childAbs = path.win32.join(absDir, ent.name);
-        if (isPrivacyPath(childAbs, privacyConfig)) continue;
+        if (scan.blocked(childAbs)) continue;
 
         if (ent.isDirectory()) {
           // 实体专辑 _附带资料 目录不作为曲目递归扫描，避免混入非正篇文件
@@ -1506,7 +1483,7 @@ export async function scanMusicIndex({
             if (relSegments.length >= 2) {
               const folderAlbumRel = [resolved.relBase, ...relSegments].filter(Boolean).join('/');
               const albumId = makeMusicAlbumId(resolved.diskUid, `dir::${folderAlbumRel.toLowerCase()}`);
-              const extras = scanAlbumExtrasSync(absDir, folderAlbumRel, privacyConfig);
+              const extras = scanAlbumExtrasSync(absDir, folderAlbumRel, privacyConfig, scan.blocked);
               if (extras) {
                 albumExtrasById.set(albumId, { diskUid: resolved.diskUid, extras });
               } else {
@@ -1527,6 +1504,7 @@ export async function scanMusicIndex({
         try {
           st = fs.statSync(childAbs);
         } catch {
+          scan.fail();
           continue;
         }
         if (!st.isFile() || st.size <= 0) continue;
@@ -1540,7 +1518,7 @@ export async function scanMusicIndex({
         const folderAlbumName = relSegments.length >= 2 ? relSegments[relSegments.length - 1] : '';
         const folderAlbumRel = relSegments.length >= 2 ? [resolved.relBase, ...relSegments].filter(Boolean).join('/') : '';
 
-        const lrcInfo = findCompanionLrcSync(childAbs, privacyConfig);
+        const lrcInfo = findCompanionLrcSync(childAbs, privacyConfig, scan.blocked);
 
         let meta;
         if (
@@ -1671,13 +1649,25 @@ export async function scanMusicIndex({
     };
 
     walk(resolved.absRoot, []);
+    if (scan.failed) {
+      tracks.length = startAt;
+    }
   }
 
-  // 离线盘保留历史缓存快照
-  if (offlineDiskUids.size > 0 && prevData && Array.isArray(prevData.tracks)) {
-    for (const prevTr of prevData.tracks) {
-      if (!prevTr || !offlineDiskUids.has(prevTr.diskUid) || onlineDiskUids.has(prevTr.diskUid)) continue;
-      tracks.push({ ...prevTr, offline: true });
+  // 只带回未能完整扫描的来源及关联专辑资料；全盘在线时自动忽略损坏旧缓存覆盖自愈
+  if (scan.partial) {
+    if (prevReadError) throw prevReadError;
+    if (prevData) {
+      scan.checkPrevious(prevData);
+      const albums = new Map((prevData.albums || []).map(a => [a.id,a]));
+      for (const tr of prevData.tracks || []) {
+        if (!scan.retain(tr)) continue;
+        tracks.push({ ...tr, offline: true });
+        const album = albums.get(tr.albumId);
+        if (scan.trusted(prevData) && album?.diskUid === tr.diskUid && album.extras) {
+          albumExtrasById.set(tr.albumId, {diskUid:tr.diskUid, extras:album.extras});
+        }
+      }
     }
   }
 
@@ -1846,6 +1836,8 @@ export async function scanMusicIndex({
     artists,
     tracks
   };
+  scan.finish(indexData);
+  if (readCurrentConfig) scan.verifyConfig(readCurrentConfig());
 
   if (writeToDisk && portalRoot) {
     const outPath = path.join(portalRoot, 'data', 'music-index.json');

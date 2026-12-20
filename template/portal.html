@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- portal-template-schema: 1 -->
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
@@ -5354,12 +5355,7 @@
     .stat-tile:hover,
     .manga-card:hover { transform: none; }
     .sk-block::after { animation: none; display: none; } }
-    /* 顶栏与双态侧栏响应断点 */
-    @media (max-width: 1120px) { .brand-text span { max-width: 165px; }
-    #rescanBtn span,
-    #themeLabel { display: none; }
-    #rescanBtn,
-    #themeBtn { padding: 0 9px; } }
+    /* 顶栏与双态侧栏响应断点（<=1120px 顶栏规则已统一归并至下方主断点块） */
     @media (max-width: 960px) { .home-hero-grid,
     .home-hero-overview { grid-template-columns: 1fr; }
     .sidebar-head { display: none; }
@@ -5651,7 +5647,7 @@
     @media (max-width: 480px) {
       .topbar-inner { padding: 6px 8px; gap: 6px; }
       .brand-seal { width: 30px; height: 30px; }
-      .brand-text strong { font-size: 13.5px; }
+      .brand-text h1 { font-size: 13.5px; }
       .shell { padding: 10px 8px 36px; }
       .panel { padding: 12px 11px; }
       .page-head h2 { font-size: 17.5px; }
@@ -5662,6 +5658,445 @@
       .audio-disc { width: 34px; height: 34px; }
       .mr-title, .mr-vol-select { max-width: 110px; }
     }
+    .brand { flex-shrink: 1; max-width: min(34vw, 420px); }
+    .brand-text h1 { overflow: hidden; text-overflow: ellipsis; }
+    .brand-seal { flex-shrink: 0; }
+    .topbar-actions { position: relative; }
+    #topbarMoreBtn { display: none; position: relative; }
+    #topbarMoreBtn .more-alert-dot {
+      display: none;
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #D9483B;
+      box-shadow: 0 0 0 2px var(--bg-2);
+      pointer-events: none;
+    }
+    #topbarMoreBtn.has-alert {
+      border-color: color-mix(in oklab, var(--warn) 56%, var(--border-strong));
+      color: var(--ink-1);
+    }
+    #topbarMoreBtn.has-alert .more-alert-dot { display: block; }
+    .topbar-tools { display: flex; align-items: center; gap: 7px; }
+    .btn-warn-soft {
+      border-color: color-mix(in oklab, var(--warn) 46%, var(--border-strong));
+      background: color-mix(in oklab, var(--warn) 13%, var(--bg-2));
+      color: var(--warn);
+      font-weight: 600;
+    }
+    .btn-warn-soft:hover:not(:disabled) {
+      background: color-mix(in oklab, var(--warn) 20%, var(--bg-2));
+      border-color: color-mix(in oklab, var(--warn) 68%, var(--border-strong));
+    }
+    .prog-diff-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--warn);
+      flex-shrink: 0;
+    }
+    .offline-mode-strip {
+      display: none;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--ink-2);
+      background: color-mix(in oklab, var(--bg-3) 84%, var(--bg-2));
+      border-bottom: 1px solid var(--border);
+    }
+    .offline-mode-strip[hidden] { display: none !important; }
+    .offline-mode-strip .mode-dot { flex-shrink: 0; }
+    .program-diff-banner {
+      max-width: var(--layout-max-width);
+      margin: 12px auto 0;
+      padding: 0 var(--layout-gutter);
+    }
+    .program-diff-banner[hidden] { display: none !important; }
+    .program-diff-banner-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px 16px;
+      flex-wrap: wrap;
+      padding: 11px 15px;
+      border-radius: var(--radius-md);
+      border: 1px solid color-mix(in oklab, var(--warn) 42%, var(--border-strong));
+      border-left: 4px solid var(--warn);
+      background: color-mix(in oklab, var(--warn) 11%, var(--bg-card));
+      box-shadow: var(--specular), var(--shadow-sm);
+    }
+    .program-diff-banner-lead {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      flex: 1 1 320px;
+      min-width: 0;
+    }
+    .program-diff-banner-badge {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      background: color-mix(in oklab, var(--warn) 18%, var(--bg-2));
+      color: var(--warn);
+      margin-top: 1px;
+    }
+    .program-diff-banner-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .program-diff-banner-copy strong {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--ink-1);
+      line-height: 1.4;
+    }
+    .program-diff-banner-copy span {
+      font-size: 12.5px;
+      color: var(--ink-2);
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    .program-diff-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      flex: 0 1 auto;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .program-diff-banner-actions .btn,
+    .prog-diff-overwrite-actions .btn {
+      max-width: 100%;
+      white-space: normal;
+      height: auto;
+      min-height: 34px;
+    }
+    .prog-diff-dialog {
+      width: min(820px, calc(100vw - 28px));
+      max-height: min(90vh, 880px);
+    }
+    .prog-diff-dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+    .prog-diff-body {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 16px 20px 20px;
+      background: var(--bg-2);
+      color: var(--ink-1);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+    .prog-diff-callout {
+      padding: 11px 13px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--ink-2);
+    }
+    .prog-diff-callout strong { color: var(--ink-1); }
+    .prog-diff-callout.is-warn {
+      border-color: color-mix(in oklab, var(--warn) 48%, var(--border-strong));
+      border-left: 4px solid var(--warn);
+      background: color-mix(in oklab, var(--warn) 11%, var(--bg-card));
+    }
+    .prog-diff-callout.is-danger {
+      border-color: color-mix(in oklab, #C83E32 48%, var(--border-strong));
+      border-left: 4px solid #C83E32;
+      background: color-mix(in oklab, #C83E32 10%, var(--bg-card));
+    }
+    .prog-diff-callout.is-ok {
+      border-color: color-mix(in oklab, var(--ok) 44%, var(--border-strong));
+      border-left: 4px solid var(--ok);
+      background: color-mix(in oklab, var(--ok) 10%, var(--bg-card));
+    }
+    .prog-diff-explain-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .prog-diff-explain-card {
+      padding: 11px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .prog-diff-explain-card h4 {
+      margin: 0;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink-3);
+    }
+    .prog-diff-explain-card p {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: var(--ink-1);
+      overflow-wrap: anywhere;
+    }
+    .prog-diff-section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .prog-diff-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .prog-diff-section-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--ink-1);
+    }
+    .prog-diff-chips {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .prog-diff-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--bg-3);
+      color: var(--ink-2);
+      border: 1px solid var(--border);
+    }
+    .prog-diff-table-wrap {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--bg-card);
+      overflow-x: auto;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+    .prog-diff-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      min-width: 560px;
+    }
+    .prog-diff-table th,
+    .prog-diff-table td {
+      padding: 8px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: middle;
+    }
+    .prog-diff-table th {
+      position: sticky;
+      top: 0;
+      background: var(--bg-3);
+      color: var(--ink-2);
+      font-weight: 600;
+      z-index: 1;
+    }
+    .prog-diff-table tr:last-child td { border-bottom: 0; }
+    .prog-diff-path {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--ink-1);
+      word-break: break-all;
+    }
+    .prog-diff-meta-cell {
+      font-size: 11.5px;
+      color: var(--ink-2);
+      white-space: nowrap;
+    }
+    .prog-diff-meta-sub {
+      display: block;
+      font-size: 10.5px;
+      color: var(--ink-3);
+    }
+    .prog-diff-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+      border: 1px solid var(--border);
+      background: var(--bg-3);
+      color: var(--ink-2);
+    }
+    .prog-diff-tag.is-peer-newer,
+    .prog-diff-tag.is-only-peer {
+      border-color: color-mix(in oklab, var(--ok) 40%, transparent);
+      background: color-mix(in oklab, var(--ok) 12%, var(--bg-2));
+      color: var(--ok);
+    }
+    .prog-diff-tag.is-local-newer,
+    .prog-diff-tag.is-only-local {
+      border-color: color-mix(in oklab, var(--warn) 44%, transparent);
+      background: color-mix(in oklab, var(--warn) 13%, var(--bg-2));
+      color: var(--warn);
+    }
+    .prog-diff-tag.is-modified {
+      border-color: var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .prog-diff-dirs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .prog-diff-dir-card {
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .prog-diff-dir-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink-2);
+    }
+    .prog-diff-dir-path {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      color: var(--ink-1);
+      background: var(--bg-1);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 6px 8px;
+      word-break: break-all;
+    }
+    .prog-diff-overwrite-box {
+      padding: 13px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .prog-diff-overwrite-box.is-highlight {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+    .prog-diff-overwrite-note {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: var(--ink-2);
+    }
+    .prog-diff-overwrite-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .prog-diff-confirm-bar {
+      padding: 11px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid color-mix(in oklab, var(--warn) 48%, var(--border-strong));
+      background: color-mix(in oklab, var(--warn) 10%, var(--bg-2));
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      font-size: 12.5px;
+      line-height: 1.6;
+      color: var(--ink-1);
+    }
+    .prog-diff-result-card {
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      border: 1px solid color-mix(in oklab, var(--ok) 45%, var(--border-strong));
+      border-left: 4px solid var(--ok);
+      background: color-mix(in oklab, var(--ok) 10%, var(--bg-card));
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12.5px;
+      line-height: 1.6;
+    }
+    .prog-diff-backup-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .prog-diff-backup-path {
+      flex: 1 1 240px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-1);
+      color: var(--ink-1);
+      word-break: break-all;
+    }
+    .home-overview-lead h2 { overflow-wrap: anywhere; }
+    .home-hero-overview:has(.home-studio-quick-grid:empty) { grid-template-columns: minmax(0,1fr); }
+    .home-studio-quick-grid:empty { display: none; }
+    .snapshot-note { color: var(--ink-2); font-size: 13px; line-height: 1.65; margin: 0 0 10px; }
+    @media (max-width: 1120px) {
+      .brand-text span { max-width: 165px; }
+      #rescanBtn span { display: none; }
+      #rescanBtn { padding: 0 9px; }
+      #topbarMoreBtn { display: inline-flex; padding: 0; width: 34px; }
+      .topbar-tools { display: none; position: absolute; right: 0; top: calc(100% + 6px);
+        padding: 7px; border-radius: var(--radius-md); border: 1px solid var(--border);
+        background: var(--bg-2); box-shadow: var(--shadow-float); z-index: 12; }
+      #topbarMoreBtn[aria-expanded="true"] + .topbar-tools { display: grid; min-width: 172px; gap: 6px; }
+      .topbar-tools .btn { justify-content: flex-start; width: 100%; }
+      .topbar-tools #themeLabel { display: inline; }
+    }
+    @media (max-width: 820px) {
+      .topbar-inner { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 6px 8px; }
+      .brand { max-width: none; }
+      .search-wrap { grid-column: 1 / -1; grid-row: 2; width: 100%; max-width: none; min-width: 0; }
+      .topbar-actions { grid-row: 1; grid-column: -2; gap: 5px; }
+      .search-input { font-size: 14px; }
+      .home-hero-overview { grid-template-columns: minmax(0,1fr); }
+      .home-hero-actions .btn { max-width: 100%; white-space: normal; height: auto; min-height: 34px; }
+      .prog-diff-explain-grid,
+      .prog-diff-dirs { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 760px) {
+      .topbar-inner { grid-template-columns: auto minmax(0,1fr) auto; }
+      .brand { gap: 6px; }
+      #localEntry { padding: 0 8px; }
+      .offline-mode-strip { display: flex; }
+      .snapshot-note { display: none; }
+      .program-diff-banner { padding: 0 10px; margin-top: 8px; }
+      .program-diff-banner-inner { padding: 10px 12px; }
+      .home-cats-panel .section-head { align-items: flex-start; flex-direction: column; gap: 4px; }
+      .home-cats-panel .section-meta { white-space: normal; }
+    }
+    @media (max-width: 359px) { .brand-seal { display: none; } }
   </style>
 </head>
 <body>
@@ -5695,23 +6130,57 @@
           <span id="modePillText">纯离线快照</span>
         </div>
           <a id="localEntry" class="btn" style="display:none" rel="noopener noreferrer">打开本机版</a>
-        <button id="restartServerBtn" class="btn btn-accent" type="button" style="display:none;" title="检测到本机门户后台代码已更新，点击一键热重启并自动刷新页面">
-          <span>重启新版服务</span>
-        </button>
-        <button id="trustPlayersBtn" class="btn" type="button" style="display:none;" title="检测到本机播放器程序已升级，点击确认后可一键更新校验值并立即恢复">
-          <span>信任新版播放器</span>
-        </button>
-        <button id="rescanBtn" class="btn" type="button" style="display:none;" title="重新扫描双盘并更新离线快照">
+        <button id="rescanBtn" aria-label="刷新索引" class="btn" type="button" style="display:none;" title="重新扫描双盘并更新离线快照">
           <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
           <span>刷新索引</span>
         </button>
-        <button id="themeBtn" class="btn" type="button" title="一键切换日/夜背景（可在左下角「设置」中任选多套主题）">
-          <svg id="themeIcon" class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-          <span id="themeLabel">暗夜书房</span>
+        <button id="topbarMoreBtn" class="btn" type="button" aria-expanded="false" aria-controls="topbarTools" aria-label="更多操作" title="更多操作">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+          <span id="topbarMoreAlertDot" class="more-alert-dot" aria-hidden="true"></span>
         </button>
+        <div id="topbarTools" class="topbar-tools">
+          <button id="programDiffBtn" class="btn btn-warn-soft" type="button" style="display:none;" title="移动主盘与本机常驻程序存在核心文件差异，点击查看问题说明与一键安全覆写">
+            <span class="prog-diff-dot" aria-hidden="true"></span>
+            <span>程序差异</span>
+          </button>
+          <button id="restartServerBtn" class="btn btn-accent" type="button" style="display:none;" title="检测到本机门户后台代码已更新，点击一键热重启并自动刷新页面">
+            <span>重启新版服务</span>
+          </button>
+          <button id="trustPlayersBtn" class="btn" type="button" style="display:none;" title="检测到本机播放器程序已升级，点击确认后可一键更新校验值并立即恢复">
+            <span>信任新版播放器</span>
+          </button>
+          <button id="themeBtn" class="btn" type="button" title="一键切换日/夜背景（可在左下角「设置」中任选多套主题）">
+            <svg id="themeIcon" class="icon icon-sm" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <span id="themeLabel">暗夜书房</span>
+          </button>
+        </div>
       </div>
     </div>
   </header>
+
+  <div id="offlineModeStrip" class="offline-mode-strip" role="status" aria-live="polite" hidden>
+    <span class="mode-dot" aria-hidden="true"></span>
+    <span id="offlineModeStripText">纯离线快照（只读）· 进度截至快照生成时，打开本机版可保存新进度</span>
+  </div>
+
+  <section id="programDiffBanner" class="program-diff-banner" role="region" aria-label="程序版本差异提醒" hidden>
+    <div class="program-diff-banner-inner">
+      <div class="program-diff-banner-lead">
+        <span class="program-diff-banner-badge" aria-hidden="true">
+          <svg class="icon icon-sm" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+        </span>
+        <div class="program-diff-banner-copy">
+          <strong id="programDiffBannerTitle">移动主盘与本机常驻程序存在核心文件差异，未自动覆盖</strong>
+          <span id="programDiffBannerDesc">已保留双方各自修改；你可以查看具体差异文件并定位核对，或自动备份旧版后一键覆写同步。</span>
+        </div>
+      </div>
+      <div class="program-diff-banner-actions">
+        <button id="programDiffInspectBtn" class="btn btn-accent" type="button">查看问题与差异</button>
+        <button id="programDiffQuickOverwriteBtn" class="btn" type="button">一键覆写同步</button>
+        <button id="programDiffDismissBtn" class="btn btn-ghost" type="button">稍后提醒</button>
+      </div>
+    </div>
+  </section>
 
   <div class="shell">
     <aside class="sidebar" id="sidebarNav" aria-label="馆藏门类导航"></aside>
@@ -6432,15 +6901,35 @@
       </div>
 
       <div class="settings-group">
+        <div class="settings-group-title">门户版本</div>
+        <div class="setting-row-desc t-num" id="portalVersionInfo"></div>
+        <div class="setting-row-desc" id="portalVersionNotice" hidden></div>
+        <div class="settings-actions-row" id="portalVersionActions" hidden>
+          <button class="btn btn-mini" type="button" id="settingOpenProgramDiffBtn">检查与诊断程序差异</button>
+        </div>
+      </div>
+
+      <div class="settings-group">
         <div class="settings-group-title">隐私与观看记录</div>
         <div class="settings-actions-row">
           <span class="setting-row-desc t-num" id="settingHistorySummary">正在看 / 追番 0 项 · 最近打开 0 项（我的收藏、评分、笔记与图库标签均不受影响）</span>
           <button class="btn btn-mini" type="button" id="settingClearRecentBtn">清空最近打开</button>
           <button class="btn btn-mini" type="button" id="settingClearWatchingBtn">清空正在看</button>
-          <button class="btn btn-mini btn-danger-soft" type="button" id="settingClearAllHistoryBtn">一键清空全部观看历史</button>
+        <button class="btn btn-mini btn-danger-soft" type="button" id="settingClearAllHistoryBtn">预览并清理两项</button>
         </div>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="programDiffModal" class="dialog prog-diff-dialog" aria-labelledby="programDiffModalTitle">
+    <div class="dialog-head">
+      <h3 class="dialog-title" id="programDiffModalTitle">程序版本差异诊断与安全同步</h3>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="btn btn-mini" type="button" id="programDiffRefreshBtn">刷新对比</button>
+        <button class="icon-btn" type="button" id="programDiffCloseBtn" aria-label="关闭程序差异诊断弹窗">✕</button>
+      </div>
+    </div>
+    <div class="prog-diff-body" id="programDiffModalBody"></div>
   </dialog>
 
   <dialog id="clearHistoryDialog" class="confirm-dialog" aria-labelledby="clearHistoryTitle">
@@ -6456,17 +6945,17 @@
     <div class="confirm-body">
       <div id="clearHistoryDesc">将清理选定范围内的个人追踪记录。</div>
       <div class="meta-kv-row">
-        <span class="meta-k">保留资产</span>
-        <span class="meta-v">我的收藏、评分、个人笔记、图库标签与已看完/搁置状态均完整保留</span>
+        <span class="meta-k">保留内容</span>
+        <span class="meta-v">收藏、评分、笔记、书签、标签、阅读编码和已看完或搁置状态</span>
       </div>
       <div class="meta-kv-row">
         <span class="meta-k">双盘同步</span>
-        <span class="meta-v">清理后自动同步至双端数据库并后台刷新离线快照，插拔硬盘不会复活</span>
+        <span class="meta-v">已配对的设备将在下次成功同步时收到清理结果</span>
       </div>
     </div>
     <div class="confirm-foot">
       <button id="clearHistoryCancelBtn" class="btn" type="button">取消</button>
-      <button id="clearHistoryBothBtn" class="btn btn-danger-soft" type="button" hidden>同时清空正在看与最近打开</button>
+      <button id="clearHistoryBothBtn" class="btn btn-danger-soft" type="button" hidden>预览两项一起清理</button>
       <button id="clearHistoryConfirmBtn" class="btn btn-accent" type="button">确认清理</button>
     </div>
   </dialog>
@@ -6948,6 +7437,17 @@
         serverBase: '',
         serverCodeStale: false,
         serverRestarting: false,
+        programDifference: null,
+        programDiffDismissedSig: '',
+        programDiffToastedSig: '',
+        programDiffLive: null,
+        programDiffLoading: false,
+        programDiffError: '',
+        programDiffOverwriting: false,
+        programDiffOverwriteResult: null,
+        programDiffPendingDirection: '',
+        programDiffOpeningTarget: '',
+        programDiffHighlightOverwrite: false,
         bootstrapLoaded: false,
         lastFocusEl: null,
         // 右侧标注抽屉与新盘纳管向导状态
@@ -7161,7 +7661,52 @@
       const $rescanBtn = document.getElementById('rescanBtn');
       const $restartServerBtn = document.getElementById('restartServerBtn');
       const $trustPlayersBtn = document.getElementById('trustPlayersBtn');
+      const $programDiffBtn = document.getElementById('programDiffBtn');
+      const $programDiffBanner = document.getElementById('programDiffBanner');
+      const $programDiffBannerTitle = document.getElementById('programDiffBannerTitle');
+      const $programDiffBannerDesc = document.getElementById('programDiffBannerDesc');
+      const $programDiffInspectBtn = document.getElementById('programDiffInspectBtn');
+      const $programDiffQuickOverwriteBtn = document.getElementById('programDiffQuickOverwriteBtn');
+      const $programDiffDismissBtn = document.getElementById('programDiffDismissBtn');
+      const $programDiffModal = document.getElementById('programDiffModal');
+      const $programDiffModalBody = document.getElementById('programDiffModalBody');
+      const $programDiffRefreshBtn = document.getElementById('programDiffRefreshBtn');
+      const $programDiffCloseBtn = document.getElementById('programDiffCloseBtn');
+      const $offlineModeStrip = document.getElementById('offlineModeStrip');
+      const $offlineModeStripText = document.getElementById('offlineModeStripText');
       const $themeBtn = document.getElementById('themeBtn');
+      const $moreTools = document.getElementById('topbarMoreBtn');
+      if ($moreTools) {
+        const $tools = document.getElementById('topbarTools');
+        const showTools = open => $moreTools.setAttribute('aria-expanded',String(open));
+        const narrowTopbarMq = (typeof window !== 'undefined' && typeof window.matchMedia === 'function')
+          ? window.matchMedia('(max-width: 1120px)')
+          : null;
+        if (narrowTopbarMq) {
+          const onTopbarBpChange = e => {
+            if (!e.matches && $moreTools.getAttribute('aria-expanded') === 'true') showTools(false);
+          };
+          if (typeof narrowTopbarMq.addEventListener === 'function') narrowTopbarMq.addEventListener('change', onTopbarBpChange);
+          else if (typeof narrowTopbarMq.addListener === 'function') narrowTopbarMq.addListener(onTopbarBpChange);
+        }
+        const isInsideTools = target => Boolean($tools && (target === $tools || (typeof $tools.contains === 'function' && $tools.contains(target))));
+        $moreTools.addEventListener('click',()=>showTools($moreTools.getAttribute('aria-expanded')!=='true'));
+        document.addEventListener('click',e=>{ if (!$moreTools.contains(e.target) && !isInsideTools(e.target)) showTools(false); });
+        document.addEventListener('focusin',e=>{
+          if (!$moreTools.contains(e.target) && !isInsideTools(e.target)) showTools(false);
+        });
+        document.addEventListener('keydown',e=>{
+          if (e.key==='Escape' && $moreTools.getAttribute('aria-expanded')==='true') {
+            if (narrowTopbarMq && !narrowTopbarMq.matches) {
+              showTools(false);
+              return;
+            }
+            showTools(false);
+            $moreTools.focus();
+            e.stopPropagation();
+          }
+        },true);
+      }
       const $themeLabel = document.getElementById('themeLabel');
       const $themeIcon = document.getElementById('themeIcon');
       const $dialog = document.getElementById('detailDialog');
@@ -7586,7 +8131,7 @@
         return false;
       }
 
-      async function clearTrackingHistory(scope, workKeys, customOkMsg) {
+      async function clearTrackingHistory(scope, workKeys, customOkMsg, expectedRevision) {
         const cleanScope = String(scope || '').trim().toLowerCase();
         if (!['recent', 'watching', 'all'].includes(cleanScope)) return { ok: false, affectedCount: 0 };
         if (!state.serverOnline) {
@@ -7598,6 +8143,7 @@
           : null;
         try {
           const payload = { scope: cleanScope };
+          if (expectedRevision) payload.expectedRevision = expectedRevision;
           if (keyList && keyList.length > 0) payload.workKeys = keyList;
           const res = await fetch(state.serverBase + '/api/marks/clear-history', {
             method: 'POST',
@@ -7606,12 +8152,62 @@
           });
           const data = await res.json();
           if (res.ok && data.ok) {
-            if (mangaState && mangaState.pendingSavePayload) {
-              if (!keyList || keyList.includes(mangaState.pendingSavePayload.workKey)) {
+            const isFullClear = !keyList || data.range === 'library' || data.range === 'visible';
+            if (cleanScope !== 'watching') {
+              const targets = new Set(keyList || data.clearedWorkKeys || []);
+              if (isFullClear) {
+                for (const key of booksState.pendingProgress?.keys() || []) targets.add(key);
+              }
+              for (const key of targets) discardBookProgress(key);
+              if (typeof mangaState !== 'undefined' && mangaState?.pendingSavePayload && (isFullClear || targets.has(mangaState.pendingSavePayload.workKey))) {
                 mangaState.pendingSavePayload = null;
               }
             }
             const affected = Array.isArray(data.clearedWorkKeys) ? data.clearedWorkKeys : [];
+            const nowClearMs = Date.now();
+            if (typeof booksState !== 'undefined' && booksState && cleanScope !== 'watching') {
+              booksState.historyClearSeq = (booksState.historyClearSeq || 0) + 1;
+              const clearSeq = booksState.historyClearSeq;
+              booksState.clearedAtSeq ||= new Map();
+              booksState.clearedMarkWatermarks ||= new Map();
+              if (isFullClear) {
+                booksState.globalHistoryClearSeq = clearSeq;
+              }
+              const watermarkKeys = new Set(affected);
+              if (keyList) {
+                for (const k of keyList) watermarkKeys.add(k);
+              }
+              for (const key of watermarkKeys) {
+                const mark = booksState.marks?.[key];
+                const srvMark = (data.marks && typeof data.marks === 'object') ? data.marks[key] : null;
+                const oldTs = Math.max(
+                  Number(mark?.updatedAtMs || 0),
+                  Number(booksState.clearedMarkWatermarks.get(key) || 0)
+                );
+                const srvTs = Number(srvMark?.updatedAtMs || data.clearedAtMs || 0);
+                const nextTs = srvTs > 0 ? Math.max(oldTs + 1, srvTs) : Math.max(oldTs + 1, nowClearMs);
+                booksState.clearedAtSeq.set(key, clearSeq);
+                booksState.clearedMarkWatermarks.set(key, nextTs);
+                if (mark) {
+                  if (cleanScope !== 'recent' && mark.status === 'watching') mark.status = 'unwatched';
+                  mark.openCount = 0;
+                  mark.lastOpenedAtMs = mark.lastTargetRel = mark.lastTargetLabel = null;
+                  mark.lastPosition = mark.lastPosition?.encoding ? { encoding: mark.lastPosition.encoding } : null;
+                  mark.updatedAtMs = nextTs;
+                }
+              }
+            } else if (typeof booksState !== 'undefined' && booksState) {
+              for (const key of affected) {
+                const mark = booksState.marks?.[key];
+                if (!mark) continue;
+                if (cleanScope !== 'recent' && mark.status === 'watching') mark.status = 'unwatched';
+                const srvMark = (data.marks && typeof data.marks === 'object') ? data.marks[key] : null;
+                const srvTs = Number(srvMark?.updatedAtMs || data.clearedAtMs || 0);
+                mark.updatedAtMs = srvTs > 0
+                  ? Math.max(Number(mark.updatedAtMs || 0) + 1, srvTs)
+                  : Math.max(Number(mark.updatedAtMs || 0) + 1, nowClearMs);
+              }
+            }
             if (data.marks && typeof data.marks === 'object') {
               const oldKeys = Object.keys(USER_MARKS);
               for (const k of oldKeys) delete USER_MARKS[k];
@@ -7632,6 +8228,13 @@
               showToast('当前没有可清理的' + scopeLabel + '记录');
             }
             render();
+            if (state.activeCategory === 'literature' && state.literatureView === 'studio' && typeof renderBooksStudio === 'function') {
+              renderBooksStudio();
+            }
+            if (typeof $bkDlg !== 'undefined' && $bkDlg && $bkDlg.open && typeof booksState !== 'undefined' && booksState.detailBookId && typeof findBookById === 'function' && typeof renderBookDetailContent === 'function') {
+              const detBk = findBookById(booksState.detailBookId);
+              if (detBk) renderBookDetailContent(detBk);
+            }
             if (state.drawerWorkKey && !$drawerBackdrop.hidden) {
               renderMarkDrawerContent();
             }
@@ -7728,6 +8331,7 @@
       async function hydrateBootstrap() {
       if(!state.serverBase)return false;
       const version=markGeneration;
+      const requestedVault = state.vaultToken;
         try {
           const res = await fetch(state.serverBase + '/api/bootstrap', {
             method: 'GET',
@@ -7745,8 +8349,9 @@
             applyPlayersStatus(data.players);
           }
           state.serverCodeStale = Boolean(data.codeStale);
+          applyProgramDifferenceState(data.programDifference || null, { allowToast: true, assumeOnline: true });
           updateRestartServerBtn();
-          if (data.vault && typeof data.vault === 'object') {
+          if (requestedVault === state.vaultToken && data.vault && typeof data.vault === 'object') {
             state.vaultEnabled = data.vault.enabled !== false;
             state.vaultHasPassword = Boolean(data.vault.hasPassword);
             if (data.vault.unlocked && state.vaultToken) {
@@ -7754,14 +8359,7 @@
               galleryState.showMature = true;
               fetchVaultCatalog(false);
             } else {
-              if (state.vaultToken) {
-                state.vaultToken = '';
-                saveVaultSessionToken('');
-              }
-              state.vaultUnlocked = false;
-              galleryState.showMature = false;
-              state.vaultData = null;
-              syncVaultRegistries(null);
+              if (state.vaultToken || state.vaultUnlocked || state.vaultData) await applyVaultLockedLocally(false);
             }
           }
         if(markGeneration===version&&data.marks&&typeof data.marks==='object'){
@@ -8212,7 +8810,9 @@
         $modePillText.textContent = online
           ? '直开服务在线'
           : (PORTAL_META.isMirror ? '本机离线快照' : '纯离线浏览');
+        if (typeof syncOfflineModeStrip === 'function') syncOfflineModeStrip();
         $rescanBtn.style.display = online ? 'inline-flex' : 'none';
+        if (typeof updateProgramDiffUi === 'function') updateProgramDiffUi();
         updateRestartServerBtn();
         updateTrustPlayersBtn();
         if (changed) {
@@ -8224,19 +8824,45 @@
           if (online && state.browseRootId && !state.browseData && !state.browseLoading) {
             fetchLiveBrowse();
           }
+          // 本机服务重启重连恢复在线后，自动补发滞留在内存中的未确认阅读进度
+          if (online && typeof retryPendingBookProgress === 'function') {
+            retryPendingBookProgress(false);
+          }
+        }
+      }
+
+      // SSE 握手确认后立即擦除地址栏中一次性的 ?launch=<uuid>，保留其余查询参数与 hash
+      function stripLaunchParamFromUrl() {
+        try {
+          if (typeof location === 'undefined' || typeof history === 'undefined' || typeof history.replaceState !== 'function') return false;
+          const url = new URL(location.href);
+          if (!url.searchParams.has('launch')) return false;
+          url.searchParams.delete('launch');
+          const cleanUrl = url.pathname + (url.search || '') + (url.hash || '');
+          history.replaceState(history.state, '', cleanUrl);
+          return true;
+        } catch (e) {
+          return false;
         }
       }
 
       function connectSessionStream(base) {
         if (sessionSource || typeof EventSource === 'undefined') return;
         try {
-          sessionSource = new EventSource(base + '/api/session');
-          sessionSource.onopen = () => {
-          if(state.bootstrapLoaded)setServerOnline(true,base);
+          const launchId = new URLSearchParams(location.search).get('launch');
+          const hasLaunch = Boolean(launchId && /^[0-9a-f-]{36}$/i.test(launchId));
+          const suffix = hasLaunch ? '?launch=' + launchId : '';
+          const es = new EventSource(base + '/api/session' + suffix);
+          sessionSource = es;
+          es.onopen = () => {
+            if (hasLaunch) stripLaunchParamFromUrl();
+            if (state.bootstrapLoaded) setServerOnline(true, base);
           };
-          sessionSource.onerror = () => {
-          state.bootstrapLoaded=false;sessionSource?.close();sessionSource=null;
-          setServerOnline(false,base);
+          es.onerror = () => {
+            if (sessionSource === es) sessionSource = null;
+            state.bootstrapLoaded = false;
+            try { es.close(); } catch (e) {}
+            setServerOnline(false, base);
           };
         } catch (e) {}
       }
@@ -8269,8 +8895,74 @@
       let lastProbeAt = 0;
       let lastCodeStaleCheckAt = 0;
 
+      function isCompactTopbarViewport() {
+        try {
+          return Boolean(typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1120px)').matches);
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function syncOfflineModeStrip() {
+        if (!$offlineModeStrip) return;
+        const offline = !state.serverOnline;
+        $offlineModeStrip.hidden = !offline;
+        if ($offlineModeStripText && offline) {
+          const prefix = PORTAL_META && PORTAL_META.isMirror ? '本机离线快照（只读）' : '纯离线快照（只读）';
+          $offlineModeStripText.textContent = prefix + ' · 进度截至快照生成时，打开本机版可直开文件并保存新进度';
+        }
+      }
+
+      function hasProgramDifference(diff) {
+        if (!diff || typeof diff !== 'object') return false;
+        return Boolean(
+          diff.different ||
+          diff.hasRuntimeDiff ||
+          diff.templateIncompatible ||
+          diff.scripts ||
+          diff.template ||
+          diff.vendor
+        );
+      }
+
+      function getProgramDiffSignature(diff) {
+        if (!hasProgramDifference(diff)) return '';
+        if (typeof diff.signature === 'string' && diff.signature.trim()) return diff.signature.trim();
+        const flags = [
+          diff.scripts ? 's' : '',
+          diff.template ? 't' : '',
+          diff.vendor ? 'v' : '',
+          diff.templateIncompatible ? 'x' : ''
+        ].filter(Boolean).join(',');
+        return 'legacy:' + (flags || 'diff') + ':' + String(diff.localCodeId || '') + ':' + String(diff.peerCodeId || '');
+      }
+
+      function syncTopbarMoreAlert() {
+        if (!$moreTools) return;
+        const isBtnVisible = ($el) => Boolean($el && !$el.hidden && (!$el.style || $el.style.display !== 'none'));
+        const alerts = [];
+        if (isBtnVisible($programDiffBtn)) alerts.push('程序版本差异');
+        if (isBtnVisible($restartServerBtn)) alerts.push('重启新版服务');
+        if (isBtnVisible($trustPlayersBtn)) alerts.push('信任新版播放器');
+        const hasAlert = alerts.length > 0;
+        if ($moreTools.classList) $moreTools.classList.toggle('has-alert', hasAlert);
+        if ($moreTools.dataset) $moreTools.dataset.alertCount = String(alerts.length);
+        const label = hasAlert
+          ? ('更多操作（有高优先级提醒：' + alerts.join(' / ') + '）')
+          : '更多操作';
+        if (typeof $moreTools.setAttribute === 'function') {
+          $moreTools.setAttribute('aria-label', label);
+          $moreTools.setAttribute('title', label);
+        } else {
+          $moreTools.title = label;
+        }
+      }
+
       function updateRestartServerBtn() {
-        if (!$restartServerBtn) return;
+        if (!$restartServerBtn) {
+          if (typeof syncTopbarMoreAlert === 'function') syncTopbarMoreAlert();
+          return;
+        }
         const show = Boolean(state.serverOnline && state.serverCodeStale);
         $restartServerBtn.style.display = show ? 'inline-flex' : 'none';
         if (!state.serverRestarting) {
@@ -8278,6 +8970,7 @@
           const lbl = $restartServerBtn.querySelector('span');
           if (lbl) lbl.textContent = '重启新版服务';
         }
+        if (typeof syncTopbarMoreAlert === 'function') syncTopbarMoreAlert();
       }
 
       async function checkServerCodeStaleOnFocus() {
@@ -8297,82 +8990,657 @@
             state.serverCodeStale = hd.codeStale;
             updateRestartServerBtn();
             if (becameStale) {
-              showToast('检测到门户后台程序已更新，点击右上角「重启新版服务」立即生效');
+              showToast(
+                isCompactTopbarViewport()
+                  ? '检测到门户后台程序已更新，点击右上角「更多（红点）」中的「重启新版服务」立即生效'
+                  : '检测到门户后台程序已更新，点击右上角「重启新版服务」立即生效'
+              );
             }
+          }
+          if (hd && Object.prototype.hasOwnProperty.call(hd, 'programDifference')) {
+            applyProgramDifferenceState(hd.programDifference || null, { allowToast: true });
           }
         } catch (e) {}
       }
 
-      if ($restartServerBtn) {
-        $restartServerBtn.addEventListener('click', async () => {
-          if (!state.serverOnline || !state.serverBase || state.serverRestarting) return;
-          state.serverRestarting = true;
+      async function triggerServerHotRestart() {
+        if (!state.serverOnline || !state.serverBase || state.serverRestarting) return false;
+        state.serverRestarting = true;
+        if ($restartServerBtn) {
           $restartServerBtn.disabled = true;
           const lbl = $restartServerBtn.querySelector('span');
           if (lbl) lbl.textContent = '正在重启服务…';
-          try {
-            const res = await fetch(state.serverBase + '/api/system/restart-if-stale', {
-              method: 'POST',
-              mode: 'cors',
-              headers: apiHeaders(true),
-              body: '{}'
-            });
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok || !data.ok) {
-              if (res.status === 409 && data && data.stale === false) {
-                state.serverCodeStale = false;
-                updateRestartServerBtn();
-              }
-              showToast(data.error || '当前无法重启后台服务，请稍后重试');
-              state.serverRestarting = false;
+        }
+        if ($programDiffModal && $programDiffModal.open) renderProgramDiffModalBody();
+        try {
+          const res = await fetch(state.serverBase + '/api/system/restart-if-stale', {
+            method: 'POST',
+            mode: 'cors',
+            headers: apiHeaders(true),
+            body: '{}'
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok) {
+            if (res.status === 409 && data && data.stale === false) {
+              state.serverCodeStale = false;
               updateRestartServerBtn();
-              return;
             }
-            showToast('后台服务正在无缝切换为新版，马上自动刷新…');
-            const deadline = Date.now() + 12000;
-            await new Promise((r) => setTimeout(r, 350));
-            while (Date.now() < deadline) {
-              try {
-                const probe = await fetch(state.serverBase + '/api/health', {
-                  method: 'GET',
-                  cache: 'no-store'
-                });
-                if (probe.ok) {
-                  location.reload();
-                  return;
-                }
-              } catch (e) {}
-              await new Promise((r) => setTimeout(r, 250));
-            }
-            showToast('新版服务启动耗时较长，请稍后手动按 F5 刷新页面');
-          } catch (e) {
-            showToast('重启请求发送失败，请重试或重新点击桌面门户入口');
-          } finally {
-            state.serverRestarting = false;
+            showToast(data.error || '当前无法重启后台服务，请稍后重试');
+            return false;
+          }
+          showToast('后台服务正在无缝切换为新版，马上自动刷新…');
+          const deadline = Date.now() + 12000;
+          await new Promise((r) => setTimeout(r, 350));
+          while (Date.now() < deadline) {
+            try {
+              const probe = await fetch(state.serverBase + '/api/health', {
+                method: 'GET',
+                cache: 'no-store'
+              });
+              if (probe.ok) {
+                location.reload();
+                return true;
+              }
+            } catch (e) {}
+            await new Promise((r) => setTimeout(r, 250));
+          }
+          showToast('新版服务启动耗时较长，请稍后手动按 F5 刷新页面');
+          return true;
+        } catch (e) {
+          showToast('重启请求发送失败，请重试或重新点击桌面门户入口');
+          return false;
+        } finally {
+          state.serverRestarting = false;
+          updateRestartServerBtn();
+          if ($programDiffModal && $programDiffModal.open) renderProgramDiffModalBody();
+        }
+      }
+
+      if ($restartServerBtn) {
+        $restartServerBtn.addEventListener('click', () => {
+          triggerServerHotRestart();
+        });
+      }
+
+      function formatProgramDiffTime(ms) {
+        const n = Number(ms);
+        if (!Number.isFinite(n) || n <= 0) return '—';
+        const d = new Date(n);
+        const pad = (v) => String(v).padStart(2, '0');
+        return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+      }
+
+      function getProgramDiffCategoryLabel(cat) {
+        if (cat === 'script') return '脚本';
+        if (cat === 'template') return '模板';
+        if (cat === 'vendor') return '运行库';
+        return '核心文件';
+      }
+
+      function getProgramDiffStatusMeta(status) {
+        if (status === 'peer_newer') return { label: '主盘较新', cls: 'is-peer-newer' };
+        if (status === 'local_newer') return { label: '本机较新', cls: 'is-local-newer' };
+        if (status === 'only_in_peer') return { label: '仅主盘有', cls: 'is-only-peer' };
+        if (status === 'only_in_local') return { label: '仅本机有', cls: 'is-only-local' };
+        return { label: '内容不同', cls: 'is-modified' };
+      }
+
+      function buildProgramDiffBannerCopy(diff) {
+        const total = Number(diff && diff.counts && diff.counts.total) || (Array.isArray(diff && diff.diffs) ? diff.diffs.length : 0);
+        let title = '移动主盘与本机常驻程序存在核心文件差异，未自动覆盖';
+        if (total > 0 && diff && diff.templateIncompatible) {
+          title = '移动主盘与本机常驻程序存在 ' + total + ' 个核心文件差异（且主盘模板契约不兼容），未自动覆盖';
+        } else if (total > 0) {
+          title = '移动主盘与本机常驻程序存在 ' + total + ' 个核心文件差异，未自动覆盖';
+        } else if (diff && diff.templateIncompatible) {
+          title = '移动主盘模板契约与本机不兼容，已跳过自动回写离线页';
+        } else if (diff) {
+          const parts = [diff.scripts && '程序脚本', diff.template && '门户模板', diff.vendor && '运行库'].filter(Boolean);
+          if (parts.length > 0) {
+            title = '移动主盘与本机常驻程序存在差异（' + parts.join(' / ') + '），未自动覆盖';
+          }
+        }
+        const desc = (diff && typeof diff.summary === 'string' && diff.summary.trim())
+          ? diff.summary.trim()
+          : '已保留双方各自修改；你可以查看具体差异文件并定位核对，或自动备份旧版后一键覆写同步。';
+        return { title, desc };
+      }
+
+      function updateProgramDiffUi() {
+        const diff = state.programDifference;
+        const active = Boolean(state.serverOnline && hasProgramDifference(diff));
+        const sig = active ? getProgramDiffSignature(diff) : '';
+        if ($programDiffBtn) {
+          $programDiffBtn.style.display = active ? 'inline-flex' : 'none';
+          const cnt = Number(diff && diff.counts && diff.counts.total) || 0;
+          const btnSpan = $programDiffBtn.querySelector ? $programDiffBtn.querySelector('span:last-child') : null;
+          if (btnSpan) btnSpan.textContent = cnt > 0 ? ('程序差异 (' + cnt + ')') : '程序差异';
+        }
+        if ($programDiffBanner) {
+          const showBanner = Boolean(active && state.programDiffDismissedSig !== sig);
+          $programDiffBanner.hidden = !showBanner;
+          if (showBanner) {
+            const copy = buildProgramDiffBannerCopy(diff);
+            if ($programDiffBannerTitle) $programDiffBannerTitle.textContent = copy.title;
+            if ($programDiffBannerDesc) $programDiffBannerDesc.textContent = copy.desc;
+          }
+        }
+        syncTopbarMoreAlert();
+        if (typeof $settingsDlg !== 'undefined' && $settingsDlg && $settingsDlg.open && typeof syncPortalSettingsUi === 'function') {
+          syncPortalSettingsUi();
+        }
+      }
+
+      function applyProgramDifferenceState(nextDiff, opts) {
+        const allowToast = !opts || opts.allowToast !== false;
+        const effectiveOnline = Boolean(state.serverOnline || (opts && opts.assumeOnline));
+        const normalized = (nextDiff && typeof nextDiff === 'object') ? nextDiff : null;
+        state.programDifference = normalized;
+        const hasDiff = hasProgramDifference(normalized);
+        const sig = getProgramDiffSignature(normalized);
+        if (!hasDiff) {
+          state.programDiffDismissedSig = '';
+          state.programDiffToastedSig = '';
+        } else if (state.programDiffDismissedSig && state.programDiffDismissedSig !== sig) {
+          state.programDiffDismissedSig = '';
+        }
+        updateProgramDiffUi();
+        if (allowToast && effectiveOnline && hasDiff && sig && state.programDiffToastedSig !== sig) {
+          state.programDiffToastedSig = sig;
+          showToast(
+            isCompactTopbarViewport()
+              ? '发现移动主盘与本机程序存在差异（未自动覆盖），请点击顶部提醒条或右上角「更多（红点）」→「程序差异」查看与一键覆写。'
+              : '发现移动主盘与本机程序存在差异（未自动覆盖），请点击顶部提醒条或右上角「程序差异」查看详情与一键覆写。'
+          );
+        }
+      }
+
+      let programDiffCloseOpts = null;
+      let programDiffFetchSeq = 0;
+
+      async function fetchProgramDifferenceLive() {
+        if (!state.serverOnline || !state.serverBase) {
+          state.programDiffLoading = false;
+          state.programDiffError = '当前为离线只读模式，启动本机服务后才能实时检查程序差异。';
+          renderProgramDiffModalBody();
+          return null;
+        }
+        const seq = ++programDiffFetchSeq;
+        state.programDiffLoading = true;
+        state.programDiffError = '';
+        if ($programDiffRefreshBtn) $programDiffRefreshBtn.disabled = true;
+        renderProgramDiffModalBody();
+        try {
+          const res = await fetch(state.serverBase + '/api/program/difference', {
+            method: 'GET',
+            mode: 'cors',
+            headers: apiHeaders(false),
+            cache: 'no-store'
+          });
+          const data = await res.json().catch(() => ({}));
+          if (seq !== programDiffFetchSeq) return null;
+          if (!res.ok || !data || !data.ok) {
+            state.programDiffError = (data && data.error) || '获取实时程序差异失败，请稍后重试。';
+            return null;
+          }
+          state.programDiffLive = {
+            online: Boolean(data.online),
+            message: typeof data.message === 'string' ? data.message : '',
+            programDifference: data.programDifference || null
+          };
+          if (data.online) {
+            applyProgramDifferenceState(data.programDifference || null, { allowToast: false });
+          } else if (data.programDifference && !state.programDifference) {
+            applyProgramDifferenceState(data.programDifference, { allowToast: false });
+          }
+          return state.programDiffLive;
+        } catch (e) {
+          if (seq === programDiffFetchSeq) {
+            state.programDiffError = '无法连接本机服务获取最新文件对比，请检查服务状态后重试。';
+          }
+          return null;
+        } finally {
+          if (seq === programDiffFetchSeq) {
+            state.programDiffLoading = false;
+            if ($programDiffRefreshBtn) $programDiffRefreshBtn.disabled = false;
+            renderProgramDiffModalBody();
+          }
+        }
+      }
+
+      function renderProgramDiffModalBody() {
+        if (!$programDiffModalBody) return;
+        const live = state.programDiffLive;
+        const isOnlinePeer = live ? Boolean(live.online) : true;
+        const diff = (live && live.programDifference) || state.programDifference || null;
+        const hasDiff = hasProgramDifference(diff);
+        const blocks = [];
+
+        if (state.programDiffLoading) {
+          blocks.push('<div class="prog-diff-callout">正在实时扫描移动主盘与本机常驻核心程序文件，请稍候…</div>');
+        }
+        if (state.programDiffError) {
+          blocks.push('<div class="prog-diff-callout is-danger"><strong>实时检查未完成：</strong>' + esc(state.programDiffError) + '</div>');
+        }
+        if (live && !live.online) {
+          blocks.push(
+            '<div class="prog-diff-callout is-warn">' +
+              '<strong>插上主盘后可查看实时文件对比</strong><br>' +
+              esc(live.message || '移动主盘当前未连接，请插上主盘后点击右上角「刷新对比」查看最新差异。') +
+              (diff ? '<div style="margin-top:4px;font-size:12px;">以下暂展示上次连接主盘时缓存的差异摘要：</div>' : '') +
+            '</div>'
+          );
+        }
+
+        const ovRes = state.programDiffOverwriteResult;
+        if (ovRes && ovRes.ok) {
+          const dirLabel = ovRes.direction === 'local_to_peer' ? '已以本机覆盖移动主盘' : '已以移动主盘覆盖本机';
+          const updatedList = Array.isArray(ovRes.updatedFiles) ? ovRes.updatedFiles : [];
+          const removedList = Array.isArray(ovRes.removedFiles) ? ovRes.removedFiles : [];
+          const unchangedCount = Number(ovRes.unchangedCount) || 0;
+          const needHotRestart = ovRes.direction === 'peer_to_local' && Boolean(ovRes.codeStale || state.serverCodeStale);
+          const needPageReload = ovRes.direction === 'peer_to_local' && !needHotRestart;
+          blocks.push(
+            '<div class="prog-diff-result-card" id="programDiffOverwriteResultCard">' +
+              '<div><strong>' + esc(dirLabel) + '，核心运行时已完成安全同步</strong></div>' +
+              '<div class="t-num">本次更新 <strong>' + updatedList.length + '</strong> 个核心文件' +
+                (removedList.length > 0 ? ('，清理冗余旧白名单文件 <strong>' + removedList.length + '</strong> 个') : '') +
+                (unchangedCount > 0 ? ('，另有 ' + unchangedCount + ' 个文件本已一致未改动') : '') +
+              '。</div>' +
+              (ovRes.backupDir
+                ? '<div class="prog-diff-backup-row">' +
+                    '<span style="font-size:12px;color:var(--ink-2);font-weight:600;">旧版自动备份目录：</span>' +
+                    '<code class="prog-diff-backup-path" id="programDiffBackupDirText">' + esc(ovRes.backupDir) + '</code>' +
+                    '<button class="btn btn-mini" type="button" data-prog-copy-backup="1">复制备份路径</button>' +
+                  '</div>'
+                : '<div style="font-size:12px;color:var(--ink-2);">本次无旧文件被覆盖，未生成额外备份目录。</div>') +
+              '<div class="prog-diff-overwrite-actions">' +
+                (needHotRestart
+                  ? '<button class="btn btn-accent" type="button" id="programDiffRestartBtn" data-prog-restart-now="1"' + (state.serverRestarting ? ' disabled' : '') + '>' +
+                      (state.serverRestarting ? '正在热重启服务…' : '立即热重启使新版生效') +
+                    '</button>'
+                  : (needPageReload
+                    ? '<button class="btn btn-accent" type="button" id="programDiffReloadBtn" data-prog-reload-now="1">立即刷新页面载入新版</button>'
+                    : '<span style="font-size:12px;color:var(--ok);">移动主盘核心程序已更新完成，本机无需重启。</span>')) +
+              '</div>' +
+            '</div>'
+          );
+        }
+
+        if (live && live.online && !hasDiff && !state.programDiffLoading) {
+          blocks.push(
+            '<div class="prog-diff-callout is-ok">' +
+              '<strong>双端核心程序已完全一致</strong><br>' +
+              '本机常驻端与移动主盘的核心脚本、页面模板及运行库已对齐，无需执行覆盖。' +
+            '</div>'
+          );
+        }
+
+        if (diff && diff.templateIncompatible) {
+          const tc = diff.templateCompatibility || {};
+          let tcDetail = '主盘模板契约状态异常，本机已自动跳过回写主盘离线页，以免用旧模板覆盖主盘新版离线页。';
+          if (tc.reason === 'template-schema-newer') {
+            tcDetail = '主盘模板契约版本（v' + esc(tc.schemaVersion) + '）高于本机程序支持的上限（v' + esc(tc.supportedSchema) + '），本机已安全跳过回写主盘离线页。推荐先执行「一键以主盘覆盖本机」并热重启，升级本机运行环境后再同步。';
+          } else if (tc.reason === 'template-missing') {
+            tcDetail = '主盘缺少 template/portal.html 核心模板文件，本机已跳过回写主盘离线页。请先核对主盘目录或以本机覆盖补齐主盘核心模板。';
+          } else if (tc.reason === 'template-schema-invalid' || tc.reason === 'template-not-regular-file') {
+            tcDetail = '主盘模板契约标记异常或文件类型不受信任（' + esc(tc.reason) + '），本机已跳过回写主盘离线页，请打开双端目录人工核对。';
+          }
+          blocks.push(
+            '<div class="prog-diff-callout is-danger" id="programDiffTemplateCompatWarn">' +
+              '<strong>模板契约不兼容警示（已跳过回写离线页）</strong><br>' +
+              tcDetail +
+            '</div>'
+          );
+        }
+
+        if (diff && hasDiff) {
+          const summaryText = (diff.summary && String(diff.summary).trim()) || '检测到移动主盘与本机常驻端的核心程序文件不一致。';
+          const reasonText = (diff.reasonText && String(diff.reasonText).trim()) || '为防止静默覆盖掉你在任意一端手工调整过的程序或模板，常规同步默认只合并馆藏数据并保留双端各自程序文件。';
+          const impactText = (diff.impactText && String(diff.impactText).trim()) || '日常浏览与数据同步仍可继续，但本机与移动主盘的界面功能、修复补丁或离线页版本可能不一致。';
+          const recommendationText = (diff.recommendation && String(diff.recommendation).trim()) || '若你刚更新了移动主盘，推荐点击下方「一键以主盘覆盖本机」并热重启；若仅在本机改过程序，请核对文件后选择「以本机覆盖主盘」。';
+          blocks.push(
+            '<div class="prog-diff-explain-grid">' +
+              '<div class="prog-diff-explain-card"><h4>发生了什么</h4><p>' + esc(summaryText) + '</p></div>' +
+              '<div class="prog-diff-explain-card"><h4>为什么没有自动覆盖</h4><p>' + esc(reasonText) + '</p></div>' +
+              '<div class="prog-diff-explain-card"><h4>不处理会有什么影响</h4><p>' + esc(impactText) + '</p></div>' +
+              '<div class="prog-diff-explain-card"><h4>推荐怎么处理</h4><p>' + esc(recommendationText) + '</p></div>' +
+            '</div>'
+          );
+
+          const counts = diff.counts || {};
+          const diffItems = Array.isArray(diff.diffs) ? diff.diffs : [];
+          const chips = [];
+          if (counts.total || diffItems.length) chips.push('共 ' + (counts.total || diffItems.length) + ' 个文件');
+          if (counts.peerNewer) chips.push('主盘较新 ' + counts.peerNewer);
+          if (counts.localNewer) chips.push('本机较新 ' + counts.localNewer);
+          if (counts.modified) chips.push('内容不同 ' + counts.modified);
+          if (counts.onlyInPeer) chips.push('仅主盘有 ' + counts.onlyInPeer);
+          if (counts.onlyInLocal) chips.push('仅本机有 ' + counts.onlyInLocal);
+
+          const rowsHtml = diffItems.map((it) => {
+            const st = getProgramDiffStatusMeta(it.status);
+            const catLbl = getProgramDiffCategoryLabel(it.category);
+            const peerMeta = it.peerSize != null
+              ? (formatBytes(it.peerSize) + '<span class="prog-diff-meta-sub">' + esc(formatProgramDiffTime(it.peerMtimeMs)) + '</span>')
+              : '<span class="prog-diff-meta-sub">不存在</span>';
+            const localMeta = it.localSize != null
+              ? (formatBytes(it.localSize) + '<span class="prog-diff-meta-sub">' + esc(formatProgramDiffTime(it.localMtimeMs)) + '</span>')
+              : '<span class="prog-diff-meta-sub">不存在</span>';
+            return (
+              '<tr>' +
+                '<td><span class="prog-diff-path">' + esc(it.relPath) + '</span></td>' +
+                '<td><span class="prog-diff-tag">' + esc(catLbl) + '</span></td>' +
+                '<td><span class="prog-diff-tag ' + st.cls + '">' + esc(st.label) + '</span></td>' +
+                '<td class="prog-diff-meta-cell t-num">' + peerMeta + '</td>' +
+                '<td class="prog-diff-meta-cell t-num">' + localMeta + '</td>' +
+              '</tr>'
+            );
+          }).join('');
+
+          blocks.push(
+            '<div class="prog-diff-section">' +
+              '<div class="prog-diff-section-head">' +
+                '<span class="prog-diff-section-title">具体差异文件定位表</span>' +
+                '<div class="prog-diff-chips">' + chips.map((c) => '<span class="prog-diff-chip t-num">' + esc(c) + '</span>').join('') + '</div>' +
+              '</div>' +
+              (diffItems.length > 0
+                ? '<div class="prog-diff-table-wrap"><table class="prog-diff-table"><thead><tr>' +
+                    '<th>相对路径</th><th>分类</th><th>差异状态</th><th>移动主盘</th><th>本机常驻端</th>' +
+                  '</tr></thead><tbody>' + rowsHtml + '</tbody></table></div>'
+                : '<div class="prog-diff-callout">当前缓存摘要未包含逐文件明细；请确保移动主盘已连接后点击右上角「刷新对比」。</div>') +
+            '</div>'
+          );
+        }
+
+        const peerRoot = (diff && diff.peerRoot) || '';
+        const localRoot = (diff && diff.localRoot) || '';
+        const canOpenPeer = Boolean(state.serverOnline && isOnlinePeer && !state.programDiffOpeningTarget);
+        const canOpenLocal = Boolean(state.serverOnline && !state.programDiffOpeningTarget);
+        blocks.push(
+          '<div class="prog-diff-section">' +
+            '<div class="prog-diff-section-head"><span class="prog-diff-section-title">双端程序目录快速定位</span></div>' +
+            '<div class="prog-diff-dirs">' +
+              '<div class="prog-diff-dir-card">' +
+                '<div class="prog-diff-dir-label">移动主盘门户目录</div>' +
+                '<div class="prog-diff-dir-path">' + esc(peerRoot || (isOnlinePeer ? '等待刷新实时路径…' : '移动主盘当前未连接')) + '</div>' +
+                '<div><button class="btn btn-mini" type="button" data-prog-open-dir="peer"' + (canOpenPeer ? '' : ' disabled') + '>' +
+                  (state.programDiffOpeningTarget === 'peer' ? '正在打开主盘目录…' : '打开主盘程序目录') +
+                '</button></div>' +
+              '</div>' +
+              '<div class="prog-diff-dir-card">' +
+                '<div class="prog-diff-dir-label">本机常驻门户目录</div>' +
+                '<div class="prog-diff-dir-path">' + esc(localRoot || '当前运行中的本机常驻目录') + '</div>' +
+                '<div><button class="btn btn-mini" type="button" data-prog-open-dir="local"' + (canOpenLocal ? '' : ' disabled') + '>' +
+                  (state.programDiffOpeningTarget === 'local' ? '正在打开本机目录…' : '打开本机程序目录') +
+                '</button></div>' +
+              '</div>' +
+            '</div>' +
+          '</div>'
+        );
+
+        const canOverwrite = Boolean(state.serverOnline && isOnlinePeer && !state.programDiffLoading && !state.programDiffOverwriting && !state.serverRestarting);
+        const pendingDir = state.programDiffPendingDirection;
+        const diffCountNum = Number(diff && diff.counts && diff.counts.total) || (Array.isArray(diff && diff.diffs) ? diff.diffs.length : 0);
+        const confirmHtml = pendingDir
+          ? '<div class="prog-diff-confirm-bar" id="programDiffConfirmBar">' +
+              '<div><strong>' + (pendingDir === 'peer_to_local' ? '确认以「移动主盘」覆盖「本机常驻端」？' : '谨慎确认：以「本机常驻端」覆盖「移动主盘」？') + '</strong><br>' +
+              (pendingDir === 'peer_to_local'
+                ? '将用移动主盘核心运行时覆盖本机' + (diffCountNum > 0 ? ('（涉及约 ' + diffCountNum + ' 个差异文件）') : '') + '，覆盖前会自动把本机旧版完整备份至本机 backups 目录；绝不触碰 config.json、data/ 与 runtime/。'
+                : '将用本机核心运行时覆盖移动主盘' + (diffCountNum > 0 ? ('（涉及约 ' + diffCountNum + ' 个差异文件）') : '') + '，覆盖前会自动把主盘旧版完整备份至主盘 backups 目录；仅建议在明确以本机修改为准时执行。') +
+              '</div>' +
+              '<div class="prog-diff-overwrite-actions">' +
+                '<button class="btn ' + (pendingDir === 'peer_to_local' ? 'btn-accent' : 'btn-danger-soft') + '" type="button" data-prog-overwrite-confirm="' + pendingDir + '"' + (canOverwrite ? '' : ' disabled') + '>' +
+                  (state.programDiffOverwriting ? '正在备份并安全覆写…' : '确认立即覆写') +
+                '</button>' +
+                '<button class="btn btn-ghost" type="button" data-prog-overwrite-cancel="1"' + (state.programDiffOverwriting ? ' disabled' : '') + '>取消</button>' +
+              '</div>' +
+            '</div>'
+          : '';
+
+        blocks.push(
+          '<div class="prog-diff-overwrite-box' + (state.programDiffHighlightOverwrite ? ' is-highlight' : '') + '" id="programDiffOverwriteSection">' +
+            '<div class="prog-diff-section-head"><span class="prog-diff-section-title">一键安全覆写同步（核心运行时白名单）</span></div>' +
+            '<p class="prog-diff-overwrite-note">仅覆写核心运行时白名单（<code>scripts/</code> 核心运行时、<code>template/</code>、<code>vendor/</code>），<strong>绝不改动</strong> <code>config.json</code>、<code>data/</code> 馆藏数据库、<code>runtime/</code> 或维护脚本；覆写前自动完整备份目标端被替换的旧版文件。' +
+              (!isOnlinePeer ? ' <strong>当前移动主盘未连接，插上主盘并刷新对比后即可启用一键覆写。</strong>' : '') +
+            '</p>' +
+            '<div class="prog-diff-overwrite-actions">' +
+              '<button class="btn btn-accent" type="button" id="programDiffOverwriteP2LBtn" data-prog-overwrite-pick="peer_to_local"' + (canOverwrite ? '' : ' disabled') + '>' +
+                (state.programDiffOverwriting && pendingDir === 'peer_to_local' ? '正在以主盘覆盖本机…' : '一键以主盘覆盖本机（自动备份旧版）') +
+              '</button>' +
+              '<button class="btn btn-danger-soft" type="button" id="programDiffOverwriteL2PBtn" data-prog-overwrite-pick="local_to_peer"' + (canOverwrite ? '' : ' disabled') + '>' +
+                (state.programDiffOverwriting && pendingDir === 'local_to_peer' ? '正在以本机覆盖主盘…' : '以本机覆盖主盘（自动备份旧版）') +
+              '</button>' +
+            '</div>' +
+            confirmHtml +
+          '</div>'
+        );
+
+        $programDiffModalBody.innerHTML = blocks.join('');
+      }
+
+      function openProgramDiffModal(opts) {
+        if (!$programDiffModal) return;
+        if ($moreTools && $moreTools.getAttribute && $moreTools.getAttribute('aria-expanded') === 'true') {
+          $moreTools.setAttribute('aria-expanded', 'false');
+        }
+        state.programDiffPendingDirection = '';
+        state.programDiffError = '';
+        state.programDiffOverwriteResult = null;
+        state.programDiffHighlightOverwrite = Boolean(opts && opts.focusSection === 'overwrite');
+        renderProgramDiffModalBody();
+        if (!$programDiffModal.open) {
+          $programDiffModal.showModal();
+          if (typeof pushOverlayLayer === 'function') {
+            pushOverlayLayer('program-diff-modal', (o) => closeProgramDiffModal(o));
+          }
+        }
+        if (state.programDiffHighlightOverwrite) {
+          const ovEl = $programDiffModalBody && $programDiffModalBody.querySelector ? $programDiffModalBody.querySelector('#programDiffOverwriteSection') : null;
+          if (ovEl && typeof ovEl.scrollIntoView === 'function') {
+            try { ovEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+          }
+        }
+        fetchProgramDifferenceLive();
+      }
+
+      function closeProgramDiffModal(opts) {
+        if (!$programDiffModal || !$programDiffModal.open) {
+          if (typeof popOverlayLayer === 'function') popOverlayLayer('program-diff-modal', opts);
+          return;
+        }
+        programDiffCloseOpts = (opts && typeof opts === 'object') ? opts : null;
+        $programDiffModal.close();
+      }
+
+      async function openProgramDir(target) {
+        if (target !== 'peer' && target !== 'local') return false;
+        if (!state.serverOnline || !state.serverBase || state.programDiffOpeningTarget) return false;
+        state.programDiffOpeningTarget = target;
+        renderProgramDiffModalBody();
+        try {
+          const res = await fetch(state.serverBase + '/api/program/open-dir', {
+            method: 'POST',
+            mode: 'cors',
+            headers: apiHeaders(true),
+            body: JSON.stringify({ target })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data || !data.ok) {
+            showToast((data && data.error) || '打开程序目录失败，请确认磁盘连接状态');
+            return false;
+          }
+          showToast('已在资源管理器打开' + (target === 'peer' ? '移动主盘' : '本机常驻') + '目录：' + (data.dir || ''));
+          return true;
+        } catch (e) {
+          showToast('打开程序目录请求失败，请检查本机服务连接');
+          return false;
+        } finally {
+          state.programDiffOpeningTarget = '';
+          if ($programDiffModal && $programDiffModal.open) renderProgramDiffModalBody();
+        }
+      }
+
+      async function executeProgramOverwrite(direction) {
+        if (direction !== 'peer_to_local' && direction !== 'local_to_peer') return null;
+        if (!state.serverOnline || !state.serverBase || state.programDiffOverwriting) return null;
+        state.programDiffOverwriting = true;
+        state.programDiffError = '';
+        renderProgramDiffModalBody();
+        try {
+          const res = await fetch(state.serverBase + '/api/program/sync-overwrite', {
+            method: 'POST',
+            mode: 'cors',
+            headers: apiHeaders(true),
+            body: JSON.stringify({ direction })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data || !data.ok) {
+            const msg = (data && data.error) || '程序安全覆写未完成，请稍后重试';
+            state.programDiffError = msg;
+            showToast(msg);
+            return null;
+          }
+          state.programDiffOverwriteResult = data;
+          state.programDiffPendingDirection = '';
+          state.programDiffHighlightOverwrite = false;
+          if (typeof data.codeStale === 'boolean') {
+            state.serverCodeStale = data.codeStale;
             updateRestartServerBtn();
+          }
+          if (Object.prototype.hasOwnProperty.call(data, 'programDifference')) {
+            state.programDiffLive = {
+              online: true,
+              message: '',
+              programDifference: data.programDifference || null
+            };
+            applyProgramDifferenceState(data.programDifference || null, { allowToast: false });
+          }
+          const updatedCount = Array.isArray(data.updatedFiles) ? data.updatedFiles.length : 0;
+          showToast(
+            (direction === 'peer_to_local' ? '已以主盘安全覆盖本机' : '已以本机安全覆盖主盘') +
+            '（更新 ' + updatedCount + ' 个文件' + (data.backupDir ? '，旧版已自动备份' : '') + '）'
+          );
+          return data;
+        } catch (e) {
+          state.programDiffError = '程序覆写请求发送失败，请检查本机服务状态后重试。';
+          showToast(state.programDiffError);
+          return null;
+        } finally {
+          state.programDiffOverwriting = false;
+          if ($programDiffModal && $programDiffModal.open) renderProgramDiffModalBody();
+        }
+      }
+
+      if ($programDiffBtn) {
+        $programDiffBtn.addEventListener('click', () => openProgramDiffModal({ focusSection: 'overview' }));
+      }
+      if ($programDiffInspectBtn) {
+        $programDiffInspectBtn.addEventListener('click', () => openProgramDiffModal({ focusSection: 'overview' }));
+      }
+      if ($programDiffQuickOverwriteBtn) {
+        $programDiffQuickOverwriteBtn.addEventListener('click', () => openProgramDiffModal({ focusSection: 'overwrite' }));
+      }
+      if ($programDiffDismissBtn) {
+        $programDiffDismissBtn.addEventListener('click', () => {
+          state.programDiffDismissedSig = getProgramDiffSignature(state.programDifference);
+          updateProgramDiffUi();
+          showToast(
+            isCompactTopbarViewport()
+              ? '已暂隐顶部提醒条；可随时在右上角「更多（红点）」→「程序差异」或设置中重新查看'
+              : '已暂隐顶部提醒条；可随时点击右上角「程序差异」或设置中重新查看'
+          );
+        });
+      }
+      if ($programDiffRefreshBtn) {
+        $programDiffRefreshBtn.addEventListener('click', () => {
+          fetchProgramDifferenceLive();
+        });
+      }
+      if ($programDiffCloseBtn) {
+        $programDiffCloseBtn.addEventListener('click', () => closeProgramDiffModal());
+      }
+      if ($programDiffModal) {
+        $programDiffModal.addEventListener('close', () => {
+          programDiffFetchSeq++;
+          state.programDiffPendingDirection = '';
+          state.programDiffHighlightOverwrite = false;
+          const opts = programDiffCloseOpts;
+          programDiffCloseOpts = null;
+          if (typeof popOverlayLayer === 'function') popOverlayLayer('program-diff-modal', opts);
+        });
+        $programDiffModal.addEventListener('click', (e) => {
+          if (e.target === $programDiffModal) closeProgramDiffModal();
+        });
+      }
+      if ($programDiffModalBody) {
+        $programDiffModalBody.addEventListener('click', (e) => {
+          const el = e.target && typeof e.target.closest === 'function' ? e.target.closest('button') : null;
+          if (!el || el.disabled) return;
+          const openTarget = el.getAttribute('data-prog-open-dir');
+          if (openTarget) {
+            openProgramDir(openTarget);
+            return;
+          }
+          const pickDir = el.getAttribute('data-prog-overwrite-pick');
+          if (pickDir) {
+            state.programDiffPendingDirection = pickDir;
+            state.programDiffHighlightOverwrite = true;
+            renderProgramDiffModalBody();
+            return;
+          }
+          if (el.getAttribute('data-prog-overwrite-cancel')) {
+            state.programDiffPendingDirection = '';
+            renderProgramDiffModalBody();
+            return;
+          }
+          const confirmDir = el.getAttribute('data-prog-overwrite-confirm');
+          if (confirmDir) {
+            executeProgramOverwrite(confirmDir);
+            return;
+          }
+          if (el.getAttribute('data-prog-copy-backup')) {
+            const bdir = state.programDiffOverwriteResult && state.programDiffOverwriteResult.backupDir;
+            if (bdir) copyText(bdir, '已复制旧版备份目录：' + bdir);
+            return;
+          }
+          if (el.getAttribute('data-prog-restart-now')) {
+            triggerServerHotRestart();
+            return;
+          }
+          if (el.getAttribute('data-prog-reload-now')) {
+            location.reload();
           }
         });
       }
 
       async function probeLocalServer() {
-      lastProbeAt=Date.now();
-      if(!PORTAL_META.onlineShell||location.protocol!=='http:')return;
-      state.serverBase=location.origin;
-      if(await hydrateBootstrap()){
-        setServerOnline(true,state.serverBase);connectSessionStream(state.serverBase);
-        if (state.activeCategory === 'gallery' && state.galleryView === 'studio') {
-          ensureGalleryLoaded(false);
-        } else if (state.activeCategory === 'photos' && state.photosView === 'studio') {
-          ensurePhotosLoaded(false);
-        } else if (state.activeCategory === 'music' && state.musicView === 'studio') {
-          ensureMusicLoaded(false);
-        } else if (state.activeCategory === 'literature' && state.literatureView === 'studio') {
-          ensureBooksLoaded(false);
+        lastProbeAt = Date.now();
+        if (!PORTAL_META.onlineShell || location.protocol !== 'http:') return;
+        state.serverBase = location.origin;
+        // 将带 ?launch=<uuid> 的轻量 SSE 握手提前到 hydrateBootstrap 之前，缩短慢启动双开窗口
+        connectSessionStream(state.serverBase);
+        if (await hydrateBootstrap()) {
+          setServerOnline(true, state.serverBase);
+          if (!sessionSource) connectSessionStream(state.serverBase);
+          if (state.activeCategory === 'gallery' && state.galleryView === 'studio') {
+            ensureGalleryLoaded(false);
+          } else if (state.activeCategory === 'photos' && state.photosView === 'studio') {
+            ensurePhotosLoaded(false);
+          } else if (state.activeCategory === 'music' && state.musicView === 'studio') {
+            ensureMusicLoaded(false);
+          } else if (state.activeCategory === 'literature' && state.literatureView === 'studio') {
+            ensureBooksLoaded(false);
+          }
+          return;
         }
-        return;
-      }
-      state.bootstrapLoaded=false;setServerOnline(false,'');
-      $modePillText.textContent='服务未连接，请重新载入';
+        if (sessionSource) {
+          try { sessionSource.close(); } catch (e) {}
+          sessionSource = null;
+        }
+        state.bootstrapLoaded = false;
+        setServerOnline(false, '');
+        $modePillText.textContent = '服务未连接，请重新载入';
         if (state.browseRootId && !state.browseData && !state.browseError) {
           state.browseError = '当前为纯离线模式，请先启动本地直开服务以实时浏览文件夹内部文件。';
           render();
@@ -8386,6 +9654,51 @@
           checkServerCodeStaleOnFocus();
         }
       });
+
+      function refreshStageNotice(result) {
+        if (!result) return '';
+        const labels = { gallery:'画廊', photos:'照片', music:'音乐', books:'文学', sync:'主盘同步', publish:'快照', scan:'主目录' };
+        const entries = Object.entries(result.stages || {});
+        const formatEntries = (status, includeError) => entries
+          .filter(([, stage]) => stage?.status === status)
+          .map(([key, stage]) => {
+            const name = labels[key] || '其他步骤';
+            const errText = includeError && typeof stage?.error === 'string' ? stage.error.trim() : '';
+            return errText ? name + '（' + errText + '）' : name;
+          })
+          .join('、');
+        const failed = formatEntries('failed', true), pending = formatEntries('deferred', false);
+        const notice = [failed && failed + '未完成', pending && pending + '待重试'].filter(Boolean);
+        const syncErr = typeof result.primarySync?.error === 'string' ? result.primarySync.error.trim() : '';
+        if (syncErr && !failed.includes(syncErr)) {
+          notice.push('主盘同步原因：' + syncErr);
+        }
+        const mirrorItems = [];
+        const pushMirror = (txt) => {
+          const s = typeof txt === 'string' ? txt.trim() : '';
+          if (s && !mirrorItems.includes(s)) mirrorItems.push(s);
+        };
+        pushMirror(result.primarySync?.mirrorError);
+        pushMirror(result.stages?.publish?.mirrorError);
+        for (const w of (Array.isArray(result.primarySync?.mirrorWarnings) ? result.primarySync.mirrorWarnings : [])) pushMirror(w);
+        for (const w of (Array.isArray(result.stages?.publish?.mirrorWarnings) ? result.stages.publish.mirrorWarnings : [])) pushMirror(w);
+        if (mirrorItems.length) {
+          notice.push('外部镜像提醒：' + mirrorItems.join('；'));
+        }
+        const bookMetaWarn = String(result.primarySync?.bookMetadataWarning || result.stages?.sync?.bookMetadataWarning || '').trim();
+        if (bookMetaWarn) {
+          notice.push('文学资料提醒：' + bookMetaWarn);
+        }
+        if (result.rescanRequiredDisks?.length) notice.push('请连接策略已变更的硬盘后补扫');
+        const offIds = Array.isArray(result.offlineDriveIds) ? result.offlineDriveIds.filter(Boolean) : [];
+        if (offIds.length) {
+          const retained = Number(result.retainedOfflineCount || 0);
+          notice.push(offIds.join('/') + ' 盘未连接，已保留上次记录 ' + retained + ' 项');
+        }
+        if (notice.length) return notice.join('。');
+        if (result.outcome === 'deferred') return '部分刷新待重试';
+        return result.ok === false || result.outcome === 'partial' ? '部分刷新未完成' : '';
+      }
 
       $rescanBtn.addEventListener('click', async () => {
         if (!state.serverOnline) return;
@@ -8430,10 +9743,26 @@
             signal: ctrl.signal
           });
           const data = await res.json();
-          if(res.ok&&data.ok){
-            if(data.primarySync?.error||data.primarySync?.skipped){
-              showToast('本机已刷新，主盘尚未同步。'+(data.primarySync.error||'任务排队中'));
-              setTimeout(()=>location.reload(),3500);return;
+          if (data && data.primarySync && Object.prototype.hasOwnProperty.call(data.primarySync, 'programDifference') && typeof applyProgramDifferenceState === 'function') {
+            applyProgramDifferenceState(data.primarySync.programDifference || null, { allowToast: false });
+          }
+          if (res.ok && data.stages && data.outcome === 'deferred') {
+            showToast('本机索引已刷新（部分步骤待续），' + refreshStageNotice(data));
+            setTimeout(() => location.reload(), 4200);
+            return;
+          }
+          if (res.ok && data.stages && data.outcome === 'partial') {
+            showToast('主目录已刷新，' + refreshStageNotice(data));
+            setTimeout(() => location.reload(), 4200);
+            return;
+          }
+          if (res.ok && data.ok) {
+            const extraNotice = refreshStageNotice(data);
+            if (data.primarySync?.error || data.primarySync?.skipped) {
+              const detail = extraNotice || (data.primarySync.error || '任务排队中');
+              showToast('本机已刷新，主盘尚未同步。' + detail);
+              setTimeout(() => location.reload(), 3500);
+              return;
             }
             const outdatedDisks = Array.isArray(data.rescanRequiredDisks) ? data.rescanRequiredDisks : [];
             if (outdatedDisks.length > 0) {
@@ -8442,15 +9771,15 @@
               setTimeout(() => location.reload(), 2800);
               return;
             }
-            const offIds = Array.isArray(data.offlineDriveIds) ? data.offlineDriveIds : [];
-            if (offIds.length > 0) {
-              showToast('索引已刷新（' + offIds.join('/') + ' 盘未连接，已保留上次记录 ' + (data.retainedOfflineCount || 0) + ' 项）');
-            } else {
-              showToast('全馆索引与离线快照已刷新，正在载入最新目录…');
+            if (extraNotice) {
+              showToast('索引已刷新。' + extraNotice);
+              setTimeout(() => location.reload(), 2800);
+              return;
             }
+            showToast('全馆索引与离线快照已刷新，正在载入最新目录…');
             setTimeout(() => location.reload(), 650);
           } else {
-            showToast('刷新失败：' + (data.error || '未知错误'));
+            showToast('刷新失败：' + (data.error || refreshStageNotice(data) || '未知错误'));
           }
         } catch (e) {
           if (e && e.name === 'AbortError') {
@@ -8749,13 +10078,14 @@
 
         // 第一层：继续阅读 / 听歌 / 在看 Hero 接续带（严防分级内容泄露）
         const resumeList = buildHomeHeroResumeCandidates(eff);
+        const visibleStudios = new Set(eff.categories.filter(c=>Number(c.itemCount)>0 && !c.isMatureVault).map(c=>c.id));
         const studioDefs = [
           { id: 'literature', title: '文学工作台', sub: '小说书架 · 沉浸阅读', icon: ICONS.feather, tone: 'reading' },
           { id: 'manga', title: '漫画封面墙', sub: '卷册直读 · 维基介绍', icon: ICONS['book-open'], tone: 'reading' },
           { id: 'music', title: '音乐工作台', sub: '专辑墙 · 无损双语歌词', icon: ICONS.music, tone: 'media' },
           { id: 'gallery', title: '画廊工作台', sub: '插画作品集 · 动态壁纸', icon: ICONS.image, tone: 'media' },
           { id: 'photos', title: '照片工作台', sub: '时代相册 · RAW 预览', icon: ICONS.camera, tone: 'media' }
-        ].filter((sd) => CATS_BY_ID.has(sd.id));
+        ].filter((sd) => visibleStudios.has(sd.id));
 
         let heroInnerHtml = '';
         if (resumeList.length > 0) {
@@ -8868,7 +10198,7 @@
               '<div class="home-overview-lead">' +
                 '<div class="home-hero-eyebrow"><span class="home-eyebrow-pill">策展书房总览</span><span class="t-num">' + esc(DATA.generatedAtLocal || '') + '</span></div>' +
                 '<h2>' + esc(DATA.libraryTitle || '个人图书馆') + '已就绪</h2>' +
-                '<p class="t-num">当前共收录 <strong>' + eff.totalItems + '</strong> 项馆藏，横跨 <strong>' + eff.categories.length + '</strong> 个门类（总已用 ' + formatBytes(summaryObj.totalUsedBytes || 0) + '）。打开任意作品后，这里会自动接续你的阅读与听歌进度。</p>' +
+                '<p class="t-num">当前共收录 <strong>' + eff.totalItems + '</strong> 项馆藏，横跨 <strong>' + eff.categories.length + '</strong> 个门类（总已用 ' + formatBytes(summaryObj.totalUsedBytes || 0) + '）。' + (state.serverOnline ? '打开作品后，这里会自动接续你的阅读与听歌进度。' : '') + '</p>' +
                 '<div class="home-hero-actions">' +
                   '<button class="btn btn-accent" type="button" data-open-cmd-palette="1">' + ICONS.command + '<span>打开命令面板（Ctrl+K）</span></button>' +
                   '<button class="btn" type="button" data-focus-search="1"><span>全馆秒搜（/）</span></button>' +
@@ -8886,7 +10216,7 @@
           { val: h.mangaWorks || 0, lbl: '漫画', cat: 'manga', subCat: '漫画正篇' },
           { val: h.musicTracks || 0, lbl: '音乐', cat: 'music' },
           { val: eff.totalItems || 0, lbl: '全馆总条目', focusSearch: true }
-        ].map((s) => (
+        ].filter(s => s.focusSearch || Number(s.val)>0).map((s) => (
           '<button class="home-kpi-pill" type="button"' +
             (s.focusSearch ? ' data-focus-search="1"' : ' data-jump-cat="' + esc(s.cat) + '"') +
             (s.subCat ? ' data-jump-sub="' + esc(s.subCat) + '"' : '') +
@@ -8925,7 +10255,7 @@
           { id: 'music', title: '音乐唱片墙', badge: '工作台', icon: ICONS.music, tone: 'media' },
           { id: 'gallery', title: '视觉画廊', badge: '工作台', icon: ICONS.image, tone: 'media' },
           { id: 'photos', title: '时光照片', badge: '工作台', icon: ICONS.camera, tone: 'media' }
-        ].filter((sd) => CATS_BY_ID.has(sd.id));
+        ].filter((sd) => visibleStudios.has(sd.id));
         for (const sd of studioShelfItems) {
           if (shelfCards.length >= 10) break;
           const catObj = eff.categories.find((c) => c.id === sd.id);
@@ -9011,20 +10341,22 @@
 
         $main.innerHTML =
           offlineBannerHtml +
+          (state.serverOnline ? '' : '<p class="snapshot-note">进度截至快照生成时。打开本机版后才能保存新进度。</p>') +
           '<section class="panel home-hero-panel" id="homeContinueHero">' +
             heroInnerHtml +
           '</section>' +
+          (shelfHtml || [h.movies,h.tvShows,h.animeTotal,h.mangaWorks,h.musicTracks].some(n=>n>0) ?
           '<section class="panel home-shelf-panel" id="homeFeaturedShelf">' +
             '<div class="section-head" style="margin-bottom:10px;">' +
-              '<h2 class="section-title">精选馆藏橱窗</h2>' +
-              '<div class="home-shelf-controls">' +
+              '<h2 class="section-title">' + (shelfHtml?'精选馆藏橱窗':'馆藏统计') + '</h2>' +
+              (shelfCards.length>1 ? '<div class="home-shelf-controls">' +
                 '<button class="home-shelf-nav" type="button" id="homeShelfPrevBtn" aria-label="向左滚动精选书架" title="向左滚动">' + ICONS.chevronLeft + '</button>' +
                 '<button class="home-shelf-nav" type="button" id="homeShelfNextBtn" aria-label="向右滚动精选书架" title="向右滚动">' + ICONS.chevronRight + '</button>' +
-              '</div>' +
+              '</div>' : '') +
             '</div>' +
             '<div class="home-kpi-strip">' + kpiStripHtml + '</div>' +
             (shelfHtml ? '<div class="home-shelf-rail" id="homeShelfRail">' + shelfHtml + '</div>' : '') +
-          '</section>' +
+          '</section>' : '') +
           '<section class="panel home-cats-panel">' +
             '<div class="section-head">' +
               '<h2 class="section-title">实体书架分类入口</h2>' +
@@ -11202,8 +12534,10 @@
           const data = await res.json();
           if (res.ok && data.ok) {
             closeAdoptDiskDialog();
-          showToast(data.primarySync?.error?'已在本机纳管，主盘备份待重试':'硬盘已纳管，正在载入最新目录');
-            setTimeout(() => location.reload(), 700);
+            const notice = refreshStageNotice(data.refresh) ||
+              (data.primarySync?.error || data.primarySync?.skipped ? '主盘备份待重试' : '');
+            showToast(notice ? '已在本机纳管，' + notice : '硬盘已纳管，正在载入最新目录');
+            setTimeout(() => location.reload(), notice ? 4200 : 700);
           } else {
             state.adoptSubmitting = false;
             renderAdoptDialogBody();
@@ -11227,7 +12561,10 @@
       }
 
       function updateTrustPlayersBtn() {
-        if (!$trustPlayersBtn) return;
+        if (!$trustPlayersBtn) {
+          if (typeof syncTopbarMoreAlert === 'function') syncTopbarMoreAlert();
+          return;
+        }
         const mismatched = state.serverOnline ? getMismatchedPlayers() : [];
         if (mismatched.length > 0) {
           const names = mismatched.map((p) => p.label).join(' / ');
@@ -11236,6 +12573,7 @@
         } else {
           $trustPlayersBtn.style.display = 'none';
         }
+        if (typeof syncTopbarMoreAlert === 'function') syncTopbarMoreAlert();
       }
 
       if ($trustPlayersBtn) {
@@ -12170,10 +13508,8 @@
       function readMangaReaderPrefs(scope) {
         const isBooklet = scope === 'booklet';
         const prefix = getMangaPrefPrefix(scope);
-        const readDirFallback = isBooklet
-          ? (loadMangaPref(MANGA_PREF_PREFIX + 'read-dir', 'rtl') === 'ltr' ? 'ltr' : 'rtl')
-          : 'rtl';
-        const readDirRaw = loadMangaPref(prefix + 'read-dir', readDirFallback);
+        // 画册缺少独立偏好时只使用画册默认值。
+        const readDirRaw = loadMangaPref(prefix + 'read-dir', 'rtl');
         const readDir = readDirRaw === 'ltr' ? 'ltr' : 'rtl';
         // 实体画册首次默认双页展开且不劈跨页宽图，用户显式切换后按独立键持久化还原，不污染漫画偏好
         const layoutFallback = isBooklet ? (readDir === 'ltr' ? 'double-ltr' : 'double-rtl') : 'single';
@@ -12185,15 +13521,11 @@
           ? (readDir === 'ltr' ? 'double-ltr' : 'double-rtl')
           : 'single';
         const coverSingle = loadMangaPref(prefix + 'cover-single', '1') !== '0';
-        const splitWide = loadMangaPref(prefix + 'split-wide', isBooklet ? '0' : '1') !== '0';
-        const fitFallback = isBooklet
-          ? (loadMangaPref(MANGA_PREF_PREFIX + 'fit', 'height') === 'width' ? 'width' : 'height')
-          : 'height';
-        const fit = loadMangaPref(prefix + 'fit', fitFallback) === 'width' ? 'width' : 'height';
-        const hudFallback = isBooklet
-          ? (loadMangaPref(MANGA_PREF_PREFIX + 'hud-pinned', '0') === '1' ? '1' : '0')
-          : '0';
-        const hudPinned = loadMangaPref(prefix + 'hud-pinned', hudFallback) === '1';
+        const splitWide = isBooklet
+          ? loadMangaPref(prefix + 'split-wide', '0') === '1'
+          : loadMangaPref(prefix + 'split-wide', '1') !== '0';
+        const fit = loadMangaPref(prefix + 'fit', 'height') === 'width' ? 'width' : 'height';
+        const hudPinned = loadMangaPref(prefix + 'hud-pinned', '0') === '1';
         return { readDir, layout, coverSingle, splitWide, fit, hudPinned };
       }
 
@@ -13603,7 +14935,9 @@
         }
         mangaState.reqSeq++;
         mangaState.pageRenderSeq++;
-        await flushMangaProgressSave();
+        if (!options.skipFlush) {
+          await flushMangaProgressSave();
+        }
         if (mangaState.pendingSavePayload && !options.silent && !window.confirm('进度还没有保存。放弃这次更新并关闭阅读器？')) {
           if (options.fromPopState) {
             pushOverlayLayer('manga-reader', (o) => closeMangaReader(o));
@@ -15229,6 +16563,8 @@
       const $clearHistoryBothBtn = document.getElementById('clearHistoryBothBtn');
       const $clearHistoryConfirmBtn = document.getElementById('clearHistoryConfirmBtn');
       let clearHistoryPendingScope = 'recent';
+      let clearHistoryRevision = '';
+      let clearHistoryPreviewSeq = 0;
       let clearHistoryCloseOpts = null;
 
       // 持久化轻量展示偏好（限制级内容开关绝不持久化，页面重开自动回锁）
@@ -15335,6 +16671,29 @@
       }
 
       function syncPortalSettingsUi() {
+        const version=document.getElementById('portalVersionInfo');
+        const notice=document.getElementById('portalVersionNotice');
+        const short=id=>id && id!=='no-scripts'?String(id).slice(0,8):'未记录';
+        if (version) version.textContent='应用 '+(PORTAL_META.appVersion||'未记录')+' · 程序 '+short(PORTAL_META.codeId)+
+          ' · 模板 '+short(PORTAL_META.templateId)+' · 目录 '+short(DATA.generationId || PORTAL_META.generationId);
+        if (notice) {
+          const diff = state.programDifference;
+          const hasDiff = hasProgramDifference(diff);
+          notice.hidden = !hasDiff;
+          if (!notice.hidden) {
+            notice.textContent = (diff && typeof diff.summary === 'string' && diff.summary.trim())
+              ? diff.summary.trim()
+              : ('上次同步发现' + [diff.scripts && '程序', diff.template && '模板', diff.vendor && '运行库'].filter(Boolean).join('和') + '不同，已保留双端各自文件。');
+          }
+        }
+        const verActions = document.getElementById('portalVersionActions');
+        const openDiffBtn = document.getElementById('settingOpenProgramDiffBtn');
+        if (verActions && openDiffBtn) {
+          const hasDiff = hasProgramDifference(state.programDifference);
+          verActions.hidden = !state.serverOnline;
+          openDiffBtn.textContent = hasDiff ? '查看差异说明与一键覆写' : '实时检查双端程序差异';
+          openDiffBtn.classList.toggle('btn-accent', Boolean(hasDiff));
+        }
         syncAppearanceSettingsUi();
         const stats = (galleryState.data && galleryState.data.stats) || null;
         $settingGalDensitySelect.value = galleryState.density || 'standard';
@@ -15363,42 +16722,49 @@
           const eff = getEffectiveCatalog();
           const mc = computePoolMarkCounts(eff.items);
           $settingHistorySummary.textContent = state.serverOnline
-            ? ('当前记录：正在看 / 追番 ' + mc.watching + ' 项 · 最近打开 ' + mc.recent + ' 项（我的收藏、评分、笔记与图库标签均不受影响）')
+            ? ('主目录正在看 ' + mc.watching + ' 项 · 最近打开 ' + mc.recent + ' 项。点击后可预览实际清理范围和数量。')
             : ('当前为离线只读快照（正在看 ' + mc.watching + ' 项 · 最近打开 ' + mc.recent + ' 项），启动本地服务后可清理');
-          if ($settingClearRecentBtn) $settingClearRecentBtn.disabled = !state.serverOnline || mc.recent <= 0;
-          if ($settingClearWatchingBtn) $settingClearWatchingBtn.disabled = !state.serverOnline || mc.watching <= 0;
-          if ($settingClearAllHistoryBtn) $settingClearAllHistoryBtn.disabled = !state.serverOnline || (mc.watching <= 0 && mc.recent <= 0);
+          if ($settingClearRecentBtn) $settingClearRecentBtn.disabled = !state.serverOnline;
+          if ($settingClearWatchingBtn) $settingClearWatchingBtn.disabled = !state.serverOnline;
+          if ($settingClearAllHistoryBtn) $settingClearAllHistoryBtn.disabled = !state.serverOnline;
         }
       }
 
-      function openClearHistoryDialog(scope) {
+      async function openClearHistoryDialog(scope) {
         const cleanScope = (scope === 'watching' || scope === 'all') ? scope : 'recent';
         if (!state.serverOnline) {
           showToast('当前为纯离线快照（只读），启动本地服务后可清理历史记录');
           return;
         }
-        const eff = getEffectiveCatalog();
-        const mc = computePoolMarkCounts(eff.items);
+        const seq = ++clearHistoryPreviewSeq;
         clearHistoryPendingScope = cleanScope;
-        if (cleanScope === 'recent') {
-          $clearHistoryTitleText.textContent = '清空「最近打开」历史记录';
-          $clearHistoryDesc.textContent = '将清空全部 ' + mc.recent + ' 条最近打开时间、打开次数与上次观看/阅读页码痕迹。';
-          $clearHistoryConfirmBtn.textContent = '仅清空最近打开（' + mc.recent + '）';
-          $clearHistoryBothBtn.hidden = !(mc.watching > 0);
-        } else if (cleanScope === 'watching') {
-          $clearHistoryTitleText.textContent = '清空「正在看 / 追番」列表';
-          $clearHistoryDesc.textContent = '将把全部 ' + mc.watching + ' 条「正在看 / 追番」重置为未看状态。';
-          $clearHistoryConfirmBtn.textContent = '仅清空正在看（' + mc.watching + '）';
-          $clearHistoryBothBtn.hidden = !(mc.recent > 0);
-        } else {
-          $clearHistoryTitleText.textContent = '一键清空全部观看历史';
-          $clearHistoryDesc.textContent = '将同时清空「正在看 / 追番」（' + mc.watching + ' 项）与「最近打开」（' + mc.recent + ' 项）的所有观看与续播痕迹。';
-          $clearHistoryConfirmBtn.textContent = '确认全部清空';
-          $clearHistoryBothBtn.hidden = true;
-        }
+        clearHistoryRevision = '';
+        $clearHistoryTitleText.textContent = { recent: '清理最近打开', watching: '清理正在看和追番', all: '清理最近打开和正在看' }[cleanScope];
+        $clearHistoryDesc.textContent = '正在核对清理范围和数量…';
+        $clearHistoryConfirmBtn.textContent = '确认清理';
+        $clearHistoryConfirmBtn.disabled = true;
+        $clearHistoryBothBtn.hidden = cleanScope === 'all';
         if ($clearHistoryDlg && !$clearHistoryDlg.open) {
           $clearHistoryDlg.showModal();
           pushOverlayLayer('clear-history-confirm', (opts) => closeClearHistoryDialog(opts));
+        }
+        try {
+          const res = await fetch(state.serverBase + '/api/marks/clear-history/preview', {
+            method: 'POST', headers: apiHeaders(true), body: JSON.stringify({ scope: cleanScope })
+          });
+          const data = await res.json();
+          if (seq !== clearHistoryPreviewSeq || !$clearHistoryDlg.open) return;
+          if (!res.ok || !data.ok || !data.revision || data.scope !== cleanScope) throw new Error('预览失败');
+          const range = data.range === 'visible' ? '仅清理主目录中可见的作品，不含独立书架记录。' : '清理本机数据库里的记录，包括独立书架。';
+          const details = [];
+          if (cleanScope !== 'watching') details.push('移除 ' + data.recentCount + ' 项的打开时间、次数和续读续播位置');
+          if (cleanScope !== 'recent') details.push('将 ' + data.watchingCount + ' 项正在看或追番状态重置为未看');
+          $clearHistoryDesc.textContent = range + details.join('，') + '。按作品去重后，共影响 ' + data.affectedCount + ' 项。';
+          clearHistoryRevision = data.revision;
+          $clearHistoryConfirmBtn.disabled = !(data.affectedCount > 0);
+          $clearHistoryConfirmBtn.textContent = '确认清理 ' + data.affectedCount + ' 项';
+        } catch {
+          if (seq === clearHistoryPreviewSeq) $clearHistoryDesc.textContent = '无法预览，未清理任何记录。请检查本机服务版本和连接后重试。';
         }
       }
 
@@ -15413,6 +16779,8 @@
 
       if ($clearHistoryDlg) {
         $clearHistoryDlg.addEventListener('close', () => {
+          clearHistoryPreviewSeq++;
+          clearHistoryRevision = '';
           const opts = clearHistoryCloseOpts;
           clearHistoryCloseOpts = null;
           popOverlayLayer('clear-history-confirm', opts);
@@ -15424,13 +16792,13 @@
         });
         $clearHistoryConfirmBtn.addEventListener('click', async () => {
           const targetScope = clearHistoryPendingScope;
+          const revision = clearHistoryRevision;
+          if (!revision || $clearHistoryConfirmBtn.disabled) return;
+          $clearHistoryConfirmBtn.disabled = true;
           closeClearHistoryDialog();
-          await clearTrackingHistory(targetScope, null);
+          await clearTrackingHistory(targetScope, null, '', revision);
         });
-        $clearHistoryBothBtn.addEventListener('click', async () => {
-          closeClearHistoryDialog();
-          await clearTrackingHistory('all', null);
-        });
+        $clearHistoryBothBtn.addEventListener('click', () => openClearHistoryDialog('all'));
       }
       if ($settingClearRecentBtn) {
         $settingClearRecentBtn.addEventListener('click', () => openClearHistoryDialog('recent'));
@@ -15469,6 +16837,13 @@
       $settingsDlg.addEventListener('click', (e) => {
         if (e.target === $settingsDlg) closePortalSettingsDialog();
       });
+      const $settingOpenProgramDiffBtn = document.getElementById('settingOpenProgramDiffBtn');
+      if ($settingOpenProgramDiffBtn) {
+        $settingOpenProgramDiffBtn.addEventListener('click', () => {
+          closePortalSettingsDialog();
+          openProgramDiffModal({ focusSection: 'overview' });
+        });
+      }
 
       function refreshGalleryIfActive() {
         if (state.activeCategory === 'gallery' && state.galleryView === 'studio' && state.markFilter === 'ALL' && !state.query.trim()) {
@@ -15510,14 +16885,17 @@
 
       async function fetchVaultCatalog(refresh) {
         if (!state.serverOnline || !state.vaultUnlocked || !state.vaultToken) return false;
+        const requestedVault = state.vaultToken;
         try {
           const url = state.serverBase + '/api/vault/catalog' + (refresh ? '?refresh=1' : '');
           const res = await fetch(url, { method: 'GET', headers: apiHeaders(false) });
+          if (!state.vaultUnlocked || state.vaultToken !== requestedVault) return false;
           if (res.status === 403) {
             await applyVaultLockedLocally(false);
             return false;
           }
           const data = await res.json();
+          if (!state.vaultUnlocked || state.vaultToken !== requestedVault) return false;
           if (res.ok && data && data.ok) {
             state.vaultData = {
               vaultCategory: data.vaultCategory || null,
@@ -15546,9 +16924,64 @@
           galleryState.artChannel = 'ALL';
         }
         syncVaultRegistries(null);
-        // 清空画廊内存缓存，防止残留已解锁的限制级资产
+        // 上锁立即收起画廊灯箱、批量弹窗与漫画阅读器，清空限制级预览内存态
+        if (typeof closeGalleryLightbox === 'function') {
+          closeGalleryLightbox({ silent: true, skipHistoryBack: true });
+        }
+        if (typeof $galBatchDlg !== 'undefined' && $galBatchDlg && $galBatchDlg.open) {
+          try { $galBatchDlg.close(); } catch (e) {}
+        }
+        if (typeof mangaState !== 'undefined' && mangaState) {
+          if (mangaState.saveTimer) {
+            clearTimeout(mangaState.saveTimer);
+            mangaState.saveTimer = null;
+          }
+          mangaState.pendingSavePayload = null;
+          mangaState.dirtyProgress = false;
+          if (mangaState.open && typeof closeMangaReader === 'function') {
+            closeMangaReader({ silent: true, skipHistoryBack: true, skipFlush: true });
+          }
+          mangaState.workItem = null;
+          mangaState.workKey = '';
+          mangaState.workTitle = '';
+          mangaState.workPath = '';
+          mangaState.volumes = [];
+          mangaState.volIndex = -1;
+          mangaState.curVolume = null;
+          mangaState.pages = [];
+          mangaState.pageCount = 0;
+          mangaState.currentSpread = [];
+          mangaState.pdfOutline = [];
+          mangaState.pdfOutlineLoaded = false;
+          if (mangaState.preloadCache && typeof mangaState.preloadCache.clear === 'function') {
+            mangaState.preloadCache.clear();
+          }
+          if (mangaState.pageDims && typeof mangaState.pageDims.clear === 'function') {
+            mangaState.pageDims.clear();
+          }
+        }
+        if (typeof $mrOverlay !== 'undefined' && $mrOverlay && !$mrOverlay.hidden) {
+          $mrOverlay.hidden = true;
+        }
+        // 清空画廊内存缓存与筛选预览态，防止残留已解锁的限制级资产
         galleryState.data = null;
         galleryState.loaded = false;
+        galleryState.marks = Object.create(null);
+        galleryState.customTags = [];
+        galleryState.lastFilteredList = [];
+        galleryState.lbOpen = false;
+        galleryState.lbIndex = -1;
+        galleryState.lbZoomed = false;
+        galleryState.lbWebPreviewActive = false;
+        galleryState.activeArtistId = '';
+        galleryState.artistSubFolder = 'ALL';
+        galleryState.batchMode = false;
+        if (galleryState.selectedKeys && typeof galleryState.selectedKeys.clear === 'function') {
+          galleryState.selectedKeys.clear();
+        }
+        if (galleryState.batchDialogSelectedTags && typeof galleryState.batchDialogSelectedTags.clear === 'function') {
+          galleryState.batchDialogSelectedTags.clear();
+        }
         if (typeof handleBooksVaultLocked === 'function') {
           handleBooksVaultLocked();
         }
@@ -15570,17 +17003,19 @@
       }
 
       async function lockVaultSession() {
-        const prevToken = state.vaultToken;
-        if (state.serverOnline && prevToken) {
-          try {
-            await fetch(state.serverBase + '/api/vault/lock', {
-              method: 'POST',
-              headers: apiHeaders(true),
-              body: JSON.stringify({ lockAll: false })
+        const headers = state.serverOnline && state.vaultToken ? apiHeaders(true) : null;
+        const cleared = applyVaultLockedLocally(false);
+        let confirmed = false;
+        try {
+          if (headers) {
+            const res = await fetch(state.serverBase + '/api/vault/lock', {
+              method: 'POST', headers, body: JSON.stringify({ lockAll: false })
             });
-          } catch (e) {}
-        }
-        await applyVaultLockedLocally(true);
+            confirmed = res.ok;
+          }
+        } catch {}
+        await cleared;
+        if (!state.vaultToken) showToast(confirmed ? '已重新上锁并隐藏全部分级内容' : '本页已上锁，未能确认服务端会话已注销');
       }
 
       function openVaultPasswordDialog(mode) {
@@ -15929,8 +17364,10 @@
 
       async function ensureGalleryLoaded(forceRefresh) {
         if (!state.serverOnline) return;
-        if (galleryState.loading) return;
+        const requestedVault = state.vaultToken;
+        if (galleryState.loading && galleryState.loadVault === requestedVault) return;
         if (galleryState.loaded && !forceRefresh) return;
+        galleryState.loadVault = requestedVault;
         galleryState.loading = true;
         galleryState.showSkeleton = false;
         galleryState.error = '';
@@ -15942,6 +17379,7 @@
           const url = state.serverBase + '/api/gallery/index' + (forceRefresh ? '?refresh=1' : '');
           const res = await fetch(url, { method: 'GET', headers: apiHeaders(false), cache: 'no-store' });
           const data = await res.json();
+          if (requestedVault !== state.vaultToken || (data.vaultUnlocked && !state.vaultUnlocked)) return;
           if (!res.ok || !data.ok) {
             throw new Error(data.error || '加载画廊索引失败');
           }
@@ -15956,8 +17394,10 @@
             showToast('画廊索引已刷新：' + (data.gallery.stats.totalAssets || 0) + ' 张图片 + ' + (data.gallery.artistCollections || []).length + ' 部作品集、设定集');
           }
         } catch (err) {
-          galleryState.error = err.message || String(err);
+          if (requestedVault === state.vaultToken) galleryState.error = err.message || String(err);
         } finally {
+          if (galleryState.loadVault !== requestedVault) return;
+          galleryState.loadVault = null;
           gallerySkeletonGuard.disarm();
           galleryState.showSkeleton = false;
           galleryState.loading = false;
@@ -21947,7 +23387,14 @@
         detailBookId: '',
         detailEditMetaOpen: false,
         detailCoverUrlOpen: false,
+        detailClearConfirm: null,
+        detailClearSeq: 0,
         detailBusy: false,
+        historyClearSeq: 0,
+        globalHistoryClearSeq: 0,
+        clearedAtSeq: new Map(),
+        clearedMarkWatermarks: new Map(),
+        encodingChains: new Map(),
         matureSessionProgress: new Map(), // 分级无痕纯内存进度
         matureSessionBookmarks: new Map(), // 分级无痕纯内存书签
         matureSessionEncodings: new Map(), // 分级无痕纯内存编码
@@ -21970,6 +23417,9 @@
         preloadingNext: false,
         preloadingPrev: false,
         loadingChapter: false,
+        sessionSeq: 0,
+        encSeq: 0,
+        pendingOpen: false,
         reqSeq: 0,
         scrollFillSeq: 0,
         preloadToken: 0,
@@ -22167,15 +23617,19 @@
       }
 
       function getBookReadingPercent(bk, mk) {
-        if (!bk || !mk || !mk.lastPosition) return 0;
-        const lp = mk.lastPosition;
-        if (!Number.isInteger(Number(lp.chapterIndex)) || Number(lp.chapterIndex) < 0) return 0;
-        const total = Number(lp.totalChapters || bk.chapterCount || 0);
-        if (total > 0) {
-          const ratio = ((Number(lp.chapterIndex) + Math.max(0, Math.min(1, Number(lp.scrollRatio || 0)))) / total) * 100;
-          return Math.max(1, Math.min(100, Math.round(ratio)));
-        }
-        return Math.max(1, Math.min(99, Math.round(Number(lp.scrollRatio || 0) * 100) || 1));
+        const lp = mk?.lastPosition;
+        const idx = lp?.chapterIndex;
+        if (!bk || !Number.isSafeInteger(idx) || idx < 0) return 0;
+        const total = [bk.chapterCount, lp.totalChapters].find((n) => Number.isSafeInteger(n) && n > idx);
+        if (!total) return 0;
+        const fraction = Math.max(0, Math.min(1, Number(lp.scrollRatio) || 0));
+        return Math.max(1, Math.min(100, Math.round((idx + fraction) / total * 100)));
+      }
+
+      function getBookProgressLabel(bk, mk, pct = getBookReadingPercent(bk, mk)) {
+        if (pct > 0) return pct + '%';
+        const idx = mk?.lastPosition?.chapterIndex;
+        return Number.isSafeInteger(idx) && idx >= 0 ? '第 ' + (idx + 1) + ' 章' : '';
       }
 
       function getBookCoverHtml(bk, isMini) {
@@ -22211,8 +23665,10 @@
 
       async function ensureBooksLoaded(forceRefresh) {
         if (!state.serverOnline) return;
-        if (booksState.loading) return;
+        const requestedVault = state.vaultToken;
+        if (booksState.loading && booksState.loadVault === requestedVault) return;
         if (booksState.loaded && !forceRefresh && booksState.vaultUnlocked === state.vaultUnlocked) return;
+        booksState.loadVault = requestedVault;
         booksState.loading = true;
         booksState.showSkeleton = false;
         booksState.error = '';
@@ -22224,8 +23680,10 @@
           const url = state.serverBase + '/api/books/index' + (forceRefresh ? '?refresh=1' : '');
           const res = await fetch(url, { method: 'GET', headers: apiHeaders(false), cache: 'no-store' });
           const data = await res.json();
+          if (requestedVault !== state.vaultToken || (data.vaultUnlocked && !state.vaultUnlocked)) return;
           if (!res.ok || !data.ok) throw new Error(data.error || '加载文学索引失败');
           booksState.data = data.books;
+          if (data.metadataWarning) showToast(data.metadataWarning);
           booksState.vaultUnlocked = Boolean(data.vaultUnlocked);
           booksState.marks = Object.create(null);
           for (const [k, v] of Object.entries(data.marks || {})) {
@@ -22240,8 +23698,10 @@
             showToast('文学索引已刷新：主书架 ' + (st.mainBooks || 0) + ' 册 · 总计 ' + (st.totalBooks || 0) + ' 册');
           }
         } catch (err) {
-          booksState.error = err.message || String(err);
+          if (requestedVault === state.vaultToken) booksState.error = err.message || String(err);
         } finally {
+          if (booksState.loadVault !== requestedVault) return;
+          booksState.loadVault = null;
           booksSkeletonGuard.disarm();
           booksState.showSkeleton = false;
           booksState.loading = false;
@@ -22258,6 +23718,8 @@
           if (!silent) showToast('纯离线模式为只读，启动本机门户即可保存书签与阅读进度');
           return null;
         }
+        const isHistoryTouch = Boolean(patch && patch.touchOpen);
+        const startClearSeq = Number(booksState.historyClearSeq || 0);
         try {
           const res = await fetch(state.serverBase + '/api/books/mark', {
             method: 'POST',
@@ -22271,8 +23733,23 @@
           });
           const data = await res.json();
           if (!res.ok || !data.ok) throw new Error(data.error || '保存文学记录失败');
-          if (data.mark) booksState.marks[book.workKey] = data.mark;
-          else delete booksState.marks[book.workKey];
+          // 在途 touchOpen 若跨越了清历史操作，直接丢弃旧回执，杜绝内存中复活已清理的进度与打开次数
+          if (isHistoryTouch) {
+            const keyClearSeq = Number(booksState.clearedAtSeq?.get(book.workKey) || 0);
+            const globalClearSeq = Number(booksState.globalHistoryClearSeq || 0);
+            if (Math.max(keyClearSeq, globalClearSeq) > startClearSeq) {
+              return null;
+            }
+          }
+          if (data.mark) {
+            const incomingTs = Number(data.mark.updatedAtMs || 0);
+            const currentTs = Number(booksState.marks[book.workKey]?.updatedAtMs || 0);
+            const clearedTs = Number(booksState.clearedMarkWatermarks?.get(book.workKey) || 0);
+            const floorTs = Math.max(currentTs, clearedTs);
+            if (floorTs === 0 || incomingTs > floorTs) {
+              booksState.marks[book.workKey] = data.mark;
+            }
+          } else delete booksState.marks[book.workKey];
           if (!silent) showToast('已保存书籍标注与阅读记录');
           return data.mark || null;
         } catch (err) {
@@ -22613,14 +24090,16 @@
               '<div class="bk-resume-grid">' +
                 resumeCandidates.map(({ book: b, mark: mk }) => {
                   const pct = getBookReadingPercent(b, mk);
-                  const chLabel = mk.lastTargetLabel || (mk.lastPosition && mk.lastPosition.chapterTitle) || '第 1 章';
+                  const progress = getBookProgressLabel(b, mk, pct);
+                  const chLabel = mk.lastTargetLabel || mk.lastPosition?.chapterTitle;
+                  const summary = pct > 0 && chLabel ? chLabel + ' · ' + progress : (progress || chLabel || '最近打开');
                   return (
                     '<div class="bk-resume-card">' +
                       '<div class="bk-resume-mini-cover">' + getBookCoverHtml(b, true) + '</div>' +
                       '<div class="bk-resume-info">' +
                         '<div class="bk-resume-title" title="' + esc(b.title) + '">' + esc(b.title) + '</div>' +
-                        '<div class="bk-resume-sub t-num" title="' + esc(chLabel) + '">' + esc(chLabel) + ' · ' + pct + '%</div>' +
-                        '<div class="bk-prog-track"><div class="bk-prog-fill" style="width:' + pct + '%;"></div></div>' +
+                      '<div class="bk-resume-sub t-num" title="' + esc(chLabel || summary) + '">' + esc(summary) + '</div>' +
+                      (pct > 0 ? '<div class="bk-prog-track"><div class="bk-prog-fill" style="width:' + pct + '%;"></div></div>' : '') +
                       '</div>' +
                       '<button class="btn btn-mini btn-primary" type="button" data-bk-read-id="' + esc(b.id) + '">继续阅读</button>' +
                     '</div>'
@@ -22752,7 +24231,7 @@
         } else if (booksState.viewMode === 'list') {
           bodyHtml = '<div class="bk-list">' + visible.map(({ book: bk, volumes }) => {
             const mk = getBookMark(bk);
-            const pct = getBookReadingPercent(bk, mk);
+            const progress = getBookProgressLabel(bk, mk);
             const badgeText = bk.isArchiveProtected ? '冷备归档' : (bk.format ? bk.format.toUpperCase() : 'FILE');
             const statusChip = (!bk.isMature && mk.status && mk.status !== 'unwatched')
               ? '<span class="mu-spec-badge">' + esc(BOOK_STATUS_LABELS[mk.status] || mk.status) + '</span>'
@@ -22762,7 +24241,7 @@
               : '';
             const genreChips = (bk.genres || []).slice(0, 3).map((g) => '<span class="bk-genre-chip">' + esc(g) + '</span>').join('');
             const actBtn = bk.readable && !bk.isArchiveProtected
-              ? '<button class="btn btn-mini btn-primary" type="button" data-bk-read-id="' + esc(bk.id) + '">' + (pct > 0 ? '继续读' : '阅读') + '</button>'
+              ? '<button class="btn btn-mini btn-primary" type="button" data-bk-read-id="' + esc(bk.id) + '">' + (progress ? '继续读' : '阅读') + '</button>'
               : '<button class="btn btn-mini" type="button" data-bk-reveal-id="' + esc(bk.id) + '">定位原件</button>';
             return (
               '<div class="bk-list-row" data-bk-detail-id="' + esc(bk.id) + '">' +
@@ -22772,7 +24251,7 @@
                   '<div class="bk-list-sub">' +
                     '<span>' + esc(bk.author || '佚名') + '</span>' +
                     '<span>· ' + esc(bk.sourceSite || bk.shelfLabel || '') + '</span>' +
-                    (pct > 0 ? '<span class="t-num" style="color:var(--accent);">· 已读 ' + pct + '%</span>' : '') +
+                  (progress ? '<span class="t-num" style="color:var(--accent);">· 读至 ' + progress + '</span>' : '') +
                     seriesChip +
                     statusChip +
                     genreChips +
@@ -22796,6 +24275,7 @@
           bodyHtml = '<div class="bk-grid">' + visible.map(({ book: bk, volumes }) => {
             const mk = getBookMark(bk);
             const pct = getBookReadingPercent(bk, mk);
+            const progress = getBookProgressLabel(bk, mk, pct);
             const isSeriesCard = Boolean(volumes && volumes.length >= 2);
             const fmtCls = bk.format === 'epub' ? ' is-epub' : (bk.isArchiveProtected ? ' is-archive' : '');
             const badgeText = bk.isArchiveProtected ? '冷备保护' : (bk.format ? bk.format.toUpperCase() : 'FILE');
@@ -22806,7 +24286,7 @@
                   '<span class="bk-cover-badge' + fmtCls + '">' + esc(badgeText) + '</span>' +
                   (isSeriesCard ? '<span class="bk-cover-series-badge">全 ' + volumes.length + ' 卷</span>' : '') +
                   (mk.starred ? '<span class="bk-cover-star" title="已收藏">♥</span>' : '') +
-                  (bk.readable && !bk.isArchiveProtected ? '<span class="bk-cover-quick">' + (pct > 0 ? '继续阅读' : '查看详情') + '</span>' : '') +
+                (bk.readable && !bk.isArchiveProtected ? '<span class="bk-cover-quick">' + (progress ? '继续阅读' : '查看详情') + '</span>' : '') +
                   (pct > 0 ? '<div class="bk-cover-prog" title="已读 ' + pct + '%"><span style="width:' + pct + '%;"></span></div>' : '') +
                 '</div>' +
                 '<div class="bk-card-body">' +
@@ -22814,7 +24294,7 @@
                   '<div class="bk-card-meta">' + esc(bk.author || bk.shelfLabel || '') + (bk.sourceSite ? ' · ' + esc(bk.sourceSite) : '') + '</div>' +
                   '<div class="bk-card-foot t-num">' +
                     '<span>' + esc(bk.wordCountEst > 0 ? formatBookWords(bk.wordCountEst) : formatBytes(bk.sizeBytes)) + '</span>' +
-                    '<span>' + (bk.readable && !bk.isArchiveProtected ? (pct > 0 ? pct + '%' : formatBytes(bk.sizeBytes)) : '仅定位') + '</span>' +
+                  '<span>' + (bk.readable && !bk.isArchiveProtected ? (progress || formatBytes(bk.sizeBytes)) : '仅定位') + '</span>' +
                   '</div>' +
                 '</div>' +
               '</article>'
@@ -22870,7 +24350,7 @@
       function renderBookDetailContent(bk) {
         if (!bk || !$bkDlgBody) return;
         const mk = getBookMark(bk);
-        const pct = getBookReadingPercent(bk, mk);
+        const progress = getBookProgressLabel(bk, mk);
         const pal = hashBookTitlePalette(bk.title);
         const tagsHtml = (bk.tags || []).map((t) => '<span class="mu-spec-badge">' + esc(t) + '</span>').join('');
         const genresHtml = (bk.genres || []).map((g) => '<span class="bk-genre-chip">' + esc(g) + '</span>').join('');
@@ -22886,19 +24366,19 @@
               '<div class="bk-series-vol-list">' +
                 seriesSiblings.map((vol) => {
                   const vmk = getBookMark(vol);
-                  const vpct = getBookReadingPercent(vol, vmk);
+                  const volProgress = getBookProgressLabel(vol, vmk);
                   const isCur = vol.id === bk.id;
                   return (
                     '<div class="bk-series-vol-row' + (isCur ? ' is-current' : '') + '">' +
                       '<span class="bk-series-vol-name" title="' + esc(vol.title) + '">' +
                         '<span class="t-num" style="color:var(--ink-3);margin-right:6px;">#' + (vol.volumeIndex || 1) + '</span>' +
                         esc(vol.title) +
-                        (vpct > 0 ? ' <span class="t-num" style="color:var(--accent);font-size:11px;">(' + vpct + '%)</span>' : '') +
+                      (volProgress ? ' <span class="t-num" style="color:var(--accent);font-size:11px;">(' + volProgress + ')</span>' : '') +
                       '</span>' +
                       '<div style="display:inline-flex;gap:4px;flex-shrink:0;">' +
                         (!isCur ? '<button class="btn btn-mini" type="button" data-bk-dlg-switch-vol="' + esc(vol.id) + '">详情</button>' : '') +
                         (vol.readable && !vol.isArchiveProtected
-                          ? '<button class="btn btn-mini btn-primary" type="button" data-bk-dlg-read-vol="' + esc(vol.id) + '">' + (vpct > 0 ? '续读' : '阅读') + '</button>'
+                        ? '<button class="btn btn-mini btn-primary" type="button" data-bk-dlg-read-vol="' + esc(vol.id) + '">' + (volProgress ? '续读' : '阅读') + '</button>'
                           : '') +
                       '</div>' +
                     '</div>'
@@ -22947,6 +24427,23 @@
               : '')
           : '';
 
+        const clearConfirm = booksState.detailClearConfirm && booksState.detailClearConfirm.bookId === bk.id
+          ? booksState.detailClearConfirm
+          : null;
+        const clearConfirmHtml = clearConfirm
+          ? '<div id="bkDlgClearConfirmBox" class="bk-edit-panel" style="margin-top:8px;">' +
+              (clearConfirm.loading
+                ? '<div style="font-size:12.5px;color:var(--ink-2);">正在核对本书可清除的阅读进度…</div>'
+                : '<div style="font-size:12.5px;line-height:1.6;color:var(--ink-2);">' +
+                    '确定清除《' + esc(bk.title || bk.fileName) + '》的阅读进度？<strong>仅清除续读位置与打开次数，保留书签、笔记、标签与编码</strong>。' +
+                  '</div>' +
+                  '<div style="display:flex;justify-content:flex-end;gap:6px;">' +
+                    '<button class="btn btn-mini" type="button" id="bkDlgCancelClearProgressBtn">取消</button>' +
+                    '<button class="btn btn-mini btn-warn" type="button" id="bkDlgConfirmClearProgressBtn">确认清除阅读进度</button>' +
+                  '</div>') +
+            '</div>'
+          : '';
+
         const markSectionHtml = isMature
           ? '<div class="bk-banner-note is-mature"><span>🔒 <strong>无痕私密模式</strong>：分级文学禁止记录阅读状态、星标收藏、评分与书评，进度与书签仅存当前会话内存。</span></div>'
           : '<div class="detail-mark-box">' +
@@ -22969,14 +24466,16 @@
               '</div>' +
               '<div style="margin-top:10px;display:flex;flex-direction:column;gap:6px;">' +
                 '<textarea id="bkDlgNoteInput" class="gal-search-input" style="max-width:none;height:86px;padding:8px;resize:vertical;" placeholder="写下本书长评、读后感或人物批注…">' + esc(mk.note || '') + '</textarea>' +
-                '<div style="display:flex;justify-content:flex-end;">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                  '<button class="btn btn-mini" type="button" id="bkDlgClearProgressBtn"' + (state.serverOnline ? '' : ' disabled') + ' title="' + (state.serverOnline ? '仅清除续读位置与打开次数，保留书签、笔记、标签与编码' : '纯离线模式不可清除阅读进度，请启动本机服务') + '">清除阅读进度</button>' +
                   '<button class="btn btn-mini btn-primary" type="button" id="bkDlgSaveNoteBtn">保存书评</button>' +
                 '</div>' +
               '</div>' +
+              clearConfirmHtml +
             '</div>';
 
         const readBtnHtml = bk.readable && !bk.isArchiveProtected
-          ? '<button class="btn btn-primary" type="button" id="bkDlgReadBtn" style="width:100%;justify-content:center;">' + ICONS.bookRead + '<span>' + (pct > 0 ? ('继续阅读 (' + pct + '%)') : '立即在线阅读') + '</span></button>'
+              ? '<button class="btn btn-primary" type="button" id="bkDlgReadBtn" style="width:100%;justify-content:center;">' + ICONS.bookRead + '<span>' + (progress ? ('继续阅读 (' + progress + ')') : '立即在线阅读') + '</span></button>'
           : '<div style="font-size:12px;color:var(--ink-3);padding:6px 8px;border:1px dashed var(--border);border-radius:6px;">' +
               (bk.isArchiveProtected ? '冷备保护归档包（严禁解压）' : '非直读文档格式，请使用本机程序打开或定位文件') +
             '</div>';
@@ -23066,6 +24565,8 @@
         booksState.detailBookId = bk.id;
         booksState.detailEditMetaOpen = false;
         booksState.detailCoverUrlOpen = false;
+        booksState.detailClearConfirm = null;
+        booksState.detailClearSeq = (booksState.detailClearSeq || 0) + 1;
         renderBookDetailContent(bk);
         if (!$bkDlg.open) {
           $bkDlg.showModal();
@@ -23076,6 +24577,8 @@
       if ($bkDlg) {
         $bkDlgCloseBtn.addEventListener('click', () => closeBookDetail());
         $bkDlg.addEventListener('close', () => {
+          booksState.detailClearConfirm = null;
+          booksState.detailClearSeq = (booksState.detailClearSeq || 0) + 1;
           const opts = bkDlgCloseOpts;
           bkDlgCloseOpts = null;
           popOverlayLayer('book-detail', opts);
@@ -23114,6 +24617,8 @@
               booksState.detailBookId = vbk.id;
               booksState.detailEditMetaOpen = false;
               booksState.detailCoverUrlOpen = false;
+              booksState.detailClearConfirm = null;
+              booksState.detailClearSeq = (booksState.detailClearSeq || 0) + 1;
               renderBookDetailContent(vbk);
             }
             return;
@@ -23192,6 +24697,89 @@
             await saveBookMarkApi(bk, { rating: cur.rating === r ? null : r }, false);
             renderBookDetailContent(bk);
             if (state.activeCategory === 'literature' && state.literatureView === 'studio') renderBooksStudio();
+            return;
+          }
+          if (e.target.closest('#bkDlgClearProgressBtn')) {
+            if (!state.serverOnline) {
+              showToast('当前为纯离线快照（只读），启动本地服务后可清除阅读进度');
+              return;
+            }
+            if (!bk.workKey) return;
+            const seq = ++booksState.detailClearSeq;
+            booksState.detailClearConfirm = {
+              bookId: bk.id,
+              workKey: bk.workKey,
+              loading: true,
+              revision: '',
+              affectedCount: 0,
+              localOnly: false
+            };
+            renderBookDetailContent(bk);
+            try {
+              const res = await fetch(state.serverBase + '/api/marks/clear-history/preview', {
+                method: 'POST',
+                headers: apiHeaders(true),
+                body: JSON.stringify({ scope: 'recent', workKeys: [bk.workKey] })
+              });
+              const data = await res.json();
+              if (seq !== booksState.detailClearSeq || booksState.detailBookId !== bk.id || !$bkDlg.open) return;
+              if (!res.ok || !data.ok || !data.revision) {
+                throw new Error(data.error || '预览失败');
+              }
+              const hasLocalPending = Boolean(booksState.pendingProgress?.has(bk.workKey));
+              if (Number(data.affectedCount || 0) === 0 && !hasLocalPending) {
+                booksState.detailClearConfirm = null;
+                renderBookDetailContent(bk);
+                showToast('本书当前没有可清除的阅读进度或打开记录');
+                return;
+              }
+              booksState.detailClearConfirm = {
+                bookId: bk.id,
+                workKey: bk.workKey,
+                loading: false,
+                revision: data.revision,
+                affectedCount: Number(data.affectedCount || 0),
+                localOnly: Number(data.affectedCount || 0) === 0 && hasLocalPending
+              };
+              renderBookDetailContent(bk);
+            } catch (err) {
+              if (seq !== booksState.detailClearSeq || booksState.detailBookId !== bk.id) return;
+              booksState.detailClearConfirm = null;
+              renderBookDetailContent(bk);
+              showToast('无法核对阅读进度：' + (err.message || err));
+            }
+            return;
+          }
+          if (e.target.closest('#bkDlgCancelClearProgressBtn')) {
+            booksState.detailClearConfirm = null;
+            booksState.detailClearSeq = (booksState.detailClearSeq || 0) + 1;
+            renderBookDetailContent(bk);
+            return;
+          }
+          if (e.target.closest('#bkDlgConfirmClearProgressBtn')) {
+            const conf = booksState.detailClearConfirm;
+            if (!conf || conf.loading || conf.bookId !== bk.id || conf.workKey !== bk.workKey) return;
+            booksState.detailClearConfirm = null;
+            booksState.detailClearSeq = (booksState.detailClearSeq || 0) + 1;
+            if (conf.localOnly) {
+              discardBookProgress(bk.workKey);
+              showToast('已清除《' + (bk.title || bk.fileName) + '》待保存的阅读进度（书签、笔记、标签与编码已保留）');
+              renderBookDetailContent(bk);
+              if (state.activeCategory === 'literature' && state.literatureView === 'studio') renderBooksStudio();
+              return;
+            }
+            const clearedRes = await clearTrackingHistory(
+              'recent',
+              [bk.workKey],
+              '已清除《' + (bk.title || bk.fileName) + '》的阅读进度（书签、笔记、标签与编码已保留）',
+              conf.revision
+            );
+            if (booksState.detailBookId === bk.id && $bkDlg.open) {
+              renderBookDetailContent(bk);
+            }
+            if (clearedRes?.ok && state.activeCategory === 'literature' && state.literatureView === 'studio') {
+              renderBooksStudio();
+            }
             return;
           }
           if (e.target.closest('#bkDlgSaveNoteBtn')) {
@@ -24160,6 +25748,80 @@
         };
       }
 
+      // 仅缓存本页内普通书籍尚未确认的快照。每本书至多保留一份最新位置。
+      function discardBookProgress(key) {
+        const job = booksState.pendingProgress?.get(key);
+        if (job?.timer) clearTimeout(job.timer);
+        booksState.pendingProgress?.delete(key);
+        if (bookReaderState.book?.workKey === key) {
+          clearTimeout(bookReaderState.saveTimer);
+          bookReaderState.saveTimer = null;
+          bookReaderState.dirtyProgress = false;
+        }
+      }
+
+      function retryPendingBookProgress(useKeepalive) {
+        const ka = typeof useKeepalive === 'boolean' ? useKeepalive : true;
+        return Promise.all(Array.from(booksState.pendingProgress?.values() || [], job => sendBookProgress(job, ka)));
+      }
+
+      function sendBookProgress(job, keepalive) {
+        const key = job.payload.workKey;
+        const queue = booksState.pendingProgress;
+        if (job.running || queue.get(key) !== job) return job.running;
+        if (job.timer) clearTimeout(job.timer);
+        job.timer = null;
+        job.running = (async () => {
+          if (job.after) await job.after;
+          job.after = null;
+          const encChain = booksState.encodingChains?.get(key);
+          if (encChain) await encChain.catch(() => {});
+          if (queue.get(key) !== job) return;
+          const startClearSeq = Number(booksState.historyClearSeq || 0);
+          let retryable = true;
+          try {
+            if (!state.serverOnline) throw new Error('服务不可用');
+            const res = await fetch(state.serverBase + '/api/books/mark', {
+              method: 'POST', headers: apiHeaders(true), body: JSON.stringify(job.payload),
+              keepalive: Boolean(keepalive),
+              ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(8000) } : {})
+            });
+            if (!res.ok) {
+              retryable = res.status === 408 || res.status === 429 || res.status >= 500;
+              throw new Error('HTTP ' + res.status);
+            }
+            const data = await res.json();
+            if (!data?.ok || !data.mark) throw new Error('缺少保存确认');
+            if (queue.get(key) !== job) return;
+            queue.delete(key);
+            const keyClearSeq = Number(booksState.clearedAtSeq?.get(key) || 0);
+            const globalClearSeq = Number(booksState.globalHistoryClearSeq || 0);
+            if (Math.max(keyClearSeq, globalClearSeq) > startClearSeq) return;
+            if (bookReaderState.book?.workKey === key && bookReaderState.progressVersion === job.version) {
+              bookReaderState.dirtyProgress = false;
+            }
+            const incomingTs = Number(data.mark.updatedAtMs || 0);
+            const currentTs = Number(booksState.marks[key]?.updatedAtMs || 0);
+            const clearedTs = Number(booksState.clearedMarkWatermarks?.get(key) || 0);
+            const floorTs = Math.max(currentTs, clearedTs);
+            if (floorTs === 0 || incomingTs > floorTs) {
+              booksState.marks[key] = data.mark;
+            }
+          } catch {
+            if (queue.get(key) !== job) return;
+            const retry = retryable && job.attempts < 2;
+            if (!job.attempts || !retry) {
+              showToast(retry ? '阅读进度尚未保存，稍后自动重试' : '阅读进度尚未保存，暂存于当前页面，请勿关闭网页');
+            }
+            if (retry) {
+              const delay = [1500, 4500][job.attempts++];
+              job.timer = setTimeout(() => sendBookProgress(job, false), delay);
+            }
+          }
+        })().finally(() => { job.running = null; });
+        return job.running;
+      }
+
       async function flushBookProgressSave(useKeepalive) {
         if (bookReaderState.saveTimer) {
           clearTimeout(bookReaderState.saveTimer);
@@ -24179,24 +25841,18 @@
           });
           return;
         }
-        if (!state.serverOnline || !bookReaderState.dirtyProgress) return;
-        const payload = buildCurrentProgressPayload();
-        if (!payload) return;
-        bookReaderState.dirtyProgress = false;
-        try {
-          const res = await fetch(state.serverBase + '/api/books/mark', {
-            method: 'POST',
-            headers: apiHeaders(true),
-            body: JSON.stringify(payload),
-            keepalive: Boolean(useKeepalive)
-          });
-          if (res.ok && !useKeepalive) {
-            const data = await res.json();
-            if (data && data.ok && data.mark) {
-              booksState.marks[bk.workKey] = data.mark;
-            }
-          }
-        } catch {}
+        if (!bookReaderState.dirtyProgress || !bk.workKey) return;
+        const queue = booksState.pendingProgress ||= new Map();
+        const version = bookReaderState.progressVersion;
+        let job = queue.get(bk.workKey);
+        if (!job || job.version !== version) {
+          const payload = buildCurrentProgressPayload();
+          if (!payload) return;
+          if (job?.timer) clearTimeout(job.timer);
+          job = { payload, version, attempts: 0, after: job?.running };
+          queue.set(bk.workKey, job);
+        }
+        return sendBookProgress(job, useKeepalive);
       }
 
       function scheduleBookProgressSave() {
@@ -24206,6 +25862,7 @@
           flushBookProgressSave(false);
           return;
         }
+        bookReaderState.progressVersion = (bookReaderState.progressVersion || 0) + 1;
         bookReaderState.dirtyProgress = true;
         if (bookReaderState.saveTimer) clearTimeout(bookReaderState.saveTimer);
         bookReaderState.saveTimer = setTimeout(() => {
@@ -24969,6 +26626,8 @@
       async function gotoBookChapter(chapterIdx, opts) {
         const options = opts || {};
         if (!bookReaderState.open || !bookReaderState.book) return;
+        if (bookReaderState.pendingOpen && !bookReaderState.toc) return;
+        const mySeq = ++bookReaderState.reqSeq;
         const total = Math.max(1, bookReaderState.totalChapters || 1);
         const targetIdx = Math.max(0, Math.min(total - 1, Number(chapterIdx)));
         const targetChunk = Math.max(0, Number(options.chunkIndex || 0));
@@ -24978,7 +26637,7 @@
         }
 
         if (bookReaderState.dirtyProgress && !options.skipPrevSave) {
-          await flushBookProgressSave(false);
+          void flushBookProgressSave(false);
         }
 
         bookReaderState.chapterIndex = targetIdx;
@@ -24991,7 +26650,6 @@
         bookReaderState.prevPreloadToken = (bookReaderState.prevPreloadToken || 0) + 1;
         bookReaderState.pendingSearchHighlight = options.highlightQuery || '';
         bookReaderState.pendingSearchParaIndex = Number.isInteger(options.paraIndex) ? options.paraIndex : -1;
-        const mySeq = ++bookReaderState.reqSeq;
         updateReaderHeaderAndProgressUi();
 
         if (bookPrefs.pageMode === 'paged') {
@@ -25011,9 +26669,22 @@
             scrollRatio: options.scrollRatio || 0,
             fragment: options.fragment || ''
           });
-          scheduleBookProgressSave();
+          if (!options.skipProgressSave) {
+            scheduleBookProgressSave();
+          }
+          // 同一次打开只在第一段正文成功渲染后计数。翻章、切编码不会重复计数。
+          if (bookReaderState.pendingOpen) {
+            bookReaderState.pendingOpen = false;
+            const bk = bookReaderState.book;
+            const session = bookReaderState.sessionSeq;
+            if (!bk.isMature) saveBookMarkApi(bk, { touchOpen: true }, true);
+            setTimeout(() => {
+              if (bookReaderState.open && bookReaderState.sessionSeq === session) $bkRdStage.focus();
+            }, 20);
+          }
           if (options.continueTts && bookReaderState.ttsActive) {
             requestAnimationFrame(() => {
+              if (!bookReaderState.open || mySeq !== bookReaderState.reqSeq) return;
               const nodes = collectChapterReadableNodes(targetIdx);
               if (nodes.length > 0) {
                 bookReaderState.ttsNodes = nodes;
@@ -25420,26 +27091,37 @@
       }
 
       async function loadBookTocAndStart(bk, encodingOverride, startOpts) {
+        if (!bookReaderState.open || bookReaderState.book !== bk) return;
+        const tocSeq = ++bookReaderState.reqSeq;
         const enc = encodingOverride || (bk.isMature
           ? (booksState.matureSessionEncodings.get(bk.id) || 'auto')
           : (getBookMark(bk).lastPosition?.encoding || 'auto'));
-        bookReaderState.encoding = enc;
         const url = state.serverBase + '/api/books/toc?id=' + encodeURIComponent(bk.id) + '&encoding=' + encodeURIComponent(enc);
-        const res = await fetch(url, { method: 'GET', headers: apiHeaders(false), cache: 'no-store' });
-        const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || '加载书籍目录失败');
+        let data;
+        try {
+          const res = await fetch(url, { method: 'GET', headers: apiHeaders(false), cache: 'no-store' });
+          data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data.error || '加载书籍目录失败');
+        } catch (err) {
+          if (tocSeq !== bookReaderState.reqSeq || !bookReaderState.open) return;
+          bookReaderState.loadingChapter = false;
+          throw err;
+        }
+        if (tocSeq !== bookReaderState.reqSeq || !bookReaderState.open || bookReaderState.book !== bk) return;
 
         bookReaderState.toc = data;
         bookReaderState.chapters = Array.isArray(data.chapters) ? data.chapters : [];
         bookReaderState.navTree = Array.isArray(data.navTree) ? data.navTree : [];
         bookReaderState.totalChapters = bookReaderState.chapters.length;
         bookReaderState.encoding = data.encoding || enc;
+        if (!bk.isMature) bk.chapterCount = bookReaderState.totalChapters;
 
         if (bookReaderState.drawerOpen) renderReaderDrawerBody();
         if (bookReaderState.settingsOpen) renderReaderSettingsPanel();
 
         const mk = getBookMark(bk);
-        const lp = mk.lastPosition;
+        const pending = bk.isMature ? null : booksState.pendingProgress?.get(bk.workKey);
+        const lp = pending?.payload.lastPosition || mk.lastPosition;
         const initCh = (startOpts && Number.isInteger(startOpts.chapterIndex))
           ? startOpts.chapterIndex
           : ((lp && Number.isInteger(Number(lp.chapterIndex))) ? Number(lp.chapterIndex) : 0);
@@ -25450,7 +27132,12 @@
           ? startOpts.page
           : (lp && Number.isInteger(Number(lp.pageInChapter)) ? Number(lp.pageInChapter) : 0);
 
-        await gotoBookChapter(initCh, { scrollRatio: initScroll, page: initPage, skipPrevSave: true });
+        await gotoBookChapter(initCh, {
+          scrollRatio: initScroll,
+          page: initPage,
+          skipPrevSave: true,
+          skipProgressSave: Boolean(startOpts && startOpts.skipProgressSave)
+        });
       }
 
       async function openBookReader(bookId, options) {
@@ -25468,10 +27155,20 @@
         clearReaderTtsSleepTimer();
         stopReaderTts(false);
         ensureSpeechVoicesListenerBound();
+        if (bookReaderState.open && bookReaderState.dirtyProgress) {
+          // 切书时先捕获旧书位置，异步保存不阻塞新书。
+          void flushBookProgressSave(false);
+        }
+        const session = ++bookReaderState.sessionSeq;
+        bookReaderState.encSeq = (bookReaderState.encSeq || 0) + 1;
+        bookReaderState.pendingOpen = true;
         bookReaderState.open = true;
         bookReaderState.book = bk;
         bookReaderState.toc = null;
         bookReaderState.chapters = [];
+        bookReaderState.totalChapters = 0;
+        bookReaderState.chapterIndex = 0;
+        bookReaderState.loadingChapter = false;
         bookReaderState.navTree = [];
         bookReaderState.loadedChapters = [];
         bookReaderState.searchResults = null;
@@ -25534,7 +27231,6 @@
           bookReaderState.pagedResizeObserver.observe($bkRdPagedStage);
         }
 
-        const mySeq = ++bookReaderState.reqSeq;
         if (bookPrefs.pageMode === 'paged') {
           $bkRdPagedTrack.innerHTML = '<div style="padding:36px;color:var(--bk-muted);">正在构建章节目录与索引…</div>';
         } else {
@@ -25543,13 +27239,8 @@
 
         try {
           await loadBookTocAndStart(bk, null, options);
-          if (mySeq !== bookReaderState.reqSeq || !bookReaderState.open) return;
-          if (!bk.isMature) {
-            saveBookMarkApi(bk, { touchOpen: true }, true);
-          }
-          setTimeout(() => { try { $bkRdStage.focus(); } catch {} }, 20);
         } catch (err) {
-          if (mySeq !== bookReaderState.reqSeq) return;
+          if (session !== bookReaderState.sessionSeq || !bookReaderState.open) return;
           const errHtml = '<div class="empty-state"><h3>打开阅读器失败</h3><p>' + esc(err.message || err) + '</p></div>';
           if (bookPrefs.pageMode === 'paged') $bkRdPagedTrack.innerHTML = errHtml;
           else $bkRdScrollPaper.innerHTML = errHtml;
@@ -25568,6 +27259,10 @@
           closeBookEpubLightbox({ fromPopState: true, silent: true });
         }
         stopReaderTts(false);
+        const session = ++bookReaderState.sessionSeq;
+        bookReaderState.encSeq = (bookReaderState.encSeq || 0) + 1;
+        bookReaderState.open = false;
+        bookReaderState.pendingOpen = false;
         bookReaderState.reqSeq++;
         bookReaderState.scrollFillSeq = (bookReaderState.scrollFillSeq || 0) + 1;
         bookReaderState.preloadToken = (bookReaderState.preloadToken || 0) + 1;
@@ -25578,13 +27273,16 @@
           cancelAnimationFrame(bookReaderState.scrollSyncRaf);
           bookReaderState.scrollSyncRaf = 0;
         }
-        await flushBookProgressSave(false);
+        // 关闭阅读器前同步捕获最新进度入队并异步落盘，立即收起遮罩不阻塞关闭体验
+        if (bookReaderState.loadedChapters.length) {
+          void flushBookProgressSave(false);
+        }
+        bookReaderState.dirtyProgress = false;
         if (bookReaderState.scrollObserver) {
           bookReaderState.scrollObserver.disconnect();
           bookReaderState.scrollObserver = null;
         }
         const wasMature = Boolean(bookReaderState.book && bookReaderState.book.isMature);
-        bookReaderState.open = false;
         bookReaderState.book = null;
         bookReaderState.loadedChapters = [];
         bookReaderState.chromeHoveringBar = false;
@@ -26412,16 +28110,58 @@
           } else if (id === 'bkRdEncSelect') {
             const nextEnc = e.target.value || 'auto';
             const bk = bookReaderState.book;
-            if (!bk) return;
+            if (!bk || !bookReaderState.open) return;
+            const session = bookReaderState.sessionSeq;
+            const encSeq = ++bookReaderState.encSeq;
+            // 切编码前先取消同书挂起的防抖保存定时器，杜绝旧定时器携旧编码反写覆盖
+            if (bookReaderState.saveTimer) {
+              clearTimeout(bookReaderState.saveTimer);
+              bookReaderState.saveTimer = null;
+            }
+            bookReaderState.dirtyProgress = false;
+            bookReaderState.encoding = nextEnc;
             if (bk.isMature) {
               booksState.matureSessionEncodings.set(bk.id, nextEnc);
             } else {
-              await saveBookMarkApi(bk, { lastPosition: { ...(getBookMark(bk).lastPosition || {}), encoding: nextEnc } }, true);
+              const key = bk.workKey;
+              const pendingJob = key ? booksState.pendingProgress?.get(key) : null;
+              if (pendingJob?.payload?.lastPosition) {
+                pendingJob.payload.lastPosition.encoding = nextEnc;
+              }
+              const chains = (booksState.encodingChains ||= new Map());
+              const prevEncChain = key ? chains.get(key) : null;
+              const prevRun = pendingJob?.running || null;
+              const runEncSave = (async () => {
+                if (prevRun) await prevRun.catch(() => {});
+                if (prevEncChain) await prevEncChain.catch(() => {});
+                if (encSeq !== bookReaderState.encSeq || session !== bookReaderState.sessionSeq || !bookReaderState.open || bookReaderState.book !== bk) {
+                  return;
+                }
+                // 仅增量提交 encoding 字段，严禁把旧 lastPosition 进度字段一并回传反覆盖异端章节
+                await saveBookMarkApi(bk, { lastPosition: { encoding: nextEnc } }, true);
+              })();
+              if (key) {
+                chains.set(key, runEncSave);
+                runEncSave.finally(() => {
+                  if (chains.get(key) === runEncSave) chains.delete(key);
+                });
+              }
+              await runEncSave;
+              if (encSeq !== bookReaderState.encSeq || session !== bookReaderState.sessionSeq || !bookReaderState.open || bookReaderState.book !== bk) {
+                return;
+              }
             }
-            await loadBookTocAndStart(bk, nextEnc, { chapterIndex: bookReaderState.chapterIndex });
+            try {
+              // 切编码重载目录与定位章节时跳过自动保存进度，避免重排章数覆写异端进度
+              await loadBookTocAndStart(bk, nextEnc, { chapterIndex: bookReaderState.chapterIndex, skipProgressSave: true });
+            } catch (err) {
+              if (encSeq !== bookReaderState.encSeq || session !== bookReaderState.sessionSeq || !bookReaderState.open) return;
+              showToast('切换编码重新加载目录失败：' + (err.message || err));
+            }
           }
         });
 
+        window.addEventListener('online', retryPendingBookProgress);
         document.addEventListener('visibilitychange', () => {
           if (document.visibilityState === 'hidden' && bookReaderState.open) {
             flushBookProgressSave(true);
@@ -26431,6 +28171,7 @@
           if (bookReaderState.open) {
             flushBookProgressSave(true);
           }
+          retryPendingBookProgress();
         });
       }
 
@@ -27185,6 +28926,7 @@
         // 5. 音乐工作台内全局播放快捷控制（非弹窗且非输入焦点）
         if (
           !isTyping && audioState.current && !$dialog.open && !$execDialog.open && !$adoptDialog.open &&
+          (!$programDiffModal || !$programDiffModal.open) &&
           $drawerBackdrop.hidden && !loreState.open && !mangaState.open && !galleryState.lbOpen && !photoState.lbOpen &&
           state.activeCategory === 'music' && state.musicView === 'studio'
         ) {
@@ -27208,13 +28950,13 @@
           }
         }
 
-        if (e.key === '[' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTyping && !$dialog.open && !$execDialog.open && !$adoptDialog.open && (!$settingsDlg || !$settingsDlg.open) && $drawerBackdrop.hidden && !loreState.open && !mangaState.open && !photoState.lbOpen && !galleryState.lbOpen) {
+        if (e.key === '[' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTyping && !$dialog.open && !$execDialog.open && !$adoptDialog.open && (!$settingsDlg || !$settingsDlg.open) && (!$programDiffModal || !$programDiffModal.open) && $drawerBackdrop.hidden && !loreState.open && !mangaState.open && !photoState.lbOpen && !galleryState.lbOpen) {
           e.preventDefault();
           toggleSidebarCollapsed();
           return;
         }
 
-        if (e.key === '/' && !isTyping && !$dialog.open && !$execDialog.open && !$adoptDialog.open && $drawerBackdrop.hidden && !loreState.open && !mangaState.open && !photoState.lbOpen) {
+        if (e.key === '/' && !isTyping && !$dialog.open && !$execDialog.open && !$adoptDialog.open && (!$programDiffModal || !$programDiffModal.open) && $drawerBackdrop.hidden && !loreState.open && !mangaState.open && !photoState.lbOpen) {
           e.preventDefault();
           $search.focus();
           $search.select();
@@ -27231,6 +28973,8 @@
       document.getElementById('portalTitleText').textContent = DATA.libraryTitle || '个人图书馆';
       updatePortalSubtitle();
       updateThemeUI();
+      syncOfflineModeStrip();
+      syncTopbarMoreAlert();
       applyStateFromHash();
       render();
       probeLocalServer();

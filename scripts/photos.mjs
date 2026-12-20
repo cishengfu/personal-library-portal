@@ -8,13 +8,18 @@
  * - 复用画廊 GalleryThumbDaemon（本地 480px JPG 磁盘缓存）+ 可选 ffmpeg 按需抽取视频封面帧
  */
 
+import {
+  trackWorkbenchSources,
+  tryReadWorkbenchSnapshot,
+  resolveSourceDiskUid,
+  resolveWorkbenchSourceRoot
+} from './guard.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import {
-  isPrivacyPath,
   normalizeLocalWinPath,
   winNaturalCompare,
   writeFileAtomic
@@ -508,27 +513,10 @@ function extractPhotoYear(takenMs, albumName, fileName, mtimeMs) {
 function getPhotosSourcesFromConfig(config) {
   const photosCat = (config?.categories || []).find((c) => c && c.id === 'photos');
   if (!photosCat || !Array.isArray(photosCat.sources)) return [];
-  return photosCat.sources.filter((s) => s && typeof s.path === 'string' && s.path.trim());
-}
-
-function resolvePhotoSourceRoot(src, config, mounts) {
-  const effectiveMounts = buildFallbackMountMap(config, mounts);
-  const diskUid = String(
-    src.diskUid ||
-    (config?.drives || []).find((d) => d.id === src.drive)?.diskUid ||
-    `disk-${String(src.drive || 'f').toLowerCase()}`
-  ).trim();
-  const rawRoot = effectiveMounts.get(diskUid) || (src.drive ? `${src.drive}:\\` : '');
-  if (!rawRoot) return null;
-  const rel = String(src.path || '').replace(/^[/\\]+|[/\\]+$/g, '');
-  const absRoot = normalizeLocalWinPath(path.win32.join(rawRoot, rel));
-  if (!absRoot) return null;
-  return {
-    diskUid,
-    drive: rawRoot.slice(0, 1).toUpperCase(),
-    relBase: rel.replace(/\\/g, '/'),
-    absRoot
-  };
+  return photosCat.sources.filter((s) => s && typeof s.path === 'string' && s.path.trim()).map(src => ({
+    ...src,
+    diskUid: resolveSourceDiskUid(src, config)
+  }));
 }
 
 /**
@@ -539,16 +527,25 @@ export async function scanPhotosIndex({
   portalRoot,
   mounts = null,
   previousIndex = null,
+  forceReprobe = false,
+  readCurrentConfig = null,
   writeToDisk = true
 } = {}) {
   const startedAt = Date.now();
-  const privacyConfig = config?.privacy || {};
   const mountMap = mounts instanceof Map ? mounts : buildFallbackMountMap(config, mounts);
   const sources = getPhotosSourcesFromConfig(config);
 
+  const scan = trackWorkbenchSources(config, 'photos', sources);
+  const { data: prevData, error: prevReadError } = tryReadWorkbenchSnapshot(
+    portalRoot,
+    'photos',
+    PHOTOS_INDEX_SCHEMA,
+    'items',
+    previousIndex
+  );
   const prevByKey = new Map();
-  if (previousIndex && Array.isArray(previousIndex.items)) {
-    for (const item of previousIndex.items) {
+  if (!forceReprobe && scan.trusted(prevData) && prevData && prevData.schemaVersion === PHOTOS_INDEX_SCHEMA && Array.isArray(prevData.items)) {
+    for (const item of prevData.items) {
       if (item && item.diskUid && item.relPath) {
         prevByKey.set(`${item.diskUid}|${normalizeRelPathKey(item.relPath)}`, item);
       }
@@ -558,8 +555,6 @@ export async function scanPhotosIndex({
   const items = [];
   const volumeMap = new Map();
   const albumMap = new Map();
-  const onlineDiskUids = new Set();
-  const offlineDiskUids = new Set();
   let skippedCacheCount = 0;
 
   function ensureVolume(diskUid, drive, rawVolName, volRelPath) {
@@ -612,19 +607,17 @@ export async function scanPhotosIndex({
   }
 
   for (const src of sources) {
-    const resolved = resolvePhotoSourceRoot(src, config, mountMap);
-    if (!resolved || !fs.existsSync(resolved.absRoot)) {
-      if (src.diskUid) offlineDiskUids.add(String(src.diskUid));
-      continue;
-    }
-    onlineDiskUids.add(resolved.diskUid);
+    const resolved = resolveWorkbenchSourceRoot(src, config, mountMap);
+    if (!scan.start(src, resolved?.absRoot)) continue;
+    const startAt = items.length;
 
     const walk = (absDir, relSegments) => {
-      if (isPrivacyPath(absDir, privacyConfig)) return;
+      if (scan.blocked(absDir)) return;
       let entries;
       try {
         entries = fs.readdirSync(absDir, { withFileTypes: true });
       } catch {
+        scan.fail();
         return;
       }
       entries.sort((a, b) => winNaturalCompare(a.name, b.name));
@@ -632,7 +625,7 @@ export async function scanPhotosIndex({
       for (const ent of entries) {
         if (ent.isSymbolicLink()) continue;
         const childAbs = path.win32.join(absDir, ent.name);
-        if (isPrivacyPath(childAbs, privacyConfig)) continue;
+        if (scan.blocked(childAbs)) continue;
 
         if (ent.isDirectory()) {
           if (PHOTO_IGNORED_DIR_NAMES.has(ent.name.toLowerCase())) {
@@ -659,6 +652,7 @@ export async function scanPhotosIndex({
         try {
           st = fs.statSync(childAbs);
         } catch {
+          scan.fail();
           continue;
         }
         if (!st.isFile() || st.size <= 0) continue;
@@ -691,7 +685,7 @@ export async function scanPhotosIndex({
           prev &&
           prev.sizeBytes === st.size &&
           prev.mtimeMs === mtimeMs &&
-          (kind === 'video' || (prev.width > 0 && prev.height > 0) || previousIndex?.schema === PHOTOS_INDEX_SCHEMA)
+          (kind === 'video' || (prev.width > 0 && prev.height > 0) || prevData?.schemaVersion === PHOTOS_INDEX_SCHEMA)
         );
         if (canReusePrev) {
           width = prev.width || 0;
@@ -738,64 +732,72 @@ export async function scanPhotosIndex({
           offline: false
         };
         items.push(asset);
-
-        vol.totalCount++;
-        album.totalCount++;
-        if (kind === 'image') { vol.imageCount++; album.imageCount++; }
-        else if (kind === 'raw') { vol.rawCount++; album.rawCount++; }
-        else if (kind === 'video') { vol.videoCount++; album.videoCount++; }
-
-        if (subFolder) {
-          album.subFoldersMap.set(subFolder, (album.subFoldersMap.get(subFolder) || 0) + 1);
-        }
-
-        if (effectiveTimeMs > 0) {
-          if (!album.minTimeMs || effectiveTimeMs < album.minTimeMs) album.minTimeMs = effectiveTimeMs;
-          if (!album.maxTimeMs || effectiveTimeMs > album.maxTimeMs) album.maxTimeMs = effectiveTimeMs;
-        }
-        if (year > 0 && (!album.year || year > album.year)) {
-          album.year = year;
-        }
-
-        // 智能挑选默认封面：优先高信息量实拍横/竖图，自动将文档表格/低清裁切/截图降权
-        const coverScore = computePhotoCoverScore(asset);
-        if (coverScore > album.coverScore) {
-          album.coverScore = coverScore;
-          album.coverAssetId = id;
-        }
-        if (coverScore > vol.coverScore) {
-          vol.coverScore = coverScore;
-          vol.coverAssetId = id;
-        }
       }
     };
 
     walk(resolved.absRoot, []);
+    if (scan.failed) {
+      items.length = startAt;
+    }
   }
 
-  // 离线盘保留上次缓存快照（只读展示，不丢失）
-  if (offlineDiskUids.size > 0 && previousIndex && Array.isArray(previousIndex.items)) {
-    for (const prevItem of previousIndex.items) {
-      if (!prevItem || !offlineDiskUids.has(prevItem.diskUid) || onlineDiskUids.has(prevItem.diskUid)) continue;
-      const cloned = { ...prevItem, offline: true };
-      items.push(cloned);
-      const vol = ensureVolume(cloned.diskUid, cloned.drive, cloned.volumeName || '离线相册', '');
-      const album = ensureAlbum(cloned.diskUid, cloned.drive, vol, cloned.albumName || '离线相册', '');
-      vol.totalCount++;
-      album.totalCount++;
-      if (cloned.kind === 'image') { vol.imageCount++; album.imageCount++; }
-      else if (cloned.kind === 'raw') { vol.rawCount++; album.rawCount++; }
-      else if (cloned.kind === 'video') { vol.videoCount++; album.videoCount++; }
-      if (cloned.subFolder) {
-        album.subFoldersMap.set(cloned.subFolder, (album.subFoldersMap.get(cloned.subFolder) || 0) + 1);
+  // 离线盘保留上次缓存快照（只读展示，不丢失）；全盘在线时自动忽略损坏旧缓存覆盖重建自愈
+  if (scan.partial) {
+    if (prevReadError) throw prevReadError;
+    if (prevData) {
+      scan.checkPrevious(prevData);
+      const oldVolumes = new Map((prevData.volumes || []).map(v => [v.id, v]));
+      const oldAlbums = new Map((prevData.albums || []).map(a => [a.id, a]));
+      for (const prevItem of prevData.items) {
+        if (!scan.retain(prevItem)) continue;
+        const cloned = { ...prevItem, offline: true };
+        items.push(cloned);
+        const v = oldVolumes.get(cloned.volumeId), a = oldAlbums.get(cloned.albumId);
+        const vol = ensureVolume(cloned.diskUid, cloned.drive, v?.name || cloned.volumeName || '离线相册', v?.relPath || '');
+        const album = ensureAlbum(cloned.diskUid, cloned.drive, vol, a?.name || cloned.albumName || '离线相册', a?.relPath || '');
+        cloned.volumeId = vol.id;
+        cloned.albumId = album.id;
       }
-      if (!album.coverAssetId) album.coverAssetId = cloned.id;
-      if (!vol.coverAssetId) vol.coverAssetId = cloned.id;
+    }
+  }
+
+  // 只用最终保留的条目计算统计，不能把失败来源已遍历的前半部分重复计入相册。
+  for (const asset of items) {
+    const vol = volumeMap.get(asset.volumeId);
+    const album = albumMap.get(asset.albumId);
+    const { id, kind, subFolder, takenMs: effectiveTimeMs, year } = asset;
+    vol.totalCount++;
+    album.totalCount++;
+    if (kind === 'image') { vol.imageCount++; album.imageCount++; }
+    else if (kind === 'raw') { vol.rawCount++; album.rawCount++; }
+    else if (kind === 'video') { vol.videoCount++; album.videoCount++; }
+
+    if (subFolder) {
+      album.subFoldersMap.set(subFolder, (album.subFoldersMap.get(subFolder) || 0) + 1);
+    }
+
+    if (effectiveTimeMs > 0) {
+      if (!album.minTimeMs || effectiveTimeMs < album.minTimeMs) album.minTimeMs = effectiveTimeMs;
+      if (!album.maxTimeMs || effectiveTimeMs > album.maxTimeMs) album.maxTimeMs = effectiveTimeMs;
+    }
+    if (year > 0 && (!album.year || year > album.year)) {
+      album.year = year;
+    }
+
+    // 智能挑选默认封面：优先高信息量实拍横/竖图，自动将文档表格/低清裁切/截图降权
+    const coverScore = computePhotoCoverScore(asset);
+    if (coverScore > album.coverScore) {
+      album.coverScore = coverScore;
+      album.coverAssetId = id;
+    }
+    if (coverScore > vol.coverScore) {
+      vol.coverScore = coverScore;
+      vol.coverAssetId = id;
     }
   }
 
   // 整理 volumes 与 albums 排序
-  const albums = Array.from(albumMap.values()).map((alb) => {
+  const albums = Array.from(albumMap.values()).filter(a => a.totalCount > 0).map((alb) => {
     const subFolders = Array.from(alb.subFoldersMap.entries())
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => winNaturalCompare(a.name, b.name));
@@ -833,6 +835,7 @@ export async function scanPhotosIndex({
   });
 
   const volumes = Array.from(volumeMap.values())
+    .filter(v => v.totalCount > 0)
     .map(({ coverScore, ...rest }) => rest)
     .sort((a, b) => winNaturalCompare(b.name, a.name));
 
@@ -868,6 +871,8 @@ export async function scanPhotosIndex({
     albums,
     items
   };
+  scan.finish(indexData);
+  if (readCurrentConfig) scan.verifyConfig(readCurrentConfig());
 
   if (writeToDisk && portalRoot) {
     const outPath = path.join(portalRoot, 'data', 'photos-index.json');

@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import {
   winNaturalCompare,
   stripOrderPrefix,
-  writeFileAtomic,
+  writeFileAtomic, commitPublication,
   groupCompanionFiles,
   DEFAULT_COMPANION_RULES,
   isSafeThumbForCleanup,
@@ -371,6 +371,7 @@ export class LibraryScanner {
     this.portalRoot = path.resolve(options.portalRoot || DEFAULT_PORTAL_ROOT);
     this.dbPath = options.dbPath || path.join(this.portalRoot, 'data', 'library.db');
     this.fullMode = Boolean(options.fullMode);
+    this.deferPublication = Boolean(options.deferPublication);
     this.autoIssueIdentity = options.autoIssueIdentity !== false;
     this.mountedDrivesOverride = Array.isArray(options.mountedDrives) ? options.mountedDrives : null;
     this.quiet = Boolean(options.quiet);
@@ -469,7 +470,7 @@ export class LibraryScanner {
       this.privacySkippedCount++;
       return true;
     }
-    if (isMatureFolderName(entryName, this.config) || isMatureVaultPath(fullPath, this.config)) {
+    if (isMatureFolderName(entryName, this.config) || isMatureVaultPath(fullPath, this.config, this.liveVaultDisks)) {
       this.privacySkippedCount++;
       return true;
     }
@@ -1293,6 +1294,7 @@ export class LibraryScanner {
       }
 
       const disks = discovery.disks;
+      this.liveVaultDisks = disks.filter(d => d.isOnline);
       const onlineDiskUids = [];
       for (const d of disks) {
         this.driveByUid.set(d.diskUid, d);
@@ -1833,9 +1835,10 @@ export class LibraryScanner {
       };
 
       const markdownPath = path.join(this.portalRoot, '4.全馆目录清单.md');
-      writeFileAtomic(indexPath, JSON.stringify(indexPayload, null, 2), 'utf8');
-      writeFileAtomic(introsPath, JSON.stringify(allMangaIntros), 'utf8');
-      writeFileAtomic(markdownPath, this.renderMarkdown(indexPayload), 'utf8');
+      if (!this.deferPublication) commitPublication(this.portalRoot,[
+        [indexPath,JSON.stringify(indexPayload,null,2)],[introsPath,JSON.stringify(allMangaIntros)],
+        [markdownPath,this.renderMarkdown(indexPayload)]
+      ]);
 
       // 短命扫盘落定后尝试切回单文件 DELETE 模式，防止后续 build-portal 只读打开时在移动盘生成 -wal/-shm 侧车
       db.trySwitchToSingleFileMode();
@@ -1851,7 +1854,7 @@ export class LibraryScanner {
       );
       this.log(`  - 音乐单曲：${indexPayload.summary.highlights.musicTracks} 首`);
       this.log(`  - SQLite 主库：${this.dbPath} (${formatBytes(fs.statSync(this.dbPath).size)})`);
-      this.log(`  - 兼容索引：${indexPath} (${formatBytes(fs.statSync(indexPath).size)})`);
+      if (!this.deferPublication) this.log(`  - 兼容索引：${indexPath} (${formatBytes(fs.statSync(indexPath).size)})`);
 
       return {
         indexPayload,
@@ -1991,6 +1994,7 @@ function parseCliArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--full') opts.fullMode = true;
+    else if (a === '--defer-publication') opts.deferPublication=true;
     else if (a === '--no-issue-id') opts.autoIssueIdentity = false;
     else if (a === '--portal-root' && argv[i + 1]) opts.portalRoot = argv[++i];
     else if (a === '--db' && argv[i + 1]) opts.dbPath = argv[++i];

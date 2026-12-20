@@ -4,7 +4,7 @@
 >
 > *Zero-dependency, read-only local multimedia library portal for Windows — featuring curated bookshelves, four dedicated media studios, offline single-file HTML snapshots, and optional portable runtime support.*
 
-[![Version](https://img.shields.io/badge/version-3.0.0-8E3A2B?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-3.0.2-8E3A2B?style=flat-square)](#)
 [![Runtime](https://img.shields.io/badge/Node.js-22.5%2B%20%7C%2024%20LTS-339933?style=flat-square)](https://nodejs.org/)
 [![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-2B6251?style=flat-square)](#设计哲学与架构铁律)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square)](#快速开始)
@@ -59,6 +59,8 @@
   - 全站弹窗与阅读器统一接入 `overlayHistoryStack`，支持 `Esc` 与鼠标侧键逐层返回。
 
 ### 2. 四大专业工作台与漫画/画册阅读器
+
+音乐实体画册独立记忆六项设置。首次打开默认右开双页、封面单页、保留跨页宽图、适应高度、自动隐栏。缺少某一项时使用画册默认值，已保存的画册设置继续生效。
 
 | 工作台 / 模块 | 核心特性 |
 |---|---|
@@ -163,6 +165,8 @@
 - **双便携浏览器三级故障转移**：当以 `--portable-browser` 启动时，门户按 `runtime\browsers\primary\chrome.exe`（App 独立窗口 + 盘内 Profile）→ `runtime\browsers\backup\chrome.exe` → 系统默认浏览器的顺序自动回退；亦可通过 `--backup-browser` 或 `--system-browser` 手动指定。
 - **相对路径去盘符硬编码**：`config.json` 中的 `players.*.candidates` 支持直接填写 `runtime\mpvnet\mpvnet.exe` 等相对路径，门户会根据当前运行根目录与在线主盘位置自动解析并优先调度盘内便携版。
 
+应用版本为 3.0.2，健康检查的兼容协议版本仍为 2.1.0。新版便携启动会等待页面建立会话，启动失败或等待超时会尝试下一项。
+
 ### 2. 运行库完整性校验与防杀毒误删自愈
 
 异机环境偶发杀毒软件误隔离便携 `.exe` 时，可使用内置工具基于 SHA-256 体检并从 `runtime\_archives\` 一键还原：
@@ -171,12 +175,14 @@
 # 1. 首次准备完 runtime/ 后生成 SHA-256 校验清单
 node scripts/restore-runtime.mjs --generate-manifest
 
-# 2. 日常体检全部 9 项组件完整性（正常退出码 0，缺失或哈希不符退出码 2）
+# 2. 日常体检全部 9 项组件完整性（正常退出码 0，程序异常为 2，仅冷备异常为 3）
 node scripts/restore-runtime.mjs --check
 
 # 3. 自动解压还原缺失或损坏的组件（也可直接双击根目录 5.【运行库自检与防误删还原】.bat）
 node scripts/restore-runtime.mjs --restore
 ```
+
+还原前请退出相关程序。工具会先验证冷备和临时解压结果，再替换组件。旧清单若没有附属文件摘要，部分文件只能检查是否存在。还原成功后先试用新版，再决定是否清理保留的旧版副本。
 
 ### 3. 本地编译无快捷方式箭头原生启动壳（`.exe`）
 

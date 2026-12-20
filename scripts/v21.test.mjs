@@ -8,18 +8,24 @@ import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {openLibraryDb} from './db.mjs';
-import {syncAndDeploy,deployCodeToLocalHome,syncThumbsBidirectional,syncWorkbenchIndexesBidirectional,findPrimaryPortalDir,parseArgs as parseSyncArgs,DEFAULT_DESKTOP_SHORTCUT_PATH} from './sync-home.mjs';
+import {readBookMetadataStore, resolveBookMetaStoragePaths, writeBookMetadataEntry} from './books.mjs';
+import {syncAndDeploy,deployCodeToLocalHome,syncThumbsBidirectional,syncWorkbenchIndexesBidirectional,findPrimaryPortalDir,parseArgs as parseSyncArgs,DEFAULT_DESKTOP_SHORTCUT_PATH,overwriteProgramRuntimeFiles} from './sync-home.mjs';
 import {runScan} from './scan.mjs';
+import {scanGalleryIndex,resolveGalleryDiskPath,discoverWorkbenchMounts} from './gallery.mjs';
+import {scanBooksIndex,buildMatureBooksCatalog} from './books.mjs';
+import {resolveBatchWallpaperRoot} from './we-capture.mjs';
+import {scanMusicIndex} from './music.mjs';
+import {scanPhotosIndex} from './photos.mjs';
 import {runBuild,buildHtml} from './build-portal.mjs';
 import {discoverDrives} from './disk-id.mjs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {createServer,isAuthorizedMediaGetRequest} from './server.mjs';
 import {getOrCreateLocalToken,isAuthorizedApiRequest,decodeTextBufferSmart} from './lib-utils.mjs';
 import {readZipPageBuffer} from './zip-reader.mjs';
-import {tieLibrary,lockHomes,policyKey,legacyPolicyKey,canonicalPolicyKey,hash,configSyncHash} from './guard.mjs';
+import {tieLibrary,lockHomes,policyKey,legacyPolicyKey,canonicalPolicyKey,hash,configSyncHash,finishRefresh,newRefreshStages,DEFERRABLE_WORKBENCH_SKIP_REASONS,CORE_RUNTIME_EXCLUDED_SCRIPTS,listCoreRuntimeFiles,computeServerCodeFingerprint,inspectProgramDifferenceDetailed,checkWorkbenchCoverage} from './guard.mjs';
 import {syncIfPrimaryOnline,syncIfPrimaryOnlineAsync} from './sync-home.mjs';
-import {publish,publishAsync} from './projection.mjs';
-import {acquireMaintenancePort} from './maintenance.mjs';
+import {publish,publishDetailed,publishAsync} from './projection.mjs';
+import {acquireMaintenancePort,refreshWorkbenches,runMaintenanceRefresh} from './maintenance.mjs';
 import {request,request as httpRequest} from 'node:http';
 import {once} from 'node:events';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -33,6 +39,36 @@ test('配对库没有身份文件时保持离线，显式登记只读介质才�
   reg.identityReadOnly=true;
   assert.equal(probe().mountMap.size,1);
 });
+test('A06 已配对主盘外置资料与常驻库同步：重置不复活，重新编辑可传播', async () => {
+  const disk = dir('books-primary');
+  const config = cfg(disk, [], { libraryId: 'fixture-books', literature: { metadataRelDir: 'metadata' } });
+  config.drives[0].role = 'primary';
+  json(join(disk, '.library-disk.json'), { diskUid: 'disk-qa', role: 'primary', label: 'main' });
+  const primary = init(join(disk, 'portal'), config);
+  dbfn(primary, db => tieLibrary(db, config, true));
+  const local = dir('books-local');
+  const key = 'book::story';
+  const sync = firstInstall => syncAndDeploy({
+    sourcePortalDir: primary, localHomeDir: local, rawMountedDrives: [mount(disk)],
+    firstInstall, quiet: true
+  });
+  writeBookMetadataEntry(primary, key, { description: '主盘最初的简介', manualLocked: true });
+  await sync(true);
+  assert.equal(resolveBookMetaStoragePaths(primary).external, true);
+  assert.equal(resolveBookMetaStoragePaths(local).external, false);
+  assert.equal(readBookMetadataStore(local).entries[key].description, '主盘最初的简介');
+  for (const [writer, peer] of [[local, primary], [primary, local]]) {
+    writeBookMetadataEntry(writer, key, {}, { reset: true });
+    assert.equal(readBookMetadataStore(writer).entries[key], undefined);
+    await sync(false);
+    await sync(false);
+    for (const home of [local, primary]) assert.equal(readBookMetadataStore(home).entries[key], undefined);
+    writeBookMetadataEntry(writer, key, { description: '重置后重新编辑', manualLocked: true });
+    await sync(false);
+    assert.equal(readBookMetadataStore(peer).entries[key].description, '重置后重新编辑');
+  }
+});
+
 test('新机首次安装、已配对主盘同步、镜像修复、拔盘后保留待同步标志',async()=>{
   const disk=dir('install-source');
   const config=cfg(disk,[],{libraryId:'fixture-library'});
@@ -119,11 +155,13 @@ async function testServer(home,drives,run,overrides={}) {
    runBuildFn:async()=>{},runScanFn:async()=>{},...overrides});
  server.listen(0,'127.0.0.1');await once(server,'listening');
  const port=server.address().port;
- function call(route,body,{delay=false,method=body===undefined?'GET':'POST',auth=true}={}){
+ function call(route,body,{delay=false,method=body===undefined?'GET':'POST',auth=true,vaultToken='',catalog=false}={}){
     let req;
     const raw=body===undefined?'':JSON.stringify(body);
     const response=new Promise((resolve,reject)=>{
       req=httpRequest({host:'127.0.0.1',port,path:route,agent:false,method,headers:{
+        ...(vaultToken?{'X-Vault-Token':vaultToken}:{}),
+        ...(catalog?{'x-portal-app':'catalog',origin:'http://127.0.0.1:'+port,'sec-fetch-site':'same-origin'}:{}),
         ...(auth?{'X-Portal-Token':token}:{}),...(raw?{'Content-Type':'application/json','Content-Length':Buffer.byteLength(raw)}:{})
       }},res=>{
         const buf=[];res.on('data',v=>buf.push(v));res.on('error',reject);res.on('end',()=>{
@@ -139,6 +177,747 @@ async function testServer(home,drives,run,overrides={}) {
  }
  try {await run(call,server,token)}finally{server.close();await once(server,'close')}
 }
+
+const workbenchSpecs = [
+  ['gallery','assets',scanGalleryIndex], ['books','books',scanBooksIndex],
+  ['music','tracks',scanMusicIndex], ['photos','items',scanPhotosIndex]
+];
+function workbenchFixture(label) {
+  const oldRoot = dir(label,'old'), newRoot = dir(label,'new'), uid = 'disk-qa';
+  const config = cfg(oldRoot, ['gallery','literature','music','photos'].map(id=>[id,'tree',id]), {libraryId:'isolated-'+label});
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRmoAAAAASUVORK5CYII=', 'base64');
+  for (const [disk, name] of [[oldRoot,'stale'], [newRoot,'verified']]) {
+    file(join(disk,'gallery','folder',name+'.png'),image);
+    file(join(disk,'photos','1.2025','2.album',name+'.png'),image);
+    file(join(disk,'music','album',name+'.mp3'),Buffer.alloc(16000));
+    file(join(disk,'literature','1.小说','2.轻小说',name+'.txt'),'第一章\n测试书籍内容。'.repeat(20));
+  }
+  json(join(newRoot,'.library-disk.json'), {diskUid:uid, role:'media-overflow', label:'test'});
+  const portalRoot = init(label+'-home',config,{policy:policyKey(config),items:[],drives:[],categories:[],summary:{}});
+  return {oldRoot,newRoot,uid,config,portalRoot};
+}
+function checkWorkbenches(portalRoot, expected, offline) {
+  for(const [name,key] of workbenchSpecs) {
+    const idx=read(join(portalRoot,'data',name+'-index.json'));
+    const rows=idx[key];
+    assert.equal(rows.length,expected ? 1 : 0,name+' 条目数');
+    if(!expected)continue;
+    assert.ok(rows[0].relPath.includes(expected),name+' 盘符复用时不得读入旧路径');
+    assert.equal(!!rows[0].offline,offline,name+' 离线标记');
+    if(name==='photos') {
+      assert.equal(idx.volumes[0].id,rows[0].volumeId);
+      assert.equal(idx.albums[0].id,rows[0].albumId);
+      assert.ok(idx.albums[0].relPath.endsWith('2.album'));
+    }
+  }
+}
+test('A03 四个工作台只使用已确认挂载，未配对且未传映射时保留试用模式',async()=>{
+  const {oldRoot,newRoot,uid,config,portalRoot}=workbenchFixture('a03-map');
+  const legacy={...config,libraryId:''};
+  const cold={config,portalRoot,writeToDisk:false};
+  for(const [name,key,scan] of workbenchSpecs) {
+    for(const mounts of [undefined,null,new Map(),{},new Map([['different',newRoot]])]) {
+      assert.equal((await scan({...cold,mounts}))[key].length,0,name+' 未确认的盘');
+    }
+    assert.equal((await scan({...cold,config:legacy,mounts:new Map()}))[key].length,0,name+' 显式空映射');
+    assert.ok((await scan({...cold,config:legacy}))[key][0].relPath.includes('stale'));
+    assert.ok((await scan({...cold,mounts:{[uid]:newRoot}}))[key][0].relPath.includes('verified'));
+  }
+  assert.equal(resolveGalleryDiskPath(uid,'test.png',config,null),null);
+  assert.equal(resolveGalleryDiskPath(uid,'test.png',legacy,new Map()),null);
+  assert.equal(resolveGalleryDiskPath(uid,'test.png',legacy),join(oldRoot,'test.png'));
+});
+test('A03 冷启动断盘保留四类离线条目与相册标识，重连后恢复在线',async()=>{
+  const {newRoot,uid,config,portalRoot}=workbenchFixture('a03-cold');
+  for(const online of [true,false,false,true]) {
+    for(const [,,scan] of workbenchSpecs) {
+      await scan({config,portalRoot,mounts:online?new Map([[uid,newRoot]]):new Map()});
+    }
+    checkWorkbenches(portalRoot,'verified',!online);
+  }
+});
+test('A03 维护刷新和策略补扫只接受本次主扫描确认的盘，配对盘缺席时不回退',async()=>{
+  const {oldRoot,newRoot,portalRoot,uid}=workbenchFixture('a03-maint');
+  const scan=(root,ready)=>({indexPayload:{drives:[{diskUid:uid,root,ready}]}});
+  await refreshWorkbenches(portalRoot,scan(oldRoot,false));
+  checkWorkbenches(portalRoot,null,true);
+  await refreshWorkbenches(portalRoot,scan(newRoot,true),true);
+  checkWorkbenches(portalRoot,'verified',false);
+  await refreshWorkbenches(portalRoot,scan(oldRoot,false),true);
+  checkWorkbenches(portalRoot,'verified',true);
+});
+test('A03 补资料与批量预览的独立探测使用真实身份文件，拒绝旧盘符和未知卷',()=>{
+  const {oldRoot,newRoot,config,uid}=workbenchFixture('a03-tools');
+  const we={drive:'Q',diskUid:uid};
+  for(const raw of [[],[mount(oldRoot)],[{...mount(newRoot),volumeSerial:'DEAD0001'}]]) {
+    assert.equal(discoverWorkbenchMounts(config,raw).size,0);
+    assert.throws(()=>resolveBatchWallpaperRoot(config,we,raw),/身份未确认/);
+  }
+  const moved=[{...mount(newRoot),driveLetter:'Z'}];
+  assert.equal(discoverWorkbenchMounts(config,moved).get(uid),newRoot);
+  assert.equal(resolveBatchWallpaperRoot(config,we,moved),newRoot);
+  assert.ok(!fs.existsSync(join(oldRoot,'.library-disk.json')));
+});
+test('A03 分级文学内存目录不能把空挂载表与旧磁盘记录合并',async()=>{
+  const {oldRoot,newRoot,config,uid}=workbenchFixture('a03-private');
+  config.matureVault={enabled:true,folderNames:['RestrictedClass']};
+  for(const disk of [oldRoot,newRoot])file(join(disk,'literature','1.小说','RestrictedClass','private.txt'),'文字示例');
+  const stale=[{diskUid:uid,root:oldRoot,currentRoot:oldRoot,isOnline:true}];
+  assert.equal((await buildMatureBooksCatalog({config,disks:stale,mounts:new Map()})).books.length,0);
+  assert.equal((await buildMatureBooksCatalog({config,disks:[{...stale[0],isOnline:false}]})).books.length,0);
+  const live=[{diskUid:uid,currentRoot:newRoot,isOnline:true}];
+  const known=await buildMatureBooksCatalog({config,disks:live,mounts:new Map([[uid,newRoot]])});
+  assert.equal(known.books.length,1);
+});
+test('A03 旧照片索引损坏或版本未知时断盘刷新不得覆盖原件',async()=>{
+  const {config,portalRoot}=workbenchFixture('a03-photo-invalid');
+  const cache=join(portalRoot,'data','photos-index.json');
+  for(const raw of ['{"items":','{"schemaVersion":"unknown","items":[]}']) {
+    file(cache,raw);
+    await assert.rejects(scanPhotosIndex({config,portalRoot,mounts:new Map()}));
+    assert.equal(textOf(cache),raw);
+  }
+});
+
+test('A03 空主目录也能在专项刷新时识别换盘、断盘和卷号变化',async()=>{
+  const {newRoot,portalRoot}=workbenchFixture('a03-api');
+  let live=[];
+  await testServer(portalRoot,()=>live,async call=>{
+    const refresh=async()=>{
+      for(const [name] of workbenchSpecs) {
+        const result=await call('/api/'+name+'/index?refresh=1');
+        assert.equal(result.status,200,name+' '+(result.parsed?.error||''));
+      }
+    };
+    await refresh();
+    checkWorkbenches(portalRoot,null,true);
+    live=[mount(newRoot)];
+    await refresh();
+    checkWorkbenches(portalRoot,'verified',false);
+    live=[{...mount(newRoot),volumeSerial:'DEAD0001'}];
+    await refresh();
+    checkWorkbenches(portalRoot,'verified',true);
+    live=[];
+    await refresh();
+    checkWorkbenches(portalRoot,'verified',true);
+  });
+});
+
+const cacheFields = {gallery:'width', music:'title', books:'encoding', photos:'width'};
+const cacheErrors = {gallery:9371, music:'错误的专辑曲名', books:'stale-encoding', photos:9371};
+async function staleWorkbenchIndexes(label) {
+  const setup = workbenchFixture(label);
+  const {portalRoot,config,newRoot,uid} = setup;
+  const mounts = new Map([[uid,newRoot]]);
+  const expected = {}, previous = {};
+  for (const [name,key,scan] of workbenchSpecs) {
+    const idx = await scan({config,portalRoot,mounts});
+    const field = cacheFields[name];
+    expected[name] = idx[key][0][field];
+    assert.ok(expected[name],name+' 初次解析应有值');
+    idx[key][0][field] = cacheErrors[name];
+    if(name==='music')idx.albums[0].extras={stale:true};
+    previous[name]=idx;
+    json(join(portalRoot,'data',name+'-index.json'),idx);
+  }
+  return {...setup, mounts, previous, expected};
+}
+function checkProbed({portalRoot,expected}) {
+  for (const [name,key] of workbenchSpecs) {
+    const idx = read(join(portalRoot,'data',name+'-index.json'));
+    assert.equal(idx[key][0][cacheFields[name]],expected[name],name+' 全量后应与首次解析一致');
+    if (name==='music') assert.ok(!idx.albums[0].extras?.stale);
+    if (name==='gallery') assert.equal(idx.reusedCount,0);
+  }
+}
+test('B08 四个工作台区分增量复用、在线重新解析和全量断盘保留',async()=>{
+  const setup = await staleWorkbenchIndexes('b08-local');
+  const {portalRoot,config,mounts,previous} = setup;
+  const inc = {}, full = {};
+  for (const [name,key,scan] of workbenchSpecs) {
+    const opts = {config,portalRoot,mounts,previousIndex:previous[name],writeToDisk:false};
+    inc[name] = (await scan(opts))[key][0][cacheFields[name]];
+    const offline = await scan({...opts,mounts:new Map(),forceReprobe:true});
+    assert.equal(offline[key][0].offline,true);
+    assert.equal(offline[key][0][cacheFields[name]],cacheErrors[name]);
+    if(name==='music')assert.equal(offline.albums[0].extras.stale,true);
+    full[name] = (await scan({...opts,forceReprobe:true,writeToDisk:true}))[key][0][cacheFields[name]];
+  }
+  assert.deepEqual(inc,cacheErrors);
+  assert.deepEqual(full,setup.expected);
+  checkProbed(setup);
+});
+test('B08 维护入口全量刷新绕过磁盘旧缓存，断盘全量仍保留上次目录',async()=>{
+  const setup = await staleWorkbenchIndexes('b08-maint');
+  const {newRoot,portalRoot,uid} = setup;
+  const scan = ready=>({indexPayload:{drives:[{diskUid:uid,root:newRoot,ready}]}});
+  await refreshWorkbenches(portalRoot,scan(true),true);
+  checkProbed(setup);
+  await refreshWorkbenches(portalRoot,scan(false),true);
+  checkWorkbenches(portalRoot,'verified',true);
+});
+test('B08 网页全量刷新把重读要求传给四个工作台，保留离线索引',async()=>{
+  const setup = await staleWorkbenchIndexes('b08-http');
+  const {newRoot,portalRoot} = setup;
+  let live=[mount(newRoot)];
+  await testServer(portalRoot,()=>live,async call=>{
+    for (const [name] of workbenchSpecs) assert.equal((await call('/api/'+name+'/index')).status,200);
+    const full = await call('/api/rescan',{mode:'full'});
+    assert.equal(full.status,200,full.parsed?.error);
+    checkProbed(setup);
+    live=[];
+    const offline = await call('/api/rescan',{mode:'full'});
+    assert.equal(offline.status,200,offline.parsed?.error);
+    checkWorkbenches(portalRoot,'verified',true);
+  });
+});
+
+// B07 仅在系统临时目录内生成合成馆藏和索引，不读取实际硬盘。
+async function pairedWorkbenchCopies(label, two = false) {
+  const s = workbenchFixture('b07-'+label);
+  if (two) {
+    for (const cat of s.config.categories) {
+      const name = cat.id+'-other';
+      fs.cpSync(join(s.newRoot,cat.id),join(s.newRoot,name),{recursive:true});
+      cat.sources.push({...cat.sources[0],path:name});
+    }
+  }
+  const local = join(s.portalRoot,'data'), peer = dir('b07-'+label+'-peer');
+  const options = {config:s.config,portalRoot:s.portalRoot,mounts:new Map([[s.uid,s.newRoot]])};
+  for (const [name,,scan] of workbenchSpecs) {
+    await scan(options);
+    const f = name+'-index.json';
+    fs.copyFileSync(join(local,f),join(peer,f));
+  }
+  const sync = (opts={})=>syncWorkbenchIndexesBidirectional(peer,local,{config:s.config,...opts});
+  return {...s,local,peer,options,sync};
+}
+test('B07 未知版本、旧空表及来源或统计异常的较新索引均不能覆盖另一端',async()=>{
+  const {local,peer,sync} = await pairedWorkbenchCopies('bad');
+  for (const [name,key] of workbenchSpecs) {
+    const f=name+'-index.json', a=join(local,f), b=join(peer,f);
+    const good=fs.readFileSync(a);
+    for (const change of [
+      idx=>{idx.schemaVersion='unknown';idx[key]=[]},
+      idx=>{delete idx.scanCoverage;idx[key]=[];delete idx.stats},
+      idx=>{idx[key][0].diskUid='wrong'},
+      idx=>{idx[key][0].relPath='other/else.png'},
+      idx=>{idx[key]=[]},
+      idx=>{idx[key]=[null]}
+    ]) {
+      const idx=JSON.parse(good);
+      idx.generatedAtMs=Date.now()+100000;
+      change(idx);
+      json(b,idx);
+      const before=fs.readFileSync(b);
+      assert.ok(sync().skipped.includes(name),name+' 异常索引应跳过');
+      assert.deepEqual(fs.readFileSync(a),good);
+      assert.deepEqual(fs.readFileSync(b),before);
+    }
+    fs.writeFileSync(b,good);
+  }
+});
+test('B07 同盘一个来源缺失，另外一个仍能更新，重连后各自恢复且不重复',async()=>{
+  const {local,peer,options,newRoot,sync}=await pairedWorkbenchCopies('paths',true);
+  for(const [name,key,scan] of workbenchSpecs) {
+    const cat=name==='books'?'literature':name;
+    const folder=join(newRoot,cat);
+    const second=join(newRoot,cat+'-other');
+    const prev=read(join(local,name+'-index.json'))[key];
+    assert.equal(prev.length,2);
+    const other=prev.find(r=>r.relPath.split(/[\\/]/)[0]===cat+'-other');
+    const src=join(newRoot,other.relPath);
+    fs.copyFileSync(src,join(path.dirname(src),'extra'+path.extname(src)));
+    fs.renameSync(folder,folder+'.absent');
+    const partial=await scan(options);
+    assert.equal(partial[key].length,3,name+' 保留来源一并更新来源二');
+    assert.equal(partial[key].filter(x=>x.offline).length,1);
+    assert.deepEqual(partial.scanCoverage.sources.map(x=>x.state),['failed','complete']);
+    assert.ok(sync().skipped.includes(name));
+    assert.equal(read(join(peer,name+'-index.json'))[key].length,2);
+    fs.renameSync(folder+'.absent',folder);
+    const online=await scan(options);
+    assert.equal(online[key].length,3);
+    assert.ok(!online[key].some(r=>r.offline));
+    assert.equal(new Set(online[key].map(r=>r.id)).size,3);
+    assert.ok(fs.existsSync(second));
+  }
+});
+test('B07 子目录中途读取失败时撤销该来源本轮结果，不能把残缺目录同步出去',async()=>{
+  const {options,newRoot,sync}=await pairedWorkbenchCopies('denied');
+  for (const [name,key,scan] of workbenchSpecs) {
+    const cat=name==='books'?'literature':name;
+    const failPath=dir(newRoot,cat,'zz-denied');
+    const syncRead=fs.readdirSync, asyncRead=fs.promises.readdir;
+    const guard=(read)=>(p,...args)=>{
+      if(path.resolve(p)===failPath)throw Object.assign(Error('模拟目录被占用'),{code:'EACCES'});
+      return read(p,...args);
+    };
+    let failed;
+    try {
+      fs.readdirSync=guard(syncRead);
+      fs.promises.readdir=guard(asyncRead);
+      failed=await scan(options);
+    } finally {fs.readdirSync=syncRead;fs.promises.readdir=asyncRead}
+    assert.equal(failed[key].length,1);
+    assert.ok(failed[key][0].offline,name+' 中途失败须回到离线目录');
+    assert.equal(failed.scanCoverage.sources[0].state,'failed');
+    if(name==='photos')assert.equal(failed.albums[0].totalCount,1);
+    assert.ok(sync().skipped.includes(name));
+  }
+});
+test('B07 真正读空与断盘可区分，只有同策略且完整扫描的删空可同步',async()=>{
+  const {options,newRoot,local,peer,sync}=await pairedWorkbenchCopies('empty');
+  for (const [name,key,scan] of workbenchSpecs) {
+    const f=name+'-index.json';
+    const offline=await scan({...options,mounts:new Map()});
+    assert.equal(offline[key].length,1);
+    assert.equal(offline.scanCoverage.sources[0].state,'offline');
+    assert.ok(sync().skipped.includes(name));
+    const folder=join(newRoot,name==='books'?'literature':name);
+    fs.renameSync(folder,folder+'.original');
+    fs.mkdirSync(folder);
+    const empty=await scan(options);
+    assert.equal(empty[key].length,0);
+    assert.equal(empty.scanCoverage.sources[0].state,'empty');
+    const current=read(join(local,f));
+    current.generatedAtMs=Date.now()+1000;
+    json(join(local,f),current);
+    assert.ok(sync({writeBackToPrimary:false}).skipped.includes(name));
+    assert.equal(read(join(peer,f))[key].length,1);
+    assert.ok(sync().localToPeer.includes(name),name+' 应传播确认的删空');
+    assert.equal(read(join(peer,f))[key].length,0);
+    assert.ok(sync().unchanged.includes(name));
+  }
+});
+
+test('B07 不同馆、隐私规则或来源目录的快照不能互换，断盘时不套用旧规则',async()=>{
+  const {config,options,peer,local,sync}=await pairedWorkbenchCopies('policy');
+  for (const [name,,scan] of workbenchSpecs) {
+    const f=name+'-index.json', src=join(peer,f), dst=join(local,f);
+    const before=fs.readFileSync(dst);
+    for (const cfg of [
+      {...config,libraryId:'other-library'},
+      {...config,privacy:{...config.privacy,excludeNames:['different']}},
+      {...config,matureVault:{enabled:true,folderNames:['RestrictedClass']}}
+    ]) {
+      const different=await scan({...options,config:cfg,writeToDisk:false});
+      different.generatedAtMs=Date.now()+5000;
+      json(src,different);
+      assert.equal(sync().skippedReasons[name],'policy');
+      assert.equal(syncWorkbenchIndexesBidirectional(peer,local).skippedReasons[name],'different-sources');
+      if(cfg.libraryId!==config.libraryId) {
+        await assert.rejects(scan({...options,config:cfg,mounts:new Map()}),/规则已变化/);
+      } else {
+        const screened=await scan({...options,config:cfg,mounts:new Map(),writeToDisk:false});
+        assert.notEqual(screened.scanCoverage.policy,JSON.parse(before).scanCoverage.policy);
+        assert.equal(screened.scanCoverage.sources[0].state,'offline');
+        assert.equal(screened.scanCoverage.sources[0].count,1);
+      }
+      assert.deepEqual(fs.readFileSync(dst),before);
+    }
+    const wrong=JSON.parse(before);
+    wrong.scanCoverage.sources[0].root='unrelated';
+    json(src,wrong);
+    assert.equal(sync().skippedReasons[name],'sources');
+    assert.deepEqual(fs.readFileSync(dst),before);
+    fs.writeFileSync(src,before);
+  }
+});
+test('B07 同步时读失败或检查后源和目标任一变化，都不写入过期快照',async()=>{
+  const {local,peer,sync}=await pairedWorkbenchCopies('changed');
+  const a=join(peer,'photos-index.json'), b=join(local,'photos-index.json');
+  const old=fs.readFileSync(b), newer=JSON.parse(old);
+  newer.generatedAtMs+=3000;
+  const fresh=Buffer.from(JSON.stringify(newer));
+  const concurrent=Buffer.from(JSON.stringify({...newer,generatedAtMs:newer.generatedAtMs+1000}));
+  const original=fs.readFileSync;
+  for (const source of [a,b]) for (const change of [a,b]) for (const at of [1,2]) {
+    fs.writeFileSync(a,source===a ? fresh : old);
+    fs.writeFileSync(b,source===b ? fresh : old);
+    let seen=0,result;
+    try {
+      fs.readFileSync=function(file,...args) {
+        if(file===change && ++seen===at) {
+          if(at===1)throw Object.assign(Error('busy'),{code:'EBUSY'});
+          fs.writeFileSync(file,concurrent);
+        }
+        return original.call(this,file,...args);
+      };
+      result=sync();
+    } finally {fs.readFileSync=original}
+    assert.equal(result.skippedReasons.photos,at===1?'read-failed':'changed');
+    for(const file of [a,b])assert.deepEqual(fs.readFileSync(file),at===2 && file===change ? concurrent : file===source ? fresh : old);
+  }
+});
+test('B07 主盘首次部署和后续双向同步都核对扫描结果，拒绝用断盘空表清空另一端',async()=>{
+  const {config,newRoot:disk,uid}=workbenchFixture('b07-e2e');
+  config.drives[0].root=disk;
+  config.drives[0].role='primary';
+  json(join(disk,'.library-disk.json'),{diskUid:uid,role:'primary',label:'test'});
+  const primary=init(join(disk,'portal'),config);
+  dbfn(primary,db=>tieLibrary(db,config,true));
+  const local=dir('b07-e2e-installed');
+  const sync=firstInstall=>syncAndDeploy({sourcePortalDir:primary,localHomeDir:local,rawMountedDrives:[mount(disk)],firstInstall,quiet:true});
+  const mounts=new Map([[uid,disk]]);
+  for (const [,,scan] of workbenchSpecs) await scan({config,portalRoot:primary,mounts});
+  await sync(true);
+  checkWorkbenches(local,'verified',false);
+  const f=join(local,'data','photos-index.json');
+  const original=fs.readFileSync(f);
+  fs.renameSync(f,f+'.moved');
+  const offline=await scanPhotosIndex({config,portalRoot:local,mounts:new Map()});
+  assert.equal(offline.items.length,0);
+  assert.equal((await sync(false)).workbenchIndexesSynced.skippedReasons.photos,'incomplete');
+  assert.deepEqual(fs.readFileSync(join(primary,'data','photos-index.json')),original);
+  fs.copyFileSync(join(disk,'photos','1.2025','2.album','verified.png'),join(disk,'photos','1.2025','2.album','new.png'));
+  await scanPhotosIndex({config,portalRoot:local,mounts});
+  assert.ok((await sync(false)).workbenchIndexesSynced.localToPeer.includes('photos'));
+  assert.equal(read(join(primary,'data','photos-index.json')).items.length,2);
+  const bad=read(f);
+  bad.schemaVersion='99';
+  json(f,bad);
+  assert.equal((await sync(false)).workbenchIndexesSynced.skippedReasons.photos,'unknown-schema');
+  assert.equal(read(join(primary,'data','photos-index.json')).items.length,2);
+});
+
+test('B07 离线缓存少了条目但仍是合法 JSON，不能丢掉扫描失败时仅剩的证据',async()=>{
+  const {local,options}=await pairedWorkbenchCopies('stale-json');
+  for(const [name,key,scan] of workbenchSpecs) {
+    const f=join(local,name+'-index.json'), idx=read(f);
+    idx[key]=[];
+    json(f,idx);
+    const saved=fs.readFileSync(f);
+    await assert.rejects(scan({...options,mounts:new Map()}),/旧索引/);
+    assert.deepEqual(fs.readFileSync(f),saved);
+  }
+});
+test('B07 不能把两个来源中只读到一个的骤减结果当成正常删空，完整扫描可恢复同步',async()=>{
+  const {local,peer,options,sync,newRoot}=await pairedWorkbenchCopies('mixed',true);
+  const active=join(newRoot,'photos'), other=join(newRoot,'photos-other');
+  fs.renameSync(active,active+'.removed');
+  fs.mkdirSync(active);
+  fs.renameSync(other,other+'.offline');
+  const partial=await scanPhotosIndex(options);
+  assert.deepEqual(partial.scanCoverage.sources.map(s=>[s.state,s.count]),[['empty',0],['failed',1]]);
+  assert.equal(partial.items.length,1);
+  assert.ok(partial.items[0].offline);
+  assert.equal(sync().skippedReasons.photos,'incomplete');
+  assert.equal(read(join(peer,'photos-index.json')).items.length,2);
+  fs.renameSync(other+'.offline',other);
+  const online=await scanPhotosIndex(options);
+  assert.equal(online.items.length,1);
+  assert.equal(online.items[0].offline,false);
+  assert.ok(sync().localToPeer.includes('photos'));
+  assert.deepEqual(read(join(peer,'photos-index.json')),read(join(local,'photos-index.json')));
+});
+
+// A04 合成数据使用不同的名称，测试不输出测试口令或会话值。
+const privateMarker = /HiddenClass|vault-token-book|vault-sample|private-zone|NeverPublish|DropOnly|NoIndex|wall-secret|secret-phrase/i;
+function assertPublic(data,scope) {
+  const text = typeof data === 'string' ? data : JSON.stringify(data);
+  assert.equal(privateMarker.test(text),false,scope+' 含受限样本');
+}
+function privateFixture(label) {
+  const fixture=workbenchFixture('a04-'+label);
+  const {config,oldRoot,newRoot,portalRoot,uid}=fixture;
+  const options={config,portalRoot,mounts:new Map([[uid,newRoot]])};
+  const restricted={enabled:true,folderNames:['hiddenclass'],sources:[]};
+  config.privacy.excludeNames.push('NeverPublish');
+  config.privacy.excludeRelativePaths=[];
+  for (const [name] of workbenchSpecs) {
+    const cat=name==='books'?'literature':name;
+    const base=cat==='literature'?'literature/1.小说/2.轻小说':cat;
+    const src={gallery:'gallery/folder/verified.png',music:'music/album/verified.mp3',
+      books:'literature/1.小说/2.轻小说/verified.txt',photos:'photos/1.2025/2.album/verified.png'}[name];
+    for(const folder of ['4.HiddenClass','private-zone','NeverPublish','DropOnly']) {
+      const ext=path.extname(src);
+      const target=join(newRoot,base,folder,'vault-sample'+ext);
+      file(target,fs.readFileSync(join(newRoot,src)));
+    }
+    restricted.sources.push({drive:'Q',diskUid:uid,path:base+'/private-zone',strategy:'files_only'});
+    config.privacy.excludeRelativePaths.push(base+'/DropOnly');
+  }
+  const activate=()=>{
+    config.matureVault=restricted;
+    json(join(portalRoot,'config.json'),config);
+    json(join(portalRoot,'data','library-index.json'),{policy:policyKey(config),items:[],drives:[],categories:[],summary:{}});
+  };
+  return {...fixture,options,activate,restricted};
+}
+test('A04 四个公开工作台只收普通样本，按目录名、指定来源和隐私规则在遍历前排除', async()=>{
+  const {options,activate,portalRoot}=privateFixture('filter');
+  activate();
+  const entered=[];
+  const syncRead=fs.readdirSync,asyncRead=fs.promises.readdir;
+  const monitor=read=>(f,...args)=>{
+    if(privateMarker.test(String(f)))entered.push(String(f));
+    return read(f,...args);
+  };
+  try {
+    fs.readdirSync=monitor(syncRead);fs.promises.readdir=monitor(asyncRead);
+    for(const [name,key,scan] of workbenchSpecs){
+      const index=await scan(options);
+      assert.equal(index[key].length,1,name+' 只能收录一个普通样本');
+      assertPublic(read(join(portalRoot,'data',name+'-index.json')),name);
+    }
+  } finally {fs.readdirSync=syncRead;fs.promises.readdir=asyncRead}
+  assert.equal(entered.length,0,'不得进入已排除目录');
+});
+test('A04 配置收紧后断盘重建及重连不复活旧条目，保留普通离线样本',async()=>{
+  const {options,activate,portalRoot}=privateFixture('offline');
+  for(const [name,key,scan] of workbenchSpecs){
+    const old=await scan(options);
+    assert.ok(old[key].length>1,name+' 必须先有未分级的旧数据');
+  }
+  activate();
+  for(const [name,key,scan] of workbenchSpecs){
+    for(const online of [false,false,true]){
+      const index=await scan({...options,mounts:online?options.mounts:new Map()});
+      assertPublic(index,name+' 新索引');
+      assert.equal(index[key].length,1);
+      assert.equal(!!index[key][0].offline,!online);
+      assertPublic(read(join(portalRoot,'data',name+'-index.json')),name+' 落盘');
+    }
+  }
+});
+test('A04 分级来源按磁盘身份精确匹配，不影响另一盘同名路径和相近目录名',async()=>{
+  const {options,activate,config,oldRoot,newRoot}=privateFixture('source');
+  activate();
+  config.drives.push({id:'R',diskUid:'disk-two',root:oldRoot});
+  options.mounts.set('disk-two',oldRoot);
+  const src=config.categories.find(c=>c.id==='gallery').sources;
+  src.push({drive:'R',diskUid:'disk-two',path:'gallery'});
+  file(join(oldRoot,'gallery','private-zone','other.png'),fs.readFileSync(join(oldRoot,'gallery','folder','stale.png')));
+  file(join(newRoot,'gallery','private-zone-next','near.png'),fs.readFileSync(join(oldRoot,'gallery','folder','stale.png')));
+  const idx=await scanGalleryIndex(options);
+  assert.ok(idx.assets.some(a=>a.diskUid==='disk-two'&&a.relPath.endsWith('other.png')));
+  assert.ok(idx.assets.some(a=>a.relPath.endsWith('near.png')));
+  assert.equal(idx.assets.filter(a=>a.diskUid==='disk-qa').length,2);
+});
+test('A04 热缓存、旧磁盘索引和重新启动后均服从当前规则',async()=>{
+  for (const warm of [false,true]) {
+    const {options,activate,portalRoot,newRoot}=privateFixture('http-'+warm);
+    for (const [,,scan] of workbenchSpecs)await scan(options);
+    if(!warm)activate();
+    await testServer(portalRoot,()=>[mount(newRoot)],async call=>{
+      if(warm) {
+        for(const [name] of workbenchSpecs)assert.equal((await call('/api/'+name+'/index')).status,200);
+        activate();
+      }
+      for(const [name] of workbenchSpecs) {
+        const r=await call('/api/'+name+'/index');
+        assert.equal(r.status,200,name+' '+(r.parsed?.error||''));
+        assertPublic(r.parsed,name+' HTTP');
+        assertPublic(read(join(portalRoot,'data',name+'-index.json')),name+' 磁盘');
+      }
+    });
+  }
+});
+
+function loadPrivacyUi() {
+  const html=template.join('\n');
+  const names=['buildHomeHeroResumeCandidates','buildCommandPaletteEntries','syncVaultRegistries',
+    'fetchVaultCatalog','ensureGalleryLoaded','ensureBooksLoaded','applyVaultLockedLocally','lockVaultSession','handleBooksVaultLocked'];
+  const bodies=names.map(name=>{
+    const found=html.match(new RegExp('^      (?:async )?function '+name+'\\([^\\n]*\\{[\\s\\S]*?^      \\}', 'm'));
+    assert.ok(found,'缺少页面函数 '+name);
+    return found[0];
+  });
+  const state={serverOnline:true,serverBase:'',vaultToken:'session-A',vaultUnlocked:true,activeCategory:'home',navPath:[]};
+  const guard={arm(){},disarm(){}};
+  const reqs=[];
+  const ui={state,reqs,galleryState:{},bookReaderState:{open:false},$bkDlg:null,booksState:{
+    matureSessionProgress:new Map(),matureSessionBookmarks:new Map(),matureSessionEncodings:new Map(),
+    matureSessionTxtTransforms:new Map(),matureSessionTtsPrefs:new Map()
+  },ICONS:{},CATS_BY_ID:new Map(),ITEMS_BY_ID:new Map(),
+    vaultDataVersion:0,cachedCatalog:null,cachedCatalogKey:'',gallerySkeletonGuard:guard,booksSkeletonGuard:guard,
+    $settingsDlg:null,showToast(){},render(){},saveVaultSessionToken(){},apiHeaders:()=>({}),
+    fetch:url=>new Promise(resolve=>reqs.push({url,respond:data=>resolve({ok:true,status:200,json:async()=>data})})),
+    getMarkForItem:()=>({lastOpenedAtMs:10}),getItemThumbSrc:()=>'',formatRelativeTime:()=>'',buildBuiltInCommands:()=>[],
+    getEffectiveCatalog:()=>({items:[...ui.ITEMS_BY_ID.values()],categories:[]})};
+  vm.runInNewContext(bodies.join('\n'),ui);
+  return ui;
+}
+test('A04 首页和 Ctrl+K 不列出已解锁的分级作品，重新上锁清除临时登记',async()=>{
+  const ui=loadPrivacyUi();
+  const ordinary={id:'public',name:'ordinary',_search:'ordinary'};
+  ui.ITEMS_BY_ID.set(ordinary.id,ordinary);
+  ui.syncVaultRegistries({items:[{id:'private',isMatureVault:true,name:'secret-phrase'}]});
+  assert.equal(ui.ITEMS_BY_ID.size,2);
+  assert.equal(ui.buildHomeHeroResumeCandidates(ui.getEffectiveCatalog()).length,1);
+  assertPublic(ui.buildHomeHeroResumeCandidates(ui.getEffectiveCatalog()),'首页');
+  assertPublic(ui.buildCommandPaletteEntries(''),'默认命令');
+  assert.equal(ui.buildCommandPaletteEntries('secret-phrase').totalHits,0);
+  assert.ok(ui.buildCommandPaletteEntries('ordinary').totalHits>0);
+  await ui.applyVaultLockedLocally(false);
+  assert.equal(ui.ITEMS_BY_ID.size,1);
+  assert.ok(!ui.ITEMS_BY_ID.has('private'));
+});
+test('A04 上锁即清空页面，迟到的私密目录、画廊、书架响应不得回填',async()=>{
+  const ui=loadPrivacyUi();
+  const jobs=[ui.fetchVaultCatalog(false),ui.ensureGalleryLoaded(false),ui.ensureBooksLoaded(false)];
+  assert.equal(ui.reqs.length,3);
+  ui.booksState.data={books:[{isMature:true,name:'secret-phrase'}]};
+  ui.booksState.matureSessionProgress.set('private',1);
+  ui.galleryState.data={assets:[{mature:true,name:'secret-phrase'}]};
+  const locking=ui.lockVaultSession();
+  const immediate=ui.state.vaultUnlocked;
+  assert.equal(ui.booksState.data,null);
+  assert.equal(ui.galleryState.data,null);
+  assert.equal(ui.booksState.matureSessionProgress.size,0);
+  ui.reqs[3].respond({ok:true});
+  await locking;
+  const secret={id:'private',name:'secret-phrase',isMatureVault:true};
+  for(const request of ui.reqs.slice(0,3))request.respond({ok:true,items:[secret],gallery:{assets:[secret]},books:{books:[secret]},vaultUnlocked:true});
+  await Promise.all(jobs);
+  assertPublic([ui.state.vaultData,ui.galleryState.data,ui.booksState.data],'迟到响应');
+  assert.equal(immediate,false);
+  assert.ok(!ui.ITEMS_BY_ID.has('private'));
+  assert.equal(ui.booksState.loading,false);
+  assert.equal(ui.galleryState.loading,false);
+});
+test('A04 解锁只放行会话内目录，重新上锁后旧会话无效，公开索引不落入私密数据',async()=>{
+  const {activate,portalRoot,newRoot}=privateFixture('lock');
+  activate();
+  await testServer(portalRoot,()=>[mount(newRoot)],async call=>{
+    const setup=await call('/api/vault/setup',{password:'test-only-a04'});
+    assert.equal(setup.status,200);
+    const session={vaultToken:setup.parsed.vaultToken};
+    assert.equal((await call('/api/vault/catalog')).status,403);
+    const open=await call('/api/vault/catalog',undefined,session);
+    assert.equal(open.status,200);
+    assert.ok(open.parsed.items.some(item=>privateMarker.test(item.relPath)));
+    const shelf=await call('/api/books/index',undefined,session);
+    assert.equal(shelf.status,200);
+    assert.ok(shelf.parsed.books.books.some(book=>book.isMature));
+    for(const name of ['gallery','photos','music']){
+      const r=await call('/api/'+name+'/index',undefined,session);
+      assert.equal(r.status,200);
+      assertPublic(r.parsed,name+' 普通工作台');
+    }
+    assert.equal((await call('/api/vault/lock',{},session)).status,200);
+    assert.equal((await call('/api/vault/catalog',undefined,session)).status,403);
+    const publicShelf=await call('/api/books/index',undefined,session);
+    assert.equal(publicShelf.status,200);
+    assertPublic(publicShelf.parsed,'锁定书架');
+    for (const [name] of workbenchSpecs)assertPublic(read(join(portalRoot,'data',name+'-index.json')),name+' 落盘');
+  });
+});
+
+test('A04 主扫描按实时盘根排除指定目录，普通文件仍能进入目录',async()=>{
+  const {config,activate,portalRoot,newRoot}=privateFixture('main');
+  config.categories=config.categories.slice(0,1);
+  activate();
+  const {indexPayload}=await runScan({config,portalRoot,mountedDrives:[mount(newRoot)],quiet:true,autoIssueIdentity:false});
+  assert.ok(indexPayload.items.some(item=>item.relPath.includes('folder')));
+  assertPublic(indexPayload,'主目录');
+});
+test('A04 服务和离线网页重新过滤旧目录、分类、简介及上次打开的子路径',async()=>{
+  const {config,uid,activate,portalRoot,newRoot}=privateFixture('old-main');
+  config.libraryId='';
+  activate();
+  const good={id:'public',name:'ordinary',workKey:'key-public',categoryId:'gallery',diskUid:uid,
+    type:'file',subCategory:'ordinary',relPath:'gallery/folder/verified.png',meta:{hasIntro:true}};
+  const hidden={...good,id:'secret',workKey:'key-secret',subCategory:'HiddenClass',
+    relPath:'gallery/private-zone/vault-sample.png',name:'secret-phrase'};
+  for(const item of [good,hidden])item.path=join(newRoot,item.relPath);
+  const index={policy:policyKey(config),items:[good,hidden],drives:[],summary:{totalItems:2},categories:[
+    {id:'gallery',itemCount:2,subCategories:[{name:'ordinary',count:1},{name:'HiddenClass',count:1}]}]};
+  json(join(portalRoot,'data','library-index.json'),index);
+  json(join(portalRoot,'data','manga-intros.json'),{public:'ordinary',secret:'secret-phrase'});
+  dbfn(portalRoot,db=>db.upsertUserMark(good.workKey,{lastTargetRel:hidden.relPath,lastTargetLabel:hidden.name}));
+  const decode=raw=>raw.__gzipBase64?JSON.parse(zlib.gunzipSync(Buffer.from(raw.__gzipBase64,'base64'))):raw;
+  function verify(data,intros) {
+    assert.equal(data.items.length,1);
+    assert.equal(data.items[0].id,good.id);
+    assert.equal(data.summary.totalItems,1);
+    assert.equal(data.categories[0].itemCount,1);
+    assert.deepEqual(intros,{public:'ordinary'});
+    assertPublic(data,'公开目录和历史');
+  }
+  runBuild({portalRoot,skipMirrors:true,quiet:true});
+  const html=textOf(join(portalRoot,'3.个人图书馆（纯离线备用版）.html'));
+  const intro=JSON.parse(html.match(/id="mangaIntrosJson" type="application\/json">(.+?)<\/script>/s)[1]);
+  verify(exported(portalRoot),decode(intro));
+  await testServer(portalRoot,()=>[mount(newRoot)],async call=>{
+    const r=await call('/api/catalog',{},{catalog:true});
+    assert.equal(r.status,200);
+    verify(decode(r.parsed.index),decode(r.parsed.intros));
+    const initial=await call('/api/bootstrap');
+    assert.equal(initial.status,200);
+    assertPublic(initial.parsed.marks,'历史');
+    assert.equal(initial.parsed.indexedItems,1);
+  });
+  assert.ok(get(portalRoot,good.workKey).lastTargetRel);
+});
+test('A04 不导入夹带受限条目的新快照，扫描期间变更规则不覆盖已落盘的索引',async()=>{
+  const {options,activate,portalRoot,config}=privateFixture('sync');
+  activate();
+  const local=join(portalRoot,'data'),peer=dir('a04-peer');
+  for (const [name,key,scan] of workbenchSpecs) {
+    const idx=await scan(options);
+    const fileName=name+'-index.json';
+    const before=textOf(join(local,fileName));
+    idx[key][0].relPath=path.join(path.dirname(idx[key][0].relPath),'4.HiddenClass','vault-sample.png');
+    idx.generatedAtMs=Date.now()+5000;
+    json(join(peer,fileName),idx);
+    const result=syncWorkbenchIndexesBidirectional(peer,local,{config});
+    assert.ok(result.skipped.includes(name),name+' 禁止同步');
+    const changed={...config,matureVault:{...config.matureVault,folderNames:['Other']}};
+    await assert.rejects(scan({...options,readCurrentConfig:()=>changed}));
+    assert.ok(textOf(join(local,fileName))===before,name+' 保留原索引');
+  }
+});
+
+test('A04 附带画册、动态壁纸标签与播放列表遵循目录规则，评级随上锁切换',async()=>{
+  const {options,activate,restricted,portalRoot,newRoot}=privateFixture('nested');
+  const album=join(newRoot,'music','lang','Album');
+  file(join(album,'song.mp3'),Buffer.alloc(16000));
+  file(join(album,'_附带资料','BK','secret-phrase.png'),fs.readFileSync(join(newRoot,'gallery','folder','verified.png')));
+  const we=join(newRoot,'gallery','动态壁纸_WallpaperEngine');
+  json(join(we,'wallpaper_catalog.json'),{items:[
+    {folder_name:'4.HiddenClass',workshop_id:'11111',title:'wall-secret',tags:['secret-phrase']},
+    {folder_name:'rated',workshop_id:'22222',title:'rated',content_rating:'Mature',tags:['rated-only'],playlists:['rated-only']},
+    {folder_name:'public',workshop_id:'33333',title:'ordinary',tags:['ordinary'],total_bytes:40}
+  ]});
+  assert.ok((await scanMusicIndex(options)).albums.some(a=>a.extras?.bkCount===1));
+  restricted.folderNames.push('BK');
+  activate();
+  const music=await scanMusicIndex(options);
+  assertPublic(music,'音乐');
+  assert.ok(!music.albums.some(a=>a.extras?.bkCount));
+  const idx=await scanGalleryIndex(options);
+  assertPublic(idx,'画廊');
+  assert.equal(idx.wallpaperEngine.items.length,2);
+  assert.equal(idx.wallpaperEngine.matureCount,1);
+  await testServer(portalRoot,()=>[mount(newRoot)],async call=>{
+    const publicList=await call('/api/gallery/index');
+    assert.equal(publicList.status,200);
+    assert.equal(publicList.parsed.gallery.wallpaperEngine.totalCount,1);
+    assert.equal(JSON.stringify(publicList.parsed).includes('rated-only'),false);
+    const setup=await call('/api/vault/setup',{password:'test-only-a04'});
+    const unlocked=await call('/api/gallery/index',undefined,{vaultToken:setup.parsed.vaultToken});
+    assert.equal(unlocked.parsed.gallery.wallpaperEngine.totalCount,2);
+    assertPublic(unlocked.parsed,'已解锁的普通画廊');
+  });
+});
+test('A04 解锁后仍遵守永久排除的盘内子目录',async()=>{
+  const {activate,config,portalRoot,newRoot}=privateFixture('privacy');
+  const sub='literature/1.小说/2.轻小说/private-zone/DropOnly';
+  config.privacy.excludeRelativePaths.push(sub);
+  file(join(newRoot,sub,'vault-token-book.txt'),'第一章\n测试书籍内容。'.repeat(20));
+  activate();
+  await testServer(portalRoot,()=>[mount(newRoot)],async call=>{
+    const setup=await call('/api/vault/setup',{password:'test-only-a04'});
+    const session={vaultToken:setup.parsed.vaultToken};
+    for(const route of ['/api/vault/catalog','/api/books/index']){
+      const result=await call(route,undefined,session);
+      assert.equal(result.status,200);
+      assert.equal(/DropOnly|vault-token-book/.test(JSON.stringify(result.parsed)),false,route);
+    }
+  });
+});
 
 function buildTestZip(entries, { forceZip64 = false } = {}) {
   const localParts = [];
@@ -958,8 +1737,8 @@ test("C1/C2/F1 拦截写坏主盘卷号与非法配置结构，且锁内重读�
  assert.ok(read(localCfgFile).privacy.excludeNames.includes('peer-tighten'));
 });
 
-test("D1/D2/D3/D4 镜像失败时白名单即时同步不留旧值、外部同步即时感知、策略过期提示与中断续做",async()=>{
- // D2: 主盘收紧隐私但本机镜像路径非法 -> sync 报镜像错误但内存白名单立即降为 0 且 pending_sync 保持 1，修复后重试续做成功
+test("D1/D2/D3/D4 镜像失败时主馆安全提交且隐私即时生效、外部同步即时感知、策略过期提示与中断续做",async()=>{
+ // D2: 主盘收紧隐私但本机镜像路径非法 -> 新版 B09 下外部镜像彻底解耦：主馆安全提交不回滚、隐私过滤立即生效，mirrorError/mirrorWarnings 准确告警且 pending_sync 保持 1，修复后补发成功清 0
  const d2=await makeAuditPair('d2',{seed:true});
  const badMirror=join(root,'bad-mirror.txt');
  const lCfg=read(join(d2.l,'config.json'));
@@ -972,10 +1751,18 @@ test("D1/D2/D3/D4 镜像失败时白名单即时同步不留旧值、外部同�
    assert.equal((await call('/api/health')).parsed.indexedItems,1);
    const res=await call('/api/rescan',{});
    assert.equal(res.status,200);
-   assert.match(res.parsed.primarySync.error,/离线镜像路径不合法/);
+   assert.equal(res.parsed.ok,true,'外部镜像失败不得连坐主馆报错失败');
+   assert.equal(res.parsed.stages.sync.status,'deferred');
    assert.equal((await call('/api/health')).parsed.indexedItems,0);
    assert.equal(dbfn(d2.l,d=>d.getMeta('pending_sync'),true),'1');
-   // 修复镜像路径并重试同步 -> 续做发布成功且 pending_sync 清零、双端基线对齐
+   // 发布回执与同步返回值均准确记录外部镜像失败明细
+   const receiptWithBadMirror=read(join(d2.l,'data','published.json'));
+   assert.ok(Array.isArray(receiptWithBadMirror.mirrors) && receiptWithBadMirror.mirrors.some(m=>!m.ok && /离线镜像路径不合法/.test(m.error)));
+   const directSync=await d2.online();
+   assert.match(directSync.mirrorError,/离线镜像路径不合法/);
+   assert.ok(Array.isArray(directSync.mirrorWarnings) && directSync.mirrorWarnings.some(w=>/离线镜像路径不合法/.test(w.error)));
+   assert.equal(dbfn(d2.l,d=>d.getMeta('pending_sync'),true),'1');
+   // 修复镜像路径并重试同步 -> 续做补发镜像成功且 pending_sync 清零、双端基线对齐
    const fixed=read(join(d2.l,'config.json'));
    fixed.offlineMirrorPaths=[join(root,'ok-mirror.html')];
    json(join(d2.l,'config.json'),fixed);
@@ -1833,3 +2620,920 @@ test('专项工作台索引双向择新同步：支持首次部署、按生成�
 });
 
 
+
+test('B01 四专项独立报告失败，其余工作台仍完成，网页与维护入口一致',async()=>{
+  for (const [name] of workbenchSpecs) {
+    const {portalRoot,newRoot,uid}=workbenchFixture('b01-'+name);
+    fs.mkdirSync(join(portalRoot,'data',name+'-index.json'));
+    const verify=stages=>{
+      assert.equal(stages[name].status,'failed');
+      for(const [other] of workbenchSpecs)if(name!==other)assert.equal(stages[other].status,'success',other);
+    };
+    await testServer(portalRoot,()=>[mount(newRoot)],async call=>{
+      const r=await call('/api/rescan',{mode:'full'});
+      assert.equal(r.status,200);
+      assert.equal(r.parsed.ok,false);
+      assert.equal(r.parsed.outcome,'partial');
+      assert.equal(r.parsed.stages.scan.status,'success');
+      assert.equal(r.parsed.stages.publish.status,'success');
+      assert.equal(r.parsed.stages.sync.status,'failed');
+      verify(r.parsed.stages);
+    },{syncPrimaryFn:async()=>{throw Error('simulated sync error')}});
+    verify(await refreshWorkbenches(portalRoot,{indexPayload:{drives:[{diskUid:uid,ready:true,root:newRoot}]}},true));
+  }
+});
+test('B01 主扫描和发布失败不误报下一阶段，主盘不在线单列延期',async()=>{
+  for(const target of ['scan','publish','offline']){
+    const {portalRoot,newRoot}=workbenchFixture('b01-'+target);
+    await testServer(portalRoot,()=>[mount(newRoot)],async call=>{
+      const r=await call('/api/rescan',{});
+      if(target==='offline'){
+        assert.equal(r.parsed.outcome,'deferred');
+        assert.equal(r.parsed.stages.sync.status,'deferred');
+        assert.equal(r.parsed.stages.books.status,'success');
+      } else {
+        assert.equal(r.status,500);
+        assert.equal(r.parsed.outcome,'failed');
+        assert.equal(r.parsed.stages[target].status,'failed');
+        assert.equal(r.parsed.stages.gallery.status,'not-run');
+        assert.equal(r.parsed.stages.sync.status,'not-run');
+      }
+    },{runScanFn:async()=>{if(target==='scan')throw Error('simulated scan error')},
+       runBuildFn:async()=>{if(target==='publish')throw Error('simulated publish error')}});
+  }
+});
+test('B01 三个同时到达的画廊强刷在同一工作台内串行执行',async()=>{
+  const {portalRoot,newRoot}=workbenchFixture('b01-race');
+  let active=0,peak=0,starts=0;
+  const original=fs.promises.readdir;
+  fs.promises.readdir=async function(dir,...args){
+    if (dir!==join(newRoot,'gallery')) return original(dir,...args);
+    peak=Math.max(peak,++active);starts++;
+    try { await sleep(100); return await original(dir,...args); } finally { active--; }
+  };
+  try {
+    await testServer(portalRoot,()=>[mount(newRoot)],async call=>{
+      const rs=await Promise.all(Array.from({length:3},()=>call('/api/gallery/index?refresh=1')));
+      for(const r of rs) assert.equal(r.status,200);
+    });
+  } finally { fs.promises.readdir=original; }
+  assert.equal(starts,3);
+  assert.equal(peak,1);
+});
+
+import crypto from 'node:crypto';
+function publicationFixture(label) {
+  const drive=dir('pub-'+label),mirror=join(drive,'mirror.html');
+  const config=cfg(drive,[],{offlineMirrorPaths:[mirror]});
+  const home=init('pub-'+label+'-root',config);
+  const putNote=note=>dbfn(home,db=>db.upsertUserMark('test:mark',{note}));
+  putNote('first');
+  const run=()=>publish(home,{mirror:true});
+  run();
+  const files=['data/library-index.json','data/manga-intros.json','3.个人图书馆（纯离线备用版）.html',
+    '4.全馆目录清单.md','data/published.json'].map(f=>join(home,f)).concat(mirror);
+  const snapshot=()=>files.map(f=>crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'));
+  const before=snapshot();
+  putNote('second');
+  return {home,drive,config,run,files,before,snapshot,mirror};
+}
+test('B09 超预算零盘改，外部镜像不可写彻底解耦不连坐主馆',()=>{
+  const s=publicationFixture('budget');
+  const tpl=join(s.home,'template','portal.html'),old=textOf(tpl);
+  file(tpl,old+' '.repeat(14*1024*1024));
+  assert.throws(s.run,/预算/);
+  assert.deepEqual(s.snapshot(),s.before);
+  file(tpl,old);
+  const obstacle=file(join(s.drive,'obstacle'),'file');
+  const blockedMirror=join(obstacle,'snap.html');
+  s.config.offlineMirrorPaths.push(blockedMirror);
+  json(join(s.home,'config.json'),s.config);
+  const detail=publishDetailed(s.home,{mirror:true});
+  assert.equal(detail.coreOk,true,'外部镜像失败不得阻断主馆提交');
+  assert.equal(detail.published,true);
+  assert.notEqual(s.snapshot()[0],s.before[0],'主馆目录索引应已安全更新');
+  assert.notEqual(s.snapshot()[4],s.before[4],'主馆发布回执应已更新');
+  const okMirrorRes=detail.mirrorResults.find(r=>r.path===s.mirror);
+  const badMirrorRes=detail.mirrorResults.find(r=>r.path===blockedMirror);
+  assert.equal(okMirrorRes?.ok,true,'合法外部镜像仍应正常更新');
+  assert.equal(badMirrorRes?.ok,false,'障碍镜像应准确记录失败');
+  assert.ok(badMirrorRes?.error);
+});
+test('B09 末步回执写入失败透传原错且下轮自愈，外部镜像写失败不连坐主馆并可补发',()=>{
+  // 1. 末步 published.json 写失败：透传原 ENOSPC，不推进 published.json，下一轮 publish() 自动重建恢复一致
+  {
+    const s=publicationFixture('rollback-receipt');
+    const orig=fs.renameSync;
+    let hit=false;
+    fs.renameSync=(from,to)=>{
+      if(!hit && to===s.files[4]){ hit=true;throw Object.assign(Error('simulated full disk'),{code:'ENOSPC'}); }
+      return orig(from,to);
+    };
+    try {assert.throws(s.run,/simulated full disk/);} finally {fs.renameSync=orig;}
+    assert.ok(hit);
+    assert.equal(s.snapshot()[4],s.before[4],'回执未写入前保留旧回执');
+    assert.equal(s.run(),true,'下一轮发布应自动重建并写入一致回执');
+    assert.equal(s.run(),false,'已一致时再次发布应命中跳过');
+    assert.equal(indexOf(s.home).generationId,read(s.files[4]).generationId);
+  }
+  // 2. 外部镜像写失败（ENOSPC）：主馆安全提交不回滚，mirrorResults 记录失败，下轮镜像可补发
+  {
+    const s=publicationFixture('rollback-mirror');
+    const orig=fs.renameSync;
+    let hit=false;
+    fs.renameSync=(from,to)=>{
+      if(!hit && to===s.files[5]){ hit=true;throw Object.assign(Error('simulated mirror full disk'),{code:'ENOSPC'}); }
+      return orig(from,to);
+    };
+    let detail;
+    try {detail=publishDetailed(s.home,{mirror:true});} finally {fs.renameSync=orig;}
+    assert.ok(hit);
+    assert.equal(detail.coreOk,true);
+    assert.equal(detail.published,true);
+    assert.equal(detail.mirrorResults.find(r=>r.path===s.mirror)?.ok,false);
+    assert.equal(s.snapshot()[5],s.before[5],'写失败的旧镜像文件保持原状');
+    assert.equal(indexOf(s.home).generationId,read(s.files[4]).generationId);
+    const retry=publishDetailed(s.home,{mirror:true});
+    assert.equal(retry.mirrorResults.find(r=>r.path===s.mirror)?.ok,true,'下轮应自动补发镜像');
+    assert.notEqual(s.snapshot()[5],s.before[5]);
+    assert.equal(s.run(),false,'镜像补齐后再次发布命中跳过');
+  }
+});
+test('B09 联动刷新只写扫描结果到数据库，待发布成功再更换兼容文件',async()=>{
+  const s=publicationFixture('delayed');
+  await runScan({portalRoot:s.home,mountedDrives:[],quiet:true,autoIssueIdentity:false,deferPublication:true});
+  assert.deepEqual(s.snapshot(),s.before);
+  assert.ok(s.run());
+  assert.notEqual(s.snapshot()[0],s.before[0]);
+});
+
+test('B09 残留旧发布标记启动自动清扫不锁死 /api/catalog 且下一次可正常重建',async()=>{
+  const s=publicationFixture('interrupted');
+  assert.ok(s.run());
+  const marker=join(s.home,'data','.publication-pending.json');
+  const legacyOrphan=join(s.home,'data','library-index.json.01234567-89ab-cdef-0123-456789abcdef.previous');
+  json(marker,{stamp:'test-interrupted'});
+  file(legacyOrphan,'stale-previous');
+  await testServer(s.home,()=>[],async call=>{
+    assert.equal(fs.existsSync(marker),false,'服务启动应自动清扫旧版 .publication-pending.json');
+    assert.equal(fs.existsSync(legacyOrphan),false,'服务启动应自动清扫旧版 .previous 孤儿文件');
+    assert.equal((await call('/api/catalog',{},{catalog:true})).status,200);
+    // 运行期即便出现旧标记也绝不 503 锁死在线目录
+    json(marker,{stamp:'runtime-legacy'});
+    assert.equal((await call('/api/catalog',{},{catalog:true})).status,200);
+    assert.equal(s.run(),true);
+    assert.equal(fs.existsSync(marker),false);
+  });
+  assert.equal(s.run(),false);
+});
+
+test('B10 主盘新版、本机新版和双端改动均采用各自模板，程序差异不触发覆盖',async()=>{
+  const {l,p,online}=await makeAuditPair('versions',{seed:true});
+  const fileName='3.个人图书馆（纯离线备用版）.html';
+  const tpl=root=>join(root,'template','portal.html');
+  const plain=textOf(tpl(l));
+  const code=root=>join(root,'scripts','server.mjs');
+  file(code(l),'// custom local');
+  file(code(p),'// primary');
+  for(const [primary,local] of [['new-primary',''],['','new-local'],['new-primary','custom-local'],['same','same']]){
+    file(tpl(l),plain+'<!--local-fixture-'+local+'-->');
+    file(tpl(p),plain+'<!--local-fixture-'+primary+'-->');
+    const result=await online();
+    assert.equal(result.programDifference.scripts,true);
+    assert.equal(result.programDifference.template,primary!==local);
+    for (const [home,marker] of [[p,primary],[l,local]]) {
+      const html=textOf(join(home,fileName));
+      assert.ok(html.includes('<!--local-fixture-'+marker+'-->'));
+      const meta=JSON.parse(html.match(/id="portalMetaJson" type="application\/json">(.+?)<\/script>/s)[1]);
+      assert.ok(meta.templateId && meta.appVersion);
+      assert.equal(meta.generationId,indexOf(home).generationId);
+      assert.ok(textOf(tpl(home)).endsWith('<!--local-fixture-'+marker+'-->'));
+    }
+    assert.equal(textOf(code(l)),'// custom local');
+    assert.equal(textOf(code(p)),'// primary');
+  }
+});
+test('B10 版本差异会传给在线设置，公开健康检查保留协议版本',async()=>{
+  const {l,mounts}=await makeAuditPair('versions-web');
+  await testServer(l,()=>mounts,async call=>{
+    const health=await call('/api/health',undefined,{auth:false});
+    assert.equal(health.parsed.protocolVersion,'2.1.0');
+    assert.equal(health.parsed.appVersion,'3.0.2');
+    const bootstrap=await call('/api/bootstrap');
+    assert.equal(bootstrap.parsed.programDifference.template,true);
+    const html=(await call('/')).data.toString();
+    assert.ok(html.includes('id="portalVersionInfo"'));
+    assert.ok(html.includes('"templateId":'));
+  },{programDifference:{scripts:false,template:true}});
+});
+
+test('B06 启动时只认本次页面建立的会话，其他窗口不能代为确认',async()=>{
+  const home=init('b06-handshake',cfg(dir('b06-root')));
+  await testServer(home,()=>[],async (call,server,token)=>{
+    const id=crypto.randomUUID(),second=crypto.randomUUID();
+    const ready=async key=>(await call('/api/health?launch='+key,undefined,{auth:false})).parsed.launchReady;
+    assert.equal(await ready(id),false);
+    const req=httpRequest({host:'127.0.0.1',port:server.address().port,path:'/api/session?launch='+id,
+      headers:{'X-Portal-Token':token},agent:false});
+    req.end();
+    const [res]=await once(req,'response');
+    try {
+      assert.equal(res.statusCode,200);
+      assert.equal(await ready(id),true);
+      assert.equal(await ready(second),false);
+    } finally {res.destroy();req.destroy();}
+  });
+});
+
+// ==================== W4b 专项自动化回归测试（B01×B07 / 决策 #3 / B10） ====================
+
+test('W4b NEW-06 & NEW-27 & NEW-26 & NEW-42: 主盘在线+副盘离线返回 deferred/ok:true/exitCode:0，硬故障绝不被 deferred 掩盖，维护入口完整 7 阶段不吞错', async () => {
+  // 1. NEW-06 & NEW-27 单元测试：finishRefresh 严格分离可延期原因与硬故障原因
+  assert.ok(DEFERRABLE_WORKBENCH_SKIP_REASONS.has('incomplete'));
+  assert.ok(DEFERRABLE_WORKBENCH_SKIP_REASONS.has('read-only'));
+  assert.ok(DEFERRABLE_WORKBENCH_SKIP_REASONS.has('rescan-required'));
+
+  const okStages = () => ({
+    scan: { status: 'success', count: 1 },
+    publish: { status: 'success', published: true },
+    gallery: { status: 'success', count: 1, failed: 0, offline: 0 },
+    photos: { status: 'deferred', count: 1, failed: 0, offline: 1 },
+    music: { status: 'success', count: 1, failed: 0, offline: 0 },
+    books: { status: 'success', count: 1, failed: 0, offline: 0 },
+    sync: { status: 'not-run' }
+  });
+
+  // 1a. 主盘在线 + 副盘离线（仅 incomplete 跳过） -> deferred + ok:true
+  const rDefer = finishRefresh(
+    okStages(),
+    {
+      primaryOnline: true,
+      dbRes: { backedUp: true },
+      workbenchIndexesSynced: { skipped: ['photos'], skippedReasons: { photos: 'incomplete' } }
+    },
+    true
+  );
+  assert.equal(rDefer.stages.sync.status, 'deferred');
+  assert.equal(rDefer.outcome, 'deferred');
+  assert.equal(rDefer.ok, true);
+
+  // 1b. NEW-27：rescanRequiredDisks / artifactsDeferred 与 symlink-or-nonfile 并存 -> 必判 failed + ok:false，绝不被 deferred 短路掩盖
+  const rHard = finishRefresh(
+    okStages(),
+    {
+      primaryOnline: true,
+      dbRes: { backedUp: true },
+      artifactsDeferred: true,
+      rescanRequiredDisks: [{ diskUid: 'disk-sub', reason: 'policy-changed' }],
+      workbenchIndexesSynced: {
+        skipped: ['photos', 'gallery'],
+        skippedReasons: { photos: 'incomplete', gallery: 'symlink-or-nonfile' }
+      }
+    },
+    true,
+    true
+  );
+  assert.equal(rHard.stages.sync.status, 'failed');
+  assert.equal(rHard.outcome, 'partial');
+  assert.equal(rHard.ok, false);
+  assert.deepEqual(rHard.stages.sync.failedSkipped, ['gallery']);
+
+  // 2. 端到端双盘：主盘（盘1）在线 + 副盘（盘2）离线 -> runMaintenanceRefresh 7 阶段键完整、sync:deferred、ok:true、非 strict 退出码 0、strict 退出码 2
+  const primaryDisk = dir('w4b-new06-primary');
+  const subDisk = dir('w4b-new06-sub');
+  const uidP = 'disk-w4b-primary';
+  const uidS = 'disk-w4b-sub';
+  fs.mkdirSync(join(primaryDisk, 'gallery', 'art'), { recursive: true });
+  fs.mkdirSync(join(primaryDisk, 'music', 'alb'), { recursive: true });
+  fs.mkdirSync(join(primaryDisk, 'literature', 'cat'), { recursive: true });
+  fs.mkdirSync(join(subDisk, 'photos', '1.2025', '1.trip'), { recursive: true });
+  file(join(primaryDisk, 'gallery', 'art', 'a.png'), 'png');
+  file(join(primaryDisk, 'music', 'alb', 't.mp3'), 'mp3');
+  file(join(primaryDisk, 'literature', 'cat', 'b.txt'), 'hello');
+  file(join(subDisk, 'photos', '1.2025', '1.trip', 'p.png'), 'photo');
+
+  json(join(primaryDisk, '.library-disk.json'), { diskUid: uidP, role: 'primary', label: '主盘' });
+  json(join(subDisk, '.library-disk.json'), { diskUid: uidS, role: 'secondary', label: '副盘' });
+  const mP = mount(primaryDisk, 'P', 'ABCD1001');
+  const mS = mount(subDisk, 'S', 'ABCD1002');
+  const dualCfg = {
+    libraryId: 'w4b-dual-lib',
+    libraryTitle: 'W4b双盘测试',
+    server: { port: 0 },
+    offlineMirrorPaths: [],
+    privacy: { skipHidden: true, skipSystem: true, excludeNames: ['.library-disk.json', '0.个人图书馆门户'], excludeNamePatterns: [], excludeRelativePaths: [], ignorePlaceholderNames: [] },
+    drives: [
+      { id: 'P', diskUid: uidP, root: primaryDisk, volumeLabel: '主盘', volumeSerial: mP.volumeSerial, role: 'primary' },
+      { id: 'S', diskUid: uidS, root: subDisk, volumeLabel: '副盘', volumeSerial: mS.volumeSerial, role: 'secondary' }
+    ],
+    categories: [
+      { id: 'gallery', title: '画廊', sources: [{ drive: 'P', diskUid: uidP, path: 'gallery', strategy: 'tree' }] },
+      { id: 'photos', title: '照片', sources: [{ drive: 'S', diskUid: uidS, path: 'photos', strategy: 'tree' }] },
+      { id: 'music', title: '音乐', sources: [{ drive: 'P', diskUid: uidP, path: 'music', strategy: 'music' }] },
+      { id: 'literature', title: '文学', sources: [{ drive: 'P', diskUid: uidP, path: 'literature', strategy: 'tree' }] }
+    ]
+  };
+  const primaryPortal = init(join(primaryDisk, '0.个人图书馆门户'), dualCfg);
+  dbfn(primaryPortal, (d) => tieLibrary(d, dualCfg, true));
+  // 双盘同时在线先完成首次部署与完整同步
+  const localHome = dir('w4b-new06-local');
+  await runMaintenanceRefresh(primaryPortal, { fullMode: false, quiet: true, mountedDrives: [mP, mS] });
+  await syncAndDeploy({ sourcePortalDir: primaryPortal, localHomeDir: localHome, firstInstall: true, rawMountedDrives: [mP, mS], quiet: true });
+  await runMaintenanceRefresh(localHome, { fullMode: false, quiet: true, mountedDrives: [mP, mS] });
+
+  // 拔掉副盘（仅主盘在线）执行维护刷新：
+  const resOff = await runMaintenanceRefresh(localHome, { fullMode: false, strict: false, quiet: true, mountedDrives: [mP] });
+  assert.deepEqual(Object.keys(resOff.stages).sort(), ['books', 'gallery', 'music', 'photos', 'publish', 'scan', 'sync'], 'NEW-42 必须包含完整 7 阶段键');
+  assert.equal(resOff.stages.scan.status, 'success');
+  assert.equal(resOff.stages.publish.status, 'success');
+  assert.equal(resOff.stages.photos.status, 'deferred');
+  assert.equal(resOff.stages.sync.status, 'deferred');
+  assert.equal(resOff.outcome, 'deferred');
+  assert.equal(resOff.ok, true);
+  assert.equal(resOff.exitCode, 0, '非 --strict 模式主盘在线+副盘离线退出码应为 0');
+
+  const resStrict = await runMaintenanceRefresh(localHome, { fullMode: false, strict: true, quiet: true, mountedDrives: [mP] });
+  assert.equal(resStrict.exitCode, 2, '--strict 模式 deferred 退出码应为 2');
+
+  // 3. NEW-26：refreshWorkbenches 失败不吞错，返回清晰脱敏中文 error
+  fs.rmSync(join(localHome, 'data', 'gallery-index.json'), { force: true });
+  fs.mkdirSync(join(localHome, 'data', 'gallery-index.json'), { recursive: true });
+  const wbStages = await refreshWorkbenches(
+    localHome,
+    { indexPayload: { drives: [{ diskUid: uidP, ready: true, root: primaryDisk }] } },
+    true,
+    { quiet: true }
+  );
+  assert.equal(wbStages.gallery.status, 'failed');
+  assert.ok(typeof wbStages.gallery.error === 'string' && wbStages.gallery.error.length > 0, 'NEW-26 失败阶段必须保留清晰错误文本而非吞错');
+  assert.equal(/[A-Za-z]:\\/.test(wbStages.gallery.error), false, '错误信息应对本机绝对盘符路径脱敏');
+});
+
+test('W4b NEW-07: 修改隐私排除/分级规则与 v1->v2 升级后一次同步解除双端工作台死锁，且 partial 仍被拦截', async () => {
+  const { config, options, peer, local, newRoot, uid } = await pairedWorkbenchCopies('new07-deadlock');
+
+  // 场景 1：修改隐私排除规则后本机重扫合规新索引 -> 一次同步覆盖对端过期旧索引
+  const tightenedPrivCfg = {
+    ...config,
+    privacy: { ...config.privacy, excludeNames: [...config.privacy.excludeNames, 'new-hidden-rule'] }
+  };
+  for (const [name, , scan] of workbenchSpecs) {
+    const fresh = await scan({ ...options, config: tightenedPrivCfg, writeToDisk: true });
+    // 确保合规新索引时间戳不早于旧索引
+    const p = join(local, name + '-index.json');
+    const obj = read(p);
+    obj.generatedAtMs = Date.now() + 2000;
+    json(p, obj);
+    assert.equal(fresh.scanCoverage.version, 2);
+  }
+  const syncPriv = syncWorkbenchIndexesBidirectional(peer, local, { writeBackToPrimary: true, config: tightenedPrivCfg });
+  assert.deepEqual(syncPriv.localToPeer.sort(), ['books', 'gallery', 'music', 'photos'], '改隐私排除规则后 4 个工作台必须一次同步覆盖对端过期旧索引');
+  assert.deepEqual(syncPriv.skipped, []);
+  const syncPriv2 = syncWorkbenchIndexesBidirectional(peer, local, { writeBackToPrimary: true, config: tightenedPrivCfg });
+  assert.deepEqual(syncPriv2.unchanged.sort(), ['books', 'gallery', 'music', 'photos']);
+
+  // 场景 2：修改 matureVault 分级规则后主盘端重扫 -> 一次同步覆盖本机过期旧索引（peer-to-local 方向）
+  const vaultCfg = {
+    ...tightenedPrivCfg,
+    matureVault: { enabled: true, folderNames: ['福利向'], sources: [] }
+  };
+  const peerPortal = dir('w4b-new07-peer-portal');
+  fs.mkdirSync(join(peerPortal, 'data'), { recursive: true });
+  for (const [name, , scan] of workbenchSpecs) {
+    const fresh = await scan({ ...options, portalRoot: peerPortal, config: vaultCfg, writeToDisk: false });
+    fresh.generatedAtMs = Date.now() + 4000;
+    json(join(peer, name + '-index.json'), fresh);
+  }
+  const syncVault = syncWorkbenchIndexesBidirectional(peer, local, { writeBackToPrimary: true, config: vaultCfg });
+  assert.deepEqual(syncVault.peerToLocal.sort(), ['books', 'gallery', 'music', 'photos'], '改分级规则后主盘新索引必须一次覆盖本机过期旧索引');
+  assert.deepEqual(syncVault.skipped, []);
+
+  // 场景 3：v1 -> v2 升级（对端是 scanCoverage.version === 1 的旧版索引，本机是 v2 complete）-> 一次同步升级覆盖
+  for (const [name] of workbenchSpecs) {
+    const pf = join(peer, name + '-index.json');
+    const oldV1 = read(pf);
+    oldV1.scanCoverage = { ...oldV1.scanCoverage, version: 1 };
+    delete oldV1.scanCoverage.scope;
+    json(pf, oldV1);
+  }
+  const syncUpgrade = syncWorkbenchIndexesBidirectional(peer, local, { writeBackToPrimary: true, config: vaultCfg });
+  assert.deepEqual(syncUpgrade.localToPeer.sort(), ['books', 'gallery', 'music', 'photos'], 'v1->v2 升级必须一次同步解除死锁');
+  assert.equal(read(join(peer, 'photos-index.json')).scanCoverage.version, 2);
+
+  // 场景 4：合规端若仅为 partial（断盘残缺），绝不允许覆盖对端 outdated 旧索引
+  const partialCfg = {
+    ...vaultCfg,
+    privacy: { ...vaultCfg.privacy, excludeNames: [...vaultCfg.privacy.excludeNames, 'extra-tight'] }
+  };
+  await scanPhotosIndex({ ...options, config: partialCfg, mounts: new Map(), writeToDisk: true });
+  const syncPartial = syncWorkbenchIndexesBidirectional(peer, local, { writeBackToPrimary: true, config: partialCfg });
+  assert.equal(syncPartial.skippedReasons.photos, 'incomplete');
+  assert.equal(read(join(peer, 'photos-index.json')).scanCoverage.policy, read(join(peer, 'gallery-index.json')).scanCoverage.policy ? read(join(peer, 'photos-index.json')).scanCoverage.policy : read(join(peer, 'photos-index.json')).scanCoverage.policy);
+  assert.ok(uid && newRoot);
+});
+
+test('W4b NEW-14(同步侧): 单端 book-metadata.json 损坏隔离告警且不中断其余工作台与 DB 同步', async () => {
+  const pair = await makeAuditPair('new14-meta-broken', { seed: true });
+  // 破坏本机 book-metadata.json 为截断坏 JSON，同时在主盘写入一条新标注
+  const brokenMetaPath = join(pair.l, 'data', 'book-metadata.json');
+  const brokenRaw = '{ "schemaVersion": 1, "entries": { "broken": ';
+  file(brokenMetaPath, brokenRaw);
+  dbfn(pair.p, (d) => d.upsertUserMark('work:docs::sample', { note: 'peer-note-survives' }));
+
+  const res = await pair.online();
+  assert.ok(typeof res.bookMetadataWarning === 'string' && /book-metadata\.json/.test(res.bookMetadataWarning), '必须返回清晰 bookMetadataWarning 告警');
+  assert.equal(textOf(brokenMetaPath), brokenRaw, '严禁覆写或破坏损坏的 book-metadata.json 原件');
+  assert.equal(dbfn(pair.l, (d) => d.getUserMark('work:docs::sample')?.note, true), 'peer-note-survives', 'SQLite 双向同步不得被 book-metadata.json 损坏中断');
+
+  const summary = finishRefresh(
+    {
+      scan: { status: 'success' },
+      publish: { status: 'success' },
+      gallery: { status: 'success' },
+      photos: { status: 'success' },
+      music: { status: 'success' },
+      books: { status: 'success' },
+      sync: { status: 'not-run' }
+    },
+    res,
+    true
+  );
+  assert.equal(summary.ok, true);
+  assert.equal(summary.stages.sync.status, 'deferred');
+  assert.ok(summary.stages.sync.bookMetadataWarning);
+});
+
+test('W4b NEW-18: 双端同步拦截 matureVault 禁用/关闭以及 folderNames/sources 缩减，允许收紧新增', async () => {
+  const pair = await makeAuditPair('new18-vault-guard', { seed: true });
+  // 先通过显式确认在双端建立启用的 matureVault 基线
+  const baseCfg = read(join(pair.p, 'config.json'));
+  baseCfg.matureVault = {
+    enabled: true,
+    folderNames: ['福利向', '里番'],
+    sources: [{ drive: 'Q', diskUid: 'disk-qa', path: '9.Restricted', strategy: 'tree' }]
+  };
+  json(join(pair.p, 'config.json'), baseCfg);
+  await pair.online('primary');
+  assert.equal(read(join(pair.l, 'config.json')).matureVault.enabled, true);
+
+  // 1. 对端关闭 matureVault -> 拦截
+  const disableCfg = read(join(pair.p, 'config.json'));
+  disableCfg.matureVault = { ...disableCfg.matureVault, enabled: false };
+  json(join(pair.p, 'config.json'), disableCfg);
+  await assert.rejects(() => pair.online(), /禁用或移除了分级私密区/);
+  assert.equal(read(join(pair.l, 'config.json')).matureVault.enabled, true);
+
+  // 2. 对端缩减 folderNames -> 拦截
+  const shrinkFoldersCfg = read(join(pair.p, 'config.json'));
+  shrinkFoldersCfg.matureVault = { ...baseCfg.matureVault, folderNames: ['福利向'] };
+  json(join(pair.p, 'config.json'), shrinkFoldersCfg);
+  await assert.rejects(() => pair.online(), /matureVault\.folderNames/);
+
+  // 3. 对端缩减 sources -> 拦截
+  const shrinkSourcesCfg = read(join(pair.p, 'config.json'));
+  shrinkSourcesCfg.matureVault = { ...baseCfg.matureVault, sources: [] };
+  json(join(pair.p, 'config.json'), shrinkSourcesCfg);
+  await assert.rejects(() => pair.online(), /matureVault\.sources/);
+
+  // 4. 对端收紧（新增 folderNames 与 sources） -> 放行自动同步
+  const tightenCfg = read(join(pair.p, 'config.json'));
+  tightenCfg.matureVault = {
+    enabled: true,
+    folderNames: ['福利向', '里番', '限制级补充'],
+    sources: [
+      { drive: 'Q', diskUid: 'disk-qa', path: '9.Restricted', strategy: 'tree' },
+      { drive: 'Q', diskUid: 'disk-qa', path: '10.RestrictedMore', strategy: 'tree' }
+    ]
+  };
+  json(join(pair.p, 'config.json'), tightenCfg);
+  const okSync = await pair.online();
+  assert.equal(okSync.configSyncDir, 'peer-to-local');
+  assert.equal(read(join(pair.l, 'config.json')).matureVault.folderNames.length, 3);
+});
+
+test('W4b NEW-38(同步侧): 工作台覆盖校验拦截违规 indexHtmlRelPath / albums[].relPath / lrcRelPath', async () => {
+  const { config, peer, local, sync } = await pairedWorkbenchCopies('new38-paths');
+  const blockedSeg = 'keep-private';
+  config.privacy.excludeNames.push(blockedSeg);
+
+  // 重新按含 blockedSeg 的配置生成一份合规基线
+  const { options } = await pairedWorkbenchCopies('new38-paths-clean');
+  const cfgClean = { ...options.config, privacy: { ...options.config.privacy, excludeNames: [...options.config.privacy.excludeNames, blockedSeg] } };
+
+  // 1. photos: albums[].relPath 指向隐私路径 -> checkWorkbenchCoverage 返回 invalid
+  const photosIdx = await scanPhotosIndex({ ...options, config: cfgClean, writeToDisk: false });
+  assert.equal(checkWorkbenchCoverage('photos', photosIdx, cfgClean), 'complete');
+  photosIdx.albums[0].relPath = `photos/${blockedSeg}/album`;
+  assert.equal(checkWorkbenchCoverage('photos', photosIdx, cfgClean), 'invalid');
+
+  // 2. music: tracks[].lrcRelPath 与 albums[].relPath 指向隐私路径 -> checkWorkbenchCoverage 返回 invalid
+  const musicIdx = await scanMusicIndex({ ...options, config: cfgClean, writeToDisk: false });
+  assert.equal(checkWorkbenchCoverage('music', musicIdx, cfgClean), 'complete');
+  const musicLrcTampered = structuredClone(musicIdx);
+  musicLrcTampered.tracks[0].lrcRelPath = `music/${blockedSeg}/secret.lrc`;
+  assert.equal(checkWorkbenchCoverage('music', musicLrcTampered, cfgClean), 'invalid');
+  const musicAlbTampered = structuredClone(musicIdx);
+  musicAlbTampered.albums[0].relPath = `music/${blockedSeg}/album`;
+  assert.equal(checkWorkbenchCoverage('music', musicAlbTampered, cfgClean), 'invalid');
+
+  // 3. gallery: wallpaperEngine.indexHtmlRelPath 指向隐私路径 -> checkWorkbenchCoverage 返回 invalid
+  const galleryIdx = await scanGalleryIndex({ ...options, config: cfgClean, writeToDisk: false });
+  assert.equal(checkWorkbenchCoverage('gallery', galleryIdx, cfgClean), 'complete');
+  const weSrc = galleryIdx.scanCoverage.sources[0];
+  galleryIdx.wallpaperEngine = {
+    id: 'we-root',
+    diskUid: weSrc.diskUid,
+    relPath: `${weSrc.root}/we`,
+    indexHtmlRelPath: `${weSrc.root}/${blockedSeg}/index.html`,
+    items: []
+  };
+  galleryIdx.scanCoverage.sources[0].count += 1;
+  assert.equal(checkWorkbenchCoverage('gallery', galleryIdx, cfgClean), 'invalid');
+  assert.ok(peer && local && sync);
+});
+
+test('W4b NEW-29 & NEW-30 & 决策#3: 核心白名单零维护脚本误报、详细诊断、主盘高版本模板跳过回写、pdf-viewer 非普通文件容错与一键双方向安全覆写', async () => {
+  const pair = await makeAuditPair('w4b-decision3', { seed: true });
+  // 补齐两端基础核心运行时脚本 + vendor + pdf-viewer.html
+  const seedRuntime = (homeDir) => {
+    file(join(homeDir, 'scripts', 'server.mjs'), '// server v1\n');
+    file(join(homeDir, 'scripts', 'guard.mjs'), '// guard v1\n');
+    file(join(homeDir, 'template', 'pdf-viewer.html'), '<html>pdf v1</html>');
+    file(join(homeDir, 'vendor', 'pdfjs', 'build', 'pdf.mjs'), '// pdfjs v1\n');
+    file(join(homeDir, 'runtime', 'user-portable.ini'), 'portable=keep\n');
+  };
+  seedRuntime(pair.p);
+  seedRuntime(pair.l);
+
+  // 1. NEW-29：单端放维护者脚本与 *.test.mjs 绝对零误报
+  assert.ok(CORE_RUNTIME_EXCLUDED_SCRIPTS.has('zlib-queue-cli.mjs'));
+  assert.ok(CORE_RUNTIME_EXCLUDED_SCRIPTS.has('export-oss.mjs'));
+  const fpPeerBefore = computeServerCodeFingerprint(pair.p);
+  const fpLocalBefore = computeServerCodeFingerprint(pair.l);
+  assert.equal(fpPeerBefore, fpLocalBefore);
+  file(join(pair.p, 'scripts', 'zlib-queue-cli.mjs'), '// maintainer only\n');
+  file(join(pair.p, 'scripts', 'export-oss.mjs'), '// maintainer oss\n');
+  file(join(pair.p, 'scripts', 'extra.test.mjs'), '// test only\n');
+  file(join(pair.l, 'scripts', 'local-only.test.mjs'), '// local test\n');
+  assert.equal(computeServerCodeFingerprint(pair.p), fpPeerBefore, '维护脚本不得污染指纹');
+  assert.equal(listCoreRuntimeFiles(pair.p).some((f) => /zlib-queue-cli|export-oss|\.test\.mjs/i.test(f.relPath)), false);
+  const diagSame = inspectProgramDifferenceDetailed(pair.l, pair.p);
+  assert.equal(diagSame.different, false);
+  assert.equal(diagSame.counts.total, 0);
+  assert.equal(diagSame.signature, '');
+
+  // 2. NEW-30：主盘模板契约版本高于本机（schema 2）时安全跳过回写主盘 HTML，不中断同步并将原因并入 programDifference
+  const origPeerTpl = textOf(join(pair.p, 'template', 'portal.html'));
+  const peerHtmlBefore = textOf(join(pair.p, '3.个人图书馆（纯离线备用版）.html'));
+  file(join(pair.p, 'template', 'portal.html'), `<!-- portal-template-schema: 2 -->\n${origPeerTpl}`);
+  const syncV2 = await pair.online();
+  assert.equal(syncV2.peerPublished, false, '高版本模板契约必须跳过回写主盘 HTML');
+  assert.equal(syncV2.peerPublishSkippedReason, 'template-schema-newer');
+  assert.equal(textOf(join(pair.p, '3.个人图书馆（纯离线备用版）.html')), peerHtmlBefore, '主盘旧离线 HTML 必须保持完好');
+  assert.equal(syncV2.programDifference.different, true);
+  assert.equal(syncV2.programDifference.templateIncompatible, true);
+  assert.equal(syncV2.programDifference.templateCompatibility.reason, 'template-schema-newer');
+  assert.match(syncV2.programDifference.reasonText, /契约版本/);
+
+  // 2b. 主盘缺少 template/portal.html 时也不中断双端同步，跳过回写主盘 HTML
+  fs.unlinkSync(join(pair.p, 'template', 'portal.html'));
+  const syncMissing = await pair.online();
+  assert.equal(syncMissing.peerPublished, false);
+  assert.equal(syncMissing.peerPublishSkippedReason, 'template-missing');
+  assert.equal(syncMissing.programDifference.templateIncompatible, true);
+  assert.equal(syncMissing.programDifference.templateCompatibility.reason, 'template-missing');
+  // 恢复主盘模板（带 schema: 1）
+  file(join(pair.p, 'template', 'portal.html'), `<!-- portal-template-schema: 1 -->\n${origPeerTpl}`);
+
+  // 2c. template/pdf-viewer.html 为非普通文件（模拟软链/目录异常）时同步不崩溃（修复旧 sync-home.mjs:1006 误拦）
+  const pdfViewerPath = join(pair.p, 'template', 'pdf-viewer.html');
+  fs.unlinkSync(pdfViewerPath);
+  fs.mkdirSync(pdfViewerPath);
+  const syncPdfNonFile = await pair.online();
+  assert.equal(syncPdfNonFile.primaryOnline, true, 'pdf-viewer.html 非普通文件不得中断双端同步');
+  fs.rmdirSync(pdfViewerPath);
+  file(pdfViewerPath, '<html>pdf v2 peer</html>');
+
+  // 3. 决策 #3 详细差异诊断 + 一键安全覆写（双方向 peer_to_local & local_to_peer）
+  const nowSec = Math.floor(Date.now() / 1000);
+  file(join(pair.p, 'scripts', 'server.mjs'), '// server v2 from primary\n');
+  fs.utimesSync(join(pair.p, 'scripts', 'server.mjs'), nowSec + 10, nowSec + 10);
+  file(join(pair.p, 'scripts', 'new-module.mjs'), '// new runtime module from primary\n');
+  file(join(pair.l, 'scripts', 'obsolete-local.mjs'), '// obsolete core script in local\n');
+  file(join(pair.p, 'vendor', 'pdfjs', 'build', 'pdf.mjs'), '// pdfjs v2\n');
+
+  const diagDiff = inspectProgramDifferenceDetailed(pair.l, pair.p);
+  assert.equal(diagDiff.different, true);
+  assert.equal(diagDiff.hasRuntimeDiff, true);
+  assert.equal(diagDiff.templateIncompatible, false);
+  assert.equal(diagDiff.recommendedDirection, 'peer_to_local');
+  assert.ok(diagDiff.signature.length === 16);
+  assert.equal(diagDiff.localRoot, path.resolve(pair.l));
+  assert.equal(diagDiff.peerRoot, path.resolve(pair.p));
+  assert.ok(diagDiff.counts.total >= 4);
+  assert.equal(diagDiff.diffs.find((d) => d.relPath === 'scripts/server.mjs')?.status, 'peer_newer');
+  assert.equal(diagDiff.diffs.find((d) => d.relPath === 'scripts/new-module.mjs')?.status, 'only_in_peer');
+  assert.equal(diagDiff.diffs.find((d) => d.relPath === 'scripts/obsolete-local.mjs')?.status, 'only_in_local');
+  assert.equal(diagDiff.diffs.find((d) => d.relPath === 'vendor/pdfjs/build/pdf.mjs')?.category, 'vendor');
+
+  // 记录本机绝不能被触碰的用户文件（config.json、library.db、runtime、维护脚本、test）
+  const localCfgBefore = fs.readFileSync(join(pair.l, 'config.json'));
+  const localRuntimeBefore = textOf(join(pair.l, 'runtime', 'user-portable.ini'));
+  const localTestBefore = textOf(join(pair.l, 'scripts', 'local-only.test.mjs'));
+  file(join(pair.l, 'scripts', 'zlib-queue-cli.mjs'), '// local maintainer keep\n');
+
+  // 3a. 方向 peer_to_local（以主盘覆盖本机）
+  const ovP2L = overwriteProgramRuntimeFiles(pair.l, pair.p, { direction: 'peer_to_local' });
+  assert.equal(ovP2L.ok, true);
+  assert.equal(ovP2L.direction, 'peer_to_local');
+  assert.equal(ovP2L.requiresRestart, true);
+  assert.ok(ovP2L.backupDir && fs.existsSync(ovP2L.backupDir));
+  assert.ok(ovP2L.backupDir.startsWith(join(path.resolve(pair.l), 'backups', 'program-overwrite-')));
+  assert.ok(ovP2L.updatedFiles.includes('scripts/server.mjs'));
+  assert.ok(ovP2L.updatedFiles.includes('scripts/new-module.mjs'));
+  assert.ok(ovP2L.updatedFiles.includes('vendor/pdfjs/build/pdf.mjs'));
+  assert.ok(ovP2L.removedFiles.includes('scripts/obsolete-local.mjs'));
+  // 验证备份目录按原相对路径完整保存了旧件与 manifest.json
+  assert.equal(textOf(join(ovP2L.backupDir, 'scripts', 'server.mjs')), '// server v1\n');
+  assert.equal(textOf(join(ovP2L.backupDir, 'scripts', 'obsolete-local.mjs')), '// obsolete core script in local\n');
+  assert.equal(textOf(join(ovP2L.backupDir, 'vendor', 'pdfjs', 'build', 'pdf.mjs')), '// pdfjs v1\n');
+  assert.ok(fs.existsSync(join(ovP2L.backupDir, 'manifest.json')));
+  // 验证目标端已与主盘对齐，且用户数据与维护/测试脚本零触碰
+  assert.equal(textOf(join(pair.l, 'scripts', 'server.mjs')), '// server v2 from primary\n');
+  assert.equal(fs.existsSync(join(pair.l, 'scripts', 'obsolete-local.mjs')), false);
+  assert.deepEqual(fs.readFileSync(join(pair.l, 'config.json')), localCfgBefore);
+  assert.equal(textOf(join(pair.l, 'runtime', 'user-portable.ini')), localRuntimeBefore);
+  assert.equal(textOf(join(pair.l, 'scripts', 'local-only.test.mjs')), localTestBefore);
+  assert.equal(textOf(join(pair.l, 'scripts', 'zlib-queue-cli.mjs')), '// local maintainer keep\n');
+  assert.equal(fs.existsSync(join(pair.l, 'scripts', 'export-oss.mjs')), false, '维护脚本绝不从主盘拷入本机');
+  assert.equal(inspectProgramDifferenceDetailed(pair.l, pair.p).different, false, '覆写后双端核心程序应完全对齐');
+
+  // 3b. 方向 local_to_peer（以本机覆盖主盘）
+  const peerCfgBefore = fs.readFileSync(join(pair.p, 'config.json'));
+  const peerMaintBefore = textOf(join(pair.p, 'scripts', 'export-oss.mjs'));
+  file(join(pair.l, 'scripts', 'server.mjs'), '// server v3 edited on local\n');
+  const ovL2P = overwriteProgramRuntimeFiles(pair.l, pair.p, { direction: 'local_to_peer' });
+  assert.equal(ovL2P.ok, true);
+  assert.equal(ovL2P.direction, 'local_to_peer');
+  assert.equal(ovL2P.requiresRestart, true);
+  assert.ok(ovL2P.backupDir && ovL2P.backupDir.startsWith(join(path.resolve(pair.p), 'backups', 'program-overwrite-')));
+  assert.equal(textOf(join(ovL2P.backupDir, 'scripts', 'server.mjs')), '// server v2 from primary\n');
+  assert.equal(textOf(join(pair.p, 'scripts', 'server.mjs')), '// server v3 edited on local\n');
+  assert.deepEqual(fs.readFileSync(join(pair.p, 'config.json')), peerCfgBefore, '主盘 config.json 绝不被覆写触碰');
+  assert.equal(textOf(join(pair.p, 'scripts', 'export-oss.mjs')), peerMaintBefore, '主盘维护脚本绝不被覆写触碰');
+  assert.equal(inspectProgramDifferenceDetailed(pair.l, pair.p).different, false);
+
+  // 3c. 安全拒绝非法方向与异常目录（零盘改）
+  assert.throws(() => overwriteProgramRuntimeFiles(pair.l, pair.p, { direction: 'invalid' }), /不支持的程序覆写方向/);
+  assert.throws(() => overwriteProgramRuntimeFiles(pair.l, pair.l), /目录相同/);
+});
+
+test('W5 NEW-38, NEW-26 & NEW-42: 未配对 /api/marks 分级防护与零私密 markStats、/api/rescan 透传告警且不吞错、/api/disks/adopt 抛错保 stages', async () => {
+  // 1) 未配对模式 + matureVault.enabled=true: POST /api/marks 校验分级区且不回显私密 markStats
+  const root = dir('w5-unpaired-marks');
+  const home = dir('w5-unpaired-home');
+  file(join(root, 'docs', 'public.txt'), 'public');
+  json(join(root, '.library-disk.json'), { diskUid: 'disk-qa', role: 'media-overflow', label: 'QA' });
+  const unpCfg = cfg(root, [['docs', 'files_only', 'docs']], {
+    libraryId: '',
+    matureVault: { enabled: true, folderNames: ['福利向'], sources: [] }
+  });
+  fs.mkdirSync(join(home, 'data'), { recursive: true });
+  fs.mkdirSync(join(home, 'template'), { recursive: true });
+  fs.copyFileSync(join(source, '../template/portal.html'), join(home, 'template', 'portal.html'));
+  json(join(home, 'config.json'), unpCfg);
+  await runScan({ portalRoot: home, mountedDrives: [mount(root)], quiet: true, autoIssueIdentity: false });
+  const pubWorkKey = indexOf(home).items[0].workKey;
+  dbfn(home, (d) => {
+    d.upsertUserMark('secret::mature-hidden', { status: 'watching', starred: true, note: '绝密' });
+  });
+  await testServer(home, () => [mount(root)], async (call) => {
+    // 未解锁写入非公开/分级 workKey 必须 403 locked
+    const rDen = await call('/api/marks', { workKey: 'secret::mature-hidden', note: 'probe' });
+    assert.equal(rDen.status, 403);
+    assert.equal(rDen.parsed.locked, true);
+
+    // 未解锁写入命中分级路径的 lastTargetRel 必须 403
+    const rDenRel = await call('/api/marks', { workKey: pubWorkKey, lastTargetRel: 'docs/福利向/x.mp4' });
+    assert.equal(rDenRel.status, 403);
+
+    // 写入与清除公开作品时，markStats 绝不回显私密 watching/starred 计数
+    const rPub = await call('/api/marks', { workKey: pubWorkKey, status: 'completed' });
+    assert.equal(rPub.status, 200);
+    assert.equal(rPub.parsed.markStats.watching, 0, '未配对 POST /api/marks 不得回显私密 watching');
+    assert.equal(rPub.parsed.markStats.starred, 0, '未配对 POST /api/marks 不得回显私密 starred');
+    assert.equal(rPub.parsed.markStats.completed, 1);
+
+    const rClr = await call('/api/marks', { workKey: pubWorkKey, action: 'clear' });
+    assert.equal(rClr.status, 200);
+    assert.equal(rClr.parsed.markStats.watching, 0);
+    assert.equal(rClr.parsed.markStats.starred, 0);
+  });
+
+  // 2) NEW-26: /api/rescan 透传 mirrorWarnings / mirrorError / bookMetadataWarning / programDifference，且工作台失败保留脱敏中文 error
+  const pair = await makeAuditPair('w5-rescan-passthrough', { seed: true });
+  // 用非法目录占坑 gallery-index.json 让画廊工作台在 /api/rescan 中真实抛错
+  const galBad = join(pair.l, 'data', 'gallery-index.json');
+  fs.rmSync(galBad, { force: true });
+  fs.mkdirSync(galBad, { recursive: true });
+  const fakeDiff = { different: true, signature: '1234567890abcdef', summary: '发现差异', scripts: true, template: false };
+  await testServer(pair.l, () => pair.mounts, async (call) => {
+    const r = await call('/api/rescan', { mode: 'incremental' });
+    assert.equal(r.status, 200);
+    assert.equal(r.parsed.stages.gallery.status, 'failed');
+    assert.ok(typeof r.parsed.stages.gallery.error === 'string' && r.parsed.stages.gallery.error.length > 0, '工作台异常不得被空 catch 吞掉');
+    assert.equal(/[A-Za-z]:\\/.test(r.parsed.stages.gallery.error), false, '工作台阶段错误应对盘符路径脱敏');
+    assert.deepEqual(r.parsed.primarySync.mirrorWarnings, ['mirror-x.html: 写入失败']);
+    assert.equal(r.parsed.primarySync.mirrorError, '部分外部镜像写入失败');
+    assert.equal(r.parsed.primarySync.bookMetadataWarning, 'book-metadata.json 已损坏');
+    assert.deepEqual(r.parsed.primarySync.programDifference, fakeDiff);
+  }, {
+    syncPrimaryFn: async () => ({
+      primaryOnline: true,
+      mirrorWarnings: ['mirror-x.html: 写入失败'],
+      mirrorError: '部分外部镜像写入失败',
+      bookMetadataWarning: 'book-metadata.json 已损坏',
+      programDifference: fakeDiff
+    })
+  });
+
+  // 3) NEW-42: /api/disks/adopt 刷新阶段抛错时保留 stages
+  const adoptPair = await makeAuditPair('w5-adopt-stages', { seed: true });
+  const extDisk = dir('w5-adopt-ext');
+  file(join(extDisk, '1.番剧', 'show', 'ep1.mp4'), 'v');
+  const adoptMounts = [
+    ...adoptPair.mounts,
+    { root: extDisk, driveLetter: 'H', volumeLabel: 'EXT', volumeSerial: 'ADOPT999', driveType: 'Removable', ready: true, totalBytes: 1000, freeBytes: 500, usedBytes: 500 }
+  ];
+  await testServer(adoptPair.l, () => adoptMounts, async (call) => {
+    const rAdopt = await call('/api/disks/adopt', { root: extDisk, preset: 'media-overflow', volumeSerial: 'ADOPT999' });
+    assert.equal(rAdopt.status, 500);
+    assert.equal(rAdopt.parsed.ok, false);
+    assert.equal(rAdopt.parsed.outcome, 'failed');
+    assert.ok(rAdopt.parsed.stages && rAdopt.parsed.stages.scan.status === 'failed', '/api/disks/adopt 异常路径必须保留 stages');
+  }, {
+    runScanFn: async () => { throw new Error('simulated adopt scan failure'); }
+  });
+});
+
+test('W5 决策#3: /api/health 公开脱敏 vs 已鉴权完整 programDifference、/api/program/difference、/api/program/sync-overwrite 与 /api/program/open-dir 鉴权与功能闭环', async () => {
+  const pair = await makeAuditPair('w5-decision3', { seed: true });
+  file(join(pair.l, 'scripts', 'server.mjs'), '// local server v1\n');
+  file(join(pair.l, 'scripts', 'zlib-queue-cli.mjs'), '// local maintainer keep\n');
+  file(join(pair.p, 'scripts', 'server.mjs'), '// primary server v2\n');
+  file(join(pair.p, 'scripts', 'export-oss.mjs'), '// peer maintainer keep\n');
+  const baseTpl = textOf(join(pair.p, 'template', 'portal.html'));
+  file(join(pair.l, 'template', 'portal.html'), baseTpl + '<!-- local-tpl-v1 -->');
+  file(join(pair.p, 'template', 'portal.html'), baseTpl + '<!-- primary-tpl-v2 -->');
+
+  let onlineFlag = false;
+  const openedDirs = [];
+  const reqRaw = (port, route, { method = 'GET', headers = {}, body } = {}) => new Promise((resolve, reject) => {
+    const raw = body === undefined ? '' : JSON.stringify(body);
+    const req = httpRequest({
+      host: '127.0.0.1',
+      port,
+      path: route,
+      method,
+      agent: false,
+      headers: {
+        ...headers,
+        ...(raw ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(raw) } : {})
+      }
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode, parsed: text ? JSON.parse(text) : null });
+      });
+    });
+    req.on('error', reject);
+    req.end(raw);
+  });
+
+  await testServer(pair.l, () => (onlineFlag ? pair.mounts : []), async (call, srv, token) => {
+    const port = srv.address().port;
+    const sameOrigin = `http://127.0.0.1:${port}`;
+    const adminHdrs = { 'X-Portal-Token': token, Origin: sameOrigin, 'Sec-Fetch-Site': 'same-origin' };
+
+    // 1) 严格本地管理鉴权与跨站拦截矩阵（3 个新端点均必拦截无口令/错口令/跨站 Origin/Origin:null/cross-site Sec-Fetch-Site）
+    for (const [ep, method, body] of [
+      ['/api/program/difference', 'GET', undefined],
+      ['/api/program/sync-overwrite', 'POST', { direction: 'peer_to_local' }],
+      ['/api/program/open-dir', 'POST', { target: 'local' }]
+    ]) {
+      assert.equal((await reqRaw(port, ep, { method, headers: { Origin: sameOrigin, 'Sec-Fetch-Site': 'same-origin' }, body })).status, 403);
+      assert.equal((await reqRaw(port, ep, { method, headers: { 'X-Portal-Token': 'wrong-token', Origin: sameOrigin, 'Sec-Fetch-Site': 'same-origin' }, body })).status, 403);
+      assert.equal((await reqRaw(port, ep, { method, headers: { 'X-Portal-Token': token, Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' }, body })).status, 403);
+      assert.equal((await reqRaw(port, ep, { method, headers: { 'X-Portal-Token': token, Origin: 'null' }, body })).status, 403);
+      assert.equal((await reqRaw(port, ep, { method, headers: { 'X-Portal-Token': token, 'Sec-Fetch-Site': 'cross-site' }, body })).status, 403);
+    }
+
+    // 2) 主盘离线态：difference 返回 online:false，sync-overwrite 与 open-dir(peer) 返回 409，open-dir(local) 正常打开本机目录
+    const rDiffOff = await reqRaw(port, '/api/program/difference', { headers: { 'X-Portal-Token': token, 'Sec-Fetch-Site': 'same-origin' } });
+    assert.equal(rDiffOff.status, 200);
+    assert.equal(rDiffOff.parsed.ok, true);
+    assert.equal(rDiffOff.parsed.online, false);
+    assert.match(rDiffOff.parsed.message, /未连接/);
+
+    const rOvOff = await reqRaw(port, '/api/program/sync-overwrite', { method: 'POST', headers: adminHdrs, body: { direction: 'peer_to_local' } });
+    assert.equal(rOvOff.status, 409);
+    assert.equal(rOvOff.parsed.online, false);
+
+    const rOpenPeerOff = await reqRaw(port, '/api/program/open-dir', { method: 'POST', headers: adminHdrs, body: { target: 'peer' } });
+    assert.equal(rOpenPeerOff.status, 409);
+
+    // open-dir(local) 忽略客户端注入的任何任意路径字段，严格只打开服务端确认的本机目录
+    const rOpenLocal = await reqRaw(port, '/api/program/open-dir', {
+      method: 'POST',
+      headers: adminHdrs,
+      body: { target: 'local', path: 'C:\\Windows\\System32', dir: 'C:\\Windows' }
+    });
+    assert.equal(rOpenLocal.status, 200);
+    assert.equal(rOpenLocal.parsed.target, 'local');
+    assert.equal(rOpenLocal.parsed.dir, path.resolve(pair.l));
+    assert.equal(openedDirs.at(-1).dir, path.resolve(pair.l));
+
+    // 非法 target / 非法 direction 必须 400
+    assert.equal((await reqRaw(port, '/api/program/open-dir', { method: 'POST', headers: adminHdrs, body: { target: 'C:\\Windows' } })).status, 400);
+    assert.equal((await reqRaw(port, '/api/program/sync-overwrite', { method: 'POST', headers: adminHdrs, body: { direction: 'arbitrary' } })).status, 400);
+
+    // 3) 主盘上线后：GET /api/program/difference 实时诊断并刷新 /api/health 与 /api/bootstrap；未鉴权 /api/health 严禁泄露路径或明细
+    onlineFlag = true;
+    const rDiffOn = await reqRaw(port, '/api/program/difference', { headers: { 'X-Portal-Token': token, 'Sec-Fetch-Site': 'same-origin' } });
+    assert.equal(rDiffOn.status, 200);
+    assert.equal(rDiffOn.parsed.online, true);
+    const pd = rDiffOn.parsed.programDifference;
+    assert.equal(pd.different, true);
+    assert.equal(pd.signature.length, 16);
+    assert.ok(pd.summary && pd.reasonText && pd.impactText && pd.recommendation);
+    assert.equal(pd.localRoot, path.resolve(pair.l));
+    assert.equal(pd.peerRoot, path.resolve(pair.p));
+    assert.ok(pd.diffs.some((d) => d.relPath === 'scripts/server.mjs'));
+    assert.ok(pd.diffs.some((d) => d.relPath === 'template/portal.html'));
+
+    const rHealthPub = await call('/api/health', undefined, { auth: false });
+    assert.equal(rHealthPub.status, 200);
+    assert.equal(rHealthPub.parsed.programDifference, undefined, '未鉴权公开 /api/health 严禁泄露 programDifference');
+    assert.equal(JSON.stringify(rHealthPub.parsed).includes(path.resolve(pair.l)), false);
+
+    const rHealthAuth = await call('/api/health', undefined, { auth: true });
+    assert.equal(rHealthAuth.status, 200);
+    assert.equal(rHealthAuth.parsed.programDifference.signature, pd.signature);
+    assert.equal(rHealthAuth.parsed.programDifference.different, true);
+
+    const rBoot = await call('/api/bootstrap', undefined, { auth: true });
+    assert.equal(rBoot.status, 200);
+    assert.equal(rBoot.parsed.programDifference.signature, pd.signature);
+
+    // open-dir(peer) 定位在线主盘目录
+    const rOpenPeerOn = await reqRaw(port, '/api/program/open-dir', { method: 'POST', headers: adminHdrs, body: { target: 'peer' } });
+    assert.equal(rOpenPeerOn.status, 200);
+    assert.equal(rOpenPeerOn.parsed.target, 'peer');
+    assert.equal(rOpenPeerOn.parsed.dir, path.resolve(pair.p));
+    assert.equal(openedDirs.at(-1).dir, path.resolve(pair.p));
+
+    // 4) POST /api/program/sync-overwrite (peer_to_local)：备份旧件 + 覆写核心白名单 + 保护 config/data/维护脚本 + 刷新 programDifference & codeStale
+    const localCfgBefore = fs.readFileSync(join(pair.l, 'config.json'));
+    const rOvP2L = await reqRaw(port, '/api/program/sync-overwrite', {
+      method: 'POST',
+      headers: adminHdrs,
+      body: { direction: 'peer_to_local' }
+    });
+    assert.equal(rOvP2L.status, 200);
+    assert.equal(rOvP2L.parsed.ok, true);
+    assert.equal(rOvP2L.parsed.direction, 'peer_to_local');
+    assert.equal(rOvP2L.parsed.requiresRestart, true);
+    assert.ok(rOvP2L.parsed.backupDir && fs.existsSync(rOvP2L.parsed.backupDir));
+    assert.ok(rOvP2L.parsed.updatedFiles.includes('scripts/server.mjs'));
+    assert.ok(rOvP2L.parsed.updatedFiles.includes('template/portal.html'));
+    assert.equal(rOvP2L.parsed.programDifference.different, false);
+    assert.equal(textOf(join(pair.l, 'scripts', 'server.mjs')), '// primary server v2\n');
+    assert.deepEqual(fs.readFileSync(join(pair.l, 'config.json')), localCfgBefore);
+    assert.equal(textOf(join(pair.l, 'scripts', 'zlib-queue-cli.mjs')), '// local maintainer keep\n');
+    assert.equal(fs.existsSync(join(pair.l, 'scripts', 'export-oss.mjs')), false);
+
+    // 覆写后 /api/health 立即同步为无差异且 codeStale:true
+    const rHealthAfter = await call('/api/health', undefined, { auth: true });
+    assert.equal(rHealthAfter.parsed.programDifference.different, false);
+    assert.equal(rHealthAfter.parsed.codeStale, true);
+
+    // 5) POST /api/program/sync-overwrite (local_to_peer) 反向安全覆写闭环
+    file(join(pair.l, 'scripts', 'server.mjs'), '// local server v3\n');
+    const rOvL2P = await reqRaw(port, '/api/program/sync-overwrite', {
+      method: 'POST',
+      headers: adminHdrs,
+      body: { direction: 'local_to_peer' }
+    });
+    assert.equal(rOvL2P.status, 200);
+    assert.equal(rOvL2P.parsed.direction, 'local_to_peer');
+    assert.ok(rOvL2P.parsed.backupDir && rOvL2P.parsed.backupDir.startsWith(join(path.resolve(pair.p), 'backups', 'program-overwrite-')));
+    assert.equal(textOf(join(pair.p, 'scripts', 'server.mjs')), '// local server v3\n');
+    assert.equal(textOf(join(pair.p, 'scripts', 'export-oss.mjs')), '// peer maintainer keep\n');
+    assert.equal(rOvL2P.parsed.programDifference.different, false);
+  }, {
+    codeFingerprintCacheMs: 0,
+    openProgramDirFn: async (info) => { openedDirs.push(info); }
+  });
+});

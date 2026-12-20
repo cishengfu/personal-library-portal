@@ -16,6 +16,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import {
+  PHOTOS_INDEX_SCHEMA,
   probePhotoMetaFromBuffer,
   extractEmbeddedJpegFromRaw,
   scanPhotosIndex,
@@ -515,4 +516,89 @@ test('V2.3-PHO-3: portal.html 照片工作台与灯箱前端脚本语法完整�
   assert.equal(stripLeadingNumber('2015.04'), '2015.04');
   assert.equal(stripLeadingNumber('1.2024.11.24'), '2024.11.24');
   assert.equal(stripLeadingNumber('0.2024年之前的所有照片'), '2024年之前的所有照片');
+});
+
+test('NEW-08(photos), NEW-39 & NEW-41: 照片冷增量读取磁盘缓存、schemaVersion 拼写修复、坏索引全盘自愈、断盘护原件与小写盘符源根解析', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-photos-new08-41-'));
+  try {
+    const fakeDrive = path.join(tmpBase, 'driveF');
+    const portalRoot = path.join(tmpBase, 'portal');
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    const albumDir = path.join(fakeDrive, '4.照片', '1.2025记录', '1.测试相册');
+    fs.mkdirSync(albumDir, { recursive: true });
+    const jpgPath = path.join(albumDir, 'IMG_001.jpg');
+    fs.writeFileSync(jpgPath, makeValidJpegBuffer(1600, 1200, { make: 'Nikon', model: 'Nikon Z800', dateStr: '2025:06:15 10:20:30' }));
+
+    // NEW-39: drives 注册大写 id='F' + 自定义 diskUid，source 写小写 drive='f' 且省略 diskUid
+    const cfg = {
+      libraryId: 'lib-photos-new08-41',
+      drives: [{ id: 'F', diskUid: 'uid-photo-custom-f', root: fakeDrive, label: 'F盘', role: 'primary' }],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: [] },
+      categories: [{
+        id: 'photos',
+        title: '照片',
+        sources: [{ drive: 'f', path: '4.照片', strategy: 'tree' }]
+      }]
+    };
+    const mountsOnline = new Map([['uid-photo-custom-f', fakeDrive]]);
+    const mountsOffline = new Map();
+    const idxFile = path.join(portalRoot, 'data', 'photos-index.json');
+
+    // 1) 首次冷扫描成功映射到自定义 diskUid 并写盘
+    const first = await scanPhotosIndex({ config: cfg, portalRoot, mounts: mountsOnline, writeToDisk: true });
+    assert.equal(first.schemaVersion, PHOTOS_INDEX_SCHEMA);
+    assert.equal(first.items.length, 1);
+    assert.equal(first.items[0].diskUid, 'uid-photo-custom-f');
+    assert.equal(first.items[0].width, 1600);
+
+    // 2) NEW-41: 往磁盘缓存写入哨兵 camera 与 width=0（测 schemaVersion 拼写修复），验证冷增量（previousIndex:null, forceReprobe:false）复用磁盘缓存
+    const cached = JSON.parse(fs.readFileSync(idxFile, 'utf8'));
+    cached.items[0].camera = 'SENTINEL_COLD_CAMERA';
+    cached.items[0].width = 0;
+    cached.items[0].height = 0;
+    fs.writeFileSync(idxFile, JSON.stringify(cached), 'utf8');
+
+    const coldReuse = await scanPhotosIndex({
+      config: cfg,
+      portalRoot,
+      mounts: mountsOnline,
+      previousIndex: null,
+      forceReprobe: false,
+      writeToDisk: true
+    });
+    assert.equal(coldReuse.items[0].camera, 'SENTINEL_COLD_CAMERA', '冷增量扫描必须读取磁盘缓存并命中 schemaVersion 复用');
+    assert.equal(coldReuse.items[0].width, 0);
+
+    // 3) forceReprobe=true 绕过哨兵缓存重新解析真实 EXIF 与尺寸
+    const reprobed = await scanPhotosIndex({
+      config: cfg,
+      portalRoot,
+      mounts: mountsOnline,
+      previousIndex: null,
+      forceReprobe: true,
+      writeToDisk: true
+    });
+    assert.equal(reprobed.items[0].width, 1600);
+    assert.equal(reprobed.items[0].camera, first.items[0].camera);
+    assert.notEqual(reprobed.items[0].camera, 'SENTINEL_COLD_CAMERA');
+
+    // 4) NEW-08: 截断坏 JSON 与旧 schema 在全盘在线时自动自愈重建（forceReprobe: false/true 均自愈）
+    const brokenJson = '{"schemaVersion":"broken';
+    for (const forceReprobe of [false, true]) {
+      fs.writeFileSync(idxFile, brokenJson, 'utf8');
+      const healed = await scanPhotosIndex({ config: cfg, portalRoot, mounts: mountsOnline, forceReprobe, writeToDisk: true });
+      assert.equal(healed.items.length, 1);
+      assert.equal(JSON.parse(fs.readFileSync(idxFile, 'utf8')).items.length, 1);
+    }
+    fs.writeFileSync(idxFile, JSON.stringify({ schemaVersion: '0.9-legacy', items: [] }), 'utf8');
+    const legacyHealed = await scanPhotosIndex({ config: cfg, portalRoot, mounts: mountsOnline, forceReprobe: false, writeToDisk: true });
+    assert.equal(legacyHealed.items.length, 1);
+
+    // 5) 断盘（scan.partial === true）遇损坏索引必须抛错并保留损坏原件
+    fs.writeFileSync(idxFile, brokenJson, 'utf8');
+    await assert.rejects(() => scanPhotosIndex({ config: cfg, portalRoot, mounts: mountsOffline, writeToDisk: true }));
+    assert.equal(fs.readFileSync(idxFile, 'utf8'), brokenJson, '断盘时不得覆盖损坏的 photos-index.json 原件');
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
 });

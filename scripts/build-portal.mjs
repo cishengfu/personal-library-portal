@@ -15,8 +15,8 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import {escapeHtml,safeJsonForScript,writeFileAtomic,isPrivacyPath} from './lib-utils.mjs';
-import {indexPolicyMatches,publishable,safeThumb,lockHomes} from './guard.mjs';
+import {escapeHtml,safeJsonForScript,commitPublication,writeFileAtomic} from './lib-utils.mjs';
+import {APP_VERSION,computeServerCodeFingerprint,hash,indexPolicyMatches,filterPublicCatalog,safeThumb,lockHomes} from './guard.mjs';
 import { openLibraryDb, isEffectiveUserMark } from './db.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -26,6 +26,87 @@ const HELPER_PS1 = path.join(__dirname, 'win-helper.ps1');
 
 export const DEFAULT_GZIP_THRESHOLD_BYTES = 32 * 1024;
 export const DEFAULT_OFFLINE_THUMB_BUDGET_MB = 12;
+export const SUPPORTED_PORTAL_TEMPLATE_SCHEMA = 1;
+
+const PORTAL_TEMPLATE_SCHEMA_RE = /<!--\s*portal-template-schema\s*:\s*([^\s>]+)\s*-->/i;
+
+/**
+ * 解析门户模板 HTML 中的轻量契约版本号（<!-- portal-template-schema: N -->）。
+ * 未标注视作历史兼容版本 0；标注非合法非负整数时返回 null。
+ */
+export function parsePortalTemplateSchema(templateHtml) {
+  const text = String(templateHtml ?? '');
+  const m = text.match(PORTAL_TEMPLATE_SCHEMA_RE);
+  if (!m) return 0;
+  const raw = m[1].trim();
+  if (!/^\d+$/.test(raw)) return null;
+  const num = Number(raw);
+  return Number.isSafeInteger(num) ? num : null;
+}
+
+/**
+ * 校验当前构建器是否兼容目标模板契约版本，供跨版本双端同步防旧构建器写坏主盘 HTML。
+ */
+export function checkPortalTemplateCompatibility(templateHtml, supportedSchema = SUPPORTED_PORTAL_TEMPLATE_SCHEMA) {
+  const schemaVersion = parsePortalTemplateSchema(templateHtml);
+  if (schemaVersion === null) {
+    return {
+      compatible: false,
+      schemaVersion: null,
+      supportedSchema,
+      reason: 'template-schema-invalid'
+    };
+  }
+  if (schemaVersion > supportedSchema) {
+    return {
+      compatible: false,
+      schemaVersion,
+      supportedSchema,
+      reason: 'template-schema-newer'
+    };
+  }
+  return {
+    compatible: true,
+    schemaVersion,
+    supportedSchema,
+    reason: 'ok'
+  };
+}
+
+/**
+ * 检查指定门户目录下的 template/portal.html 是否存在且契约兼容。
+ */
+export function checkPortalTemplateFile(templateRoot, supportedSchema = SUPPORTED_PORTAL_TEMPLATE_SCHEMA) {
+  const absRoot = path.resolve(templateRoot);
+  const templatePath = path.join(absRoot, 'template', 'portal.html');
+  const st = fs.lstatSync(templatePath, { throwIfNoEntry: false });
+  if (!st) {
+    return {
+      exists: false,
+      compatible: false,
+      schemaVersion: null,
+      supportedSchema,
+      reason: 'template-missing',
+      templatePath
+    };
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    return {
+      exists: true,
+      compatible: false,
+      schemaVersion: null,
+      supportedSchema,
+      reason: 'template-not-regular-file',
+      templatePath
+    };
+  }
+  const compat = checkPortalTemplateCompatibility(fs.readFileSync(templatePath, 'utf8'), supportedSchema);
+  return {
+    exists: true,
+    ...compat,
+    templatePath
+  };
+}
 
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return '0 B';
@@ -162,14 +243,15 @@ function loadReadonlyUserMarksMap(dbPath) {
   }
 }
 
-export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot,skipMirrors=false,quiet=false}={}){
+export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot,skipMirrors=false,quiet=false,projection=null}={}){
   const t0 = Date.now();
   const log = (...args) => { if (!quiet) console.log(...args); };
   const warn = (...args) => { if (!quiet) console.warn(...args); };
 
   const absRoot = path.resolve(portalRoot);
+  const absTemplateRoot = path.resolve(templateRoot || absRoot);
   const configPath = path.join(absRoot, 'config.json');
-  const templatePath=path.join(templateRoot,'template','portal.html');
+  const templatePath = path.join(absTemplateRoot, 'template', 'portal.html');
   const indexPath = path.join(absRoot, 'data', 'library-index.json');
   const introsPath = path.join(absRoot, 'data', 'manga-intros.json');
   const dbPath = path.join(absRoot, 'data', 'library.db');
@@ -181,22 +263,47 @@ export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot
     const hint = fs.existsSync(examplePath) ? '（可先复制 config.example.json 为 config.json 并完成配置）' : '';
     throw new Error(`缺少必需文件：${configPath}${hint}`);
   }
-  for (const p of [templatePath, indexPath, introsPath]) {
+  const hasInlineTemplate = typeof projection?.templateText === 'string';
+  for (const p of projection ? (hasInlineTemplate ? [] : [templatePath]) : [templatePath, indexPath, introsPath]) {
     if (!fs.existsSync(p)) {
       throw new Error(`缺少必需文件：${p}`);
     }
   }
 
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
-  const template = fs.readFileSync(templatePath, 'utf8');
-  const indexData = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+  let template;
+  let templateId;
+  if (hasInlineTemplate) {
+    template = projection.templateText;
+    templateId = typeof projection.templateId === 'string' && projection.templateId
+      ? projection.templateId.slice(0, 12)
+      : hash(Buffer.from(template, 'utf8')).slice(0, 12);
+  } else {
+    const tplBuf = fs.readFileSync(templatePath);
+    template = tplBuf.toString('utf8');
+    templateId = hash(tplBuf).slice(0, 12);
+  }
+  const templateCompat = checkPortalTemplateCompatibility(template);
+  if (!templateCompat.compatible) {
+    const err = new Error(
+      templateCompat.reason === 'template-schema-newer'
+        ? `门户模板契约版本（${templateCompat.schemaVersion}）高于当前构建器支持上限（${templateCompat.supportedSchema}），已停止生成以避免写出残缺页面。`
+        : '门户模板契约版本标注非法，已停止生成离线页面。'
+    );
+    err.code = 'PORTAL_TEMPLATE_SCHEMA_UNSUPPORTED';
+    err.schemaVersion = templateCompat.schemaVersion;
+    err.supportedSchema = templateCompat.supportedSchema;
+    throw err;
+  }
+  const indexData = projection ? structuredClone(projection.index) : JSON.parse(fs.readFileSync(indexPath, 'utf8'));
   if(config.libraryId && !indexPolicyMatches(indexData.policy,config))throw Error('隐私策略已改变，请先刷新目录');
   delete indexData.userMarks;
-  indexData.items=(indexData.items||[]).filter(it=>publishable(it,config));
+  const blocked = filterPublicCatalog(indexData,config);
   const allowed=new Set(indexData.items.map(i=>i.workKey));
   const ids=new Set(indexData.items.filter(i=>i.meta?.hasIntro).map(i=>i.id));
-  const introsData=Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(introsPath,'utf8'))).filter(([k])=>ids.has(k)));
-  const userMarks=Object.fromEntries(Object.entries(loadReadonlyUserMarksMap(dbPath)).filter(([k,m])=>allowed.has(k)&&(!m.lastTargetRel||!isPrivacyPath(path.resolve('C:/',m.lastTargetRel),config.privacy))));
+  const introsData=Object.fromEntries(Object.entries(projection ? projection.intros : JSON.parse(fs.readFileSync(introsPath,'utf8'))).filter(([k])=>ids.has(k)));
+  const userMarks=Object.fromEntries(Object.entries(loadReadonlyUserMarksMap(dbPath)).filter(([k,m])=>
+    allowed.has(k)&&(!m.lastTargetRel||!blocked('',m.lastTargetRel))));
   const enrichedIndexData={...indexData,userMarks};
 
   // 收集漫画缩略图并执行总预算护栏校验
@@ -277,7 +384,17 @@ export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot
 
   const serverUrl='http://127.0.0.1:'+(Number(config.server?.port)||18420);
 
-  // 1. 生成主场离线门户 HTML（原子落盘）
+  // 1. 在内存完整构建主场离线门户 HTML 并前置校验预算（超限零磁盘写入）
+  const generatorCodeId = projection?.generatorCodeId || computeServerCodeFingerprint(DEFAULT_PORTAL_ROOT);
+  const targetCodeId = projection?.targetCodeId || computeServerCodeFingerprint(absRoot);
+  const versions = {
+    appVersion: APP_VERSION,
+    codeId: targetCodeId !== 'no-scripts' ? targetCodeId : generatorCodeId,
+    generatorCodeId,
+    templateId,
+    templateSchema: templateCompat.schemaVersion,
+    generationId: indexData.generationId || null
+  };
   const primaryHtml = buildHtml(template, {
     title: baseTitle,
     indexData: enrichedIndexData,
@@ -286,23 +403,42 @@ export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot
     prepackedIntros: introsPack.payload,
     thumbsMap,
     meta: {
+      ...versions,
       isMirror: false,
       serverUrl,
-      readOnly:true,
+      readOnly: true,
       builtAt: new Date().toISOString()
     }
   });
-  if(budgetMB>0 && Buffer.byteLength(primaryHtml)>budgetMB*1024*1024)throw Error('离线文件超过配置预算，已保留上版');
-  writeFileAtomic(primaryHtmlPath, primaryHtml, 'utf8');
-  const primarySize = fs.statSync(primaryHtmlPath).size;
-  log(`  - 已生成主场门户：${primaryHtmlPath} (${formatBytes(primarySize)})`);
+  const primarySize = Buffer.byteLength(primaryHtml);
+  if (budgetMB > 0 && primarySize > budgetMB * 1024 * 1024) {
+    throw new Error('离线文件超过配置预算，已保留上版');
+  }
+  const primaryOutput = [primaryHtmlPath, primaryHtml];
 
-  // 2. 同步本机离线快照镜像（原子落盘）
+  // 2. 外部只读镜像预构建（彻底解耦：任一镜像路径非法或超预算仅记入 mirrorResults 告警，绝不连坐主馆）
+  const mirrorOutputs = [];
   const mirrorResults = [];
+  const protectedMirrorTargets = new Set([
+    path.resolve(primaryHtmlPath).toLowerCase(),
+    path.resolve(absRoot, 'template', 'portal.html').toLowerCase(),
+    path.resolve(absRoot, 'template', 'pdf-viewer.html').toLowerCase()
+  ]);
+  const seenMirrorTargets = new Set();
+
   if (!skipMirrors) {
     for (const mirrorPath of config.offlineMirrorPaths || []) {
-      if(!mirrorPath)continue;
-      if(path.extname(mirrorPath).toLowerCase()!=='.html'||!path.isAbsolute(mirrorPath))throw Error('离线镜像路径不合法');
+      if (!mirrorPath) continue;
+      if (typeof mirrorPath !== 'string' || path.extname(mirrorPath).toLowerCase() !== '.html' || !path.isAbsolute(mirrorPath)) {
+        mirrorResults.push({ path: String(mirrorPath), ok: false, error: '离线镜像路径不合法' });
+        continue;
+      }
+      const normKey = path.resolve(mirrorPath).toLowerCase();
+      if (protectedMirrorTargets.has(normKey) || seenMirrorTargets.has(normKey)) {
+        mirrorResults.push({ path: mirrorPath, ok: false, error: '离线镜像路径冲突' });
+        continue;
+      }
+      seenMirrorTargets.add(normKey);
       try {
         const mirrorHtml = buildHtml(template, {
           title: `${config.libraryTitle || '个人图书馆'} · 离线快照`,
@@ -312,22 +448,56 @@ export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot
           prepackedIntros: introsPack.payload,
           thumbsMap,
           meta: {
+            ...versions,
             isMirror: true,
             serverUrl,
-          readOnly:true,
+            readOnly: true,
             builtAt: new Date().toISOString()
           }
         });
-        writeFileAtomic(mirrorPath, mirrorHtml, 'utf8');
-        const sz = fs.statSync(mirrorPath).size;
-        mirrorResults.push({ path: mirrorPath, ok: true, size: sz });
-        log(`  - 已同步本机离线快照：${mirrorPath} (${formatBytes(sz)})`);
+        const sz = Buffer.byteLength(mirrorHtml);
+        if (budgetMB > 0 && sz > budgetMB * 1024 * 1024) {
+          mirrorResults.push({ path: mirrorPath, ok: false, error: '离线镜像超过配置预算，已保留上版' });
+          continue;
+        }
+        mirrorOutputs.push([mirrorPath, mirrorHtml, sz]);
       } catch (err) {
-        mirrorResults.push({ path: mirrorPath, ok: false, error: err.message });
-        warn(`  - [警告] 同步快照失败 (${mirrorPath}): ${err.message}`);
+        mirrorResults.push({ path: mirrorPath, ok: false, error: err?.message || '镜像构建失败' });
       }
     }
   }
+
+  if (projection) {
+    if (projection.returnDetails) {
+      return {
+        primaryOutput,
+        primarySize,
+        mirrorOutputs,
+        mirrorResults,
+        templateId,
+        templateSchema: templateCompat.schemaVersion
+      };
+    }
+    return [primaryOutput, ...mirrorOutputs.map(([p, h]) => [p, h])];
+  }
+
+  // 独立 runBuild 模式：主 HTML 先原子落盘，外部镜像随后尽力同步（绝不回滚主 HTML）
+  commitPublication(absRoot, [primaryOutput]);
+  for (const [mirrorPath, mirrorHtml, sz] of mirrorOutputs) {
+    try {
+      const st = fs.lstatSync(mirrorPath, { throwIfNoEntry: false });
+      if (st && (st.isSymbolicLink() || !st.isFile())) {
+        throw new Error('离线镜像目标不是普通文件');
+      }
+      writeFileAtomic(mirrorPath, mirrorHtml, 'utf8');
+      mirrorResults.push({ path: mirrorPath, ok: true, size: sz });
+    } catch (err) {
+      mirrorResults.push({ path: mirrorPath, ok: false, error: err?.message || String(err) });
+      warn(`  - [镜像告警] 外部离线镜像同步失败（不影响主馆）：${mirrorPath} -> ${err?.message || err}`);
+    }
+  }
+  const okMirrorCount = mirrorResults.filter((r) => r.ok).length;
+  log(`已发布主页面及 ${okMirrorCount}/${mirrorResults.length} 个镜像。`);
 
   const idxNote = indexPack.compressed
     ? `｜索引压缩 ${formatBytes(indexPack.rawBytes)} -> ${formatBytes(indexPack.packedBytes)}`

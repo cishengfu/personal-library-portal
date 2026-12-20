@@ -40,7 +40,15 @@ import {
   isPrivacyPath,
   decodeTextBufferSmart
 } from './lib-utils.mjs';
-import { buildHtml, compressJsonPayload, evaluateThumbBudget, runBuild } from './build-portal.mjs';
+import {
+  buildHtml,
+  compressJsonPayload,
+  evaluateThumbBudget,
+  runBuild,
+  SUPPORTED_PORTAL_TEMPLATE_SCHEMA,
+  parsePortalTemplateSchema,
+  checkPortalTemplateCompatibility
+} from './build-portal.mjs';
 import { mergeOfflineDriveSnapshots, runScan } from './scan.mjs';
 import {
   resolveLocalHomeDir,
@@ -3764,6 +3772,92 @@ test('首页宽屏舒展与双栏底边对齐契约：统一宽容器、桌面�
   assert.ok(portalHtml.includes("$shell.classList.toggle('is-home', isHomeView);"), 'render() 必须按视图状态切换 .shell.is-home');
 });
 
+test('历史清理弹窗：切换两项需再次预览，晚到响应不能改掉新范围，预览失败禁止提交', async () => {
+  const html = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const eventTarget = () => ({ addEventListener(type, cb) { this['on' + type] = cb; } });
+  const pending = [], submitted = [];
+  const ctx = {
+    state: { serverOnline: true, serverBase: '' }, apiHeaders: () => ({}),
+    pushOverlayLayer() {}, popOverlayLayer() {}, clearTrackingHistory: (...args) => submitted.push(args),
+    $settingClearRecentBtn: null, $settingClearWatchingBtn: null, $settingClearAllHistoryBtn: null,
+    $clearHistoryDlg: { ...eventTarget(), showModal() { this.open = true; }, close() { this.open = false; this.onclose(); } },
+    $clearHistoryDesc: {}, $clearHistoryTitleText: {}, $clearHistoryConfirmBtn: eventTarget(),
+    $clearHistoryBothBtn: eventTarget(), $clearHistoryCancelBtn: eventTarget(), $clearHistoryCancelX: eventTarget(),
+    fetch(url, options) {
+      assert.equal(url, '/api/marks/clear-history/preview');
+      const { scope } = JSON.parse(options.body);
+      const d = Promise.withResolvers();
+      pending.push((count) => d.resolve({
+        ok: count >= 0,
+        json: async () => ({ ok: true, scope, range: 'library', revision: 'v' + count,
+          affectedCount: count, recentCount: count, watchingCount: 2 })
+      }));
+      return d.promise;
+    }
+  };
+  vm.runInNewContext(
+    html.slice(html.indexOf('let clearHistoryPendingScope'), html.indexOf('let clearHistoryCloseOpts = null;') + 'let clearHistoryCloseOpts = null;'.length) +
+    html.slice(html.indexOf('async function openClearHistoryDialog('), html.indexOf('let settingsCloseOpts = null;')), ctx);
+  const first = ctx.openClearHistoryDialog('recent');
+  const both = ctx.$clearHistoryBothBtn.onclick();
+  assert.equal(ctx.$clearHistoryConfirmBtn.disabled, true);
+  assert.equal(submitted.length, 0);
+  pending[1](5);
+  await both;
+  pending[0](3);
+  await first;
+  assert.match(ctx.$clearHistoryDesc.textContent, /独立书架.*共影响 5 项/);
+  await ctx.$clearHistoryConfirmBtn.onclick();
+  assert.deepEqual(submitted, [['all', null, '', 'v5']]);
+  const fail = ctx.openClearHistoryDialog('watching');
+  pending[2](-1);
+  await fail;
+  await ctx.$clearHistoryConfirmBtn.onclick();
+  assert.equal(ctx.$clearHistoryConfirmBtn.disabled, true);
+  assert.equal(submitted.length, 1);
+});
+
+test('文学历史清理：按范围清除续读痕迹，保留书签、标签与编码偏好，重复清理不推进时钟', () => {
+  const db = openLibraryDb(':memory:');
+  try {
+    const keep = {
+      tags: ['重读'],
+      bookmarks: [{ id: 'b1', chapterIndex: 3, paraIndex: 7, note: '书签批注' }],
+      encoding: 'gb18030'
+    };
+    const mixed = { ...keep, chapterIndex: 5, chapterTitle: '第六章', scrollRatio: 0.4, pageInChapter: 2, totalChapters: 10 };
+    db.upsertUserMark('book::untouched', { lastPosition: keep, updatedAtMs: 100 });
+    for (const scope of ['recent', 'watching', 'all']) {
+      const key = 'book::' + scope;
+      db.upsertUserMark(key, {
+        categoryId: 'literature_book', status: 'watching', note: '笔记', starred: true, rating: 4,
+        lastOpenedAtMs: 100, lastTargetRel: '5', lastTargetLabel: '第六章',
+        openCount: 2, lastPosition: mixed, updatedAtMs: 100
+      });
+      const action = { scope, workKeys: [key] };
+      assert.deepEqual(db.clearTrackingHistory({ ...action, nowMs: 200 }).clearedWorkKeys, [key]);
+      const mark = db.getUserMark(key);
+      const keepRecent = scope === 'watching';
+      assert.deepEqual(mark.lastPosition, keepRecent ? mixed : keep);
+      assert.equal(mark.lastOpenedAtMs, keepRecent ? 100 : null);
+      assert.equal(mark.lastTargetRel, keepRecent ? '5' : null);
+      assert.equal(mark.lastTargetLabel, keepRecent ? '第六章' : null);
+      assert.equal(mark.openCount, keepRecent ? 2 : 0);
+      assert.equal(mark.status, scope === 'recent' ? 'watching' : 'unwatched');
+      assert.deepEqual([mark.note, mark.starred, mark.rating], ['笔记', true, 4]);
+      const clock = db.getMeta('fields:' + key);
+      assert.ok(clock);
+      assert.equal(db.clearTrackingHistory({ ...action, nowMs: 300 }).affectedCount, 0);
+      assert.equal(db.getMeta('fields:' + key), clock);
+    }
+    db.clearTrackingHistory({ scope: 'all', nowMs: 400 });
+    assert.equal(db.getUserMark('book::untouched').updatedAtMs, 100);
+    assert.equal(db.clearTrackingHistory({ scope: 'all', nowMs: 500 }).affectedCount, 0);
+  } finally {
+    db.close();
+  }
+});
+
 test('个人追踪历史清理全链路：精准清正在看/最近打开、保护收藏/笔记/图库标签、双库同步不复活与接口鉴权', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lib-portal-clear-history-'));
   let srv = null;
@@ -3918,6 +4012,15 @@ test('个人追踪历史清理全链路：精准清正在看/最近打开、保�
     }), 'utf8');
     fs.writeFileSync(path.join(portalDir, 'data', 'manga-intros.json'), '{}', 'utf8');
     seed(path.join(portalDir, 'data', 'library.db'));
+    const bookData = { tags: ['精选'], bookmarks: [{ id: 'bm', chapterIndex: 1, note: '保留' }] };
+    const standalone = openLibraryDb(path.join(portalDir, 'data', 'library.db'));
+    try {
+      standalone.upsertUserMark('book::sample', {
+        categoryId: 'literature_book', lastPosition: { ...bookData, chapterIndex: 2 }
+      });
+    } finally {
+      standalone.close();
+    }
 
     const localToken = getOrCreateLocalToken(portalDir);
     srv = createServer({ portalRoot: portalDir, syncPrimaryFn: async () => ({ skipped: true }) });
@@ -3941,16 +4044,51 @@ test('个人追踪历史清理全链路：精准清正在看/最近打开、保�
     });
     assert.equal(badRes.status, 400, '禁止将 starred 作为历史清理范围');
 
+    const postHistory = (suffix, body) => fetch(baseUrl + '/api/marks/clear-history' + suffix, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'X-Portal-Token': localToken },
+      body: JSON.stringify(body)
+    });
+    const denied = await fetch(baseUrl + '/api/marks/clear-history/preview', {
+      method: 'POST', headers: { Origin: 'https://evil.example' }, body: JSON.stringify({ scope: 'all' })
+    });
+    assert.equal(denied.status, 403);
+    const preview = async scope => {
+      const res = await postHistory('/preview', { scope });
+      assert.equal(res.status, 200);
+      const result = await res.json();
+      assert.equal(result.range, 'library');
+      assert.ok(result.revision);
+      assert.equal(result.marks, undefined);
+      assert.equal(result.updates, undefined);
+      return result;
+    };
+    assert.equal((await preview('watching')).affectedCount, 2);
+    assert.equal((await preview('recent')).affectedCount, 5);
+    const first = await preview('all');
+    assert.deepEqual([first.affectedCount, first.recentCount, first.watchingCount], [5, 5, 2]);
+    const racing = openLibraryDb(path.join(portalDir, 'data', 'library.db'));
+    try {
+      const pos = racing.getUserMark('book::sample').lastPosition;
+      assert.equal(pos.chapterIndex, 2, '预览不能写库');
+      racing.upsertUserMark('book::sample', { lastPosition: { ...pos, chapterIndex: 3 } });
+    } finally { racing.close(); }
+    const stale = await postHistory('', { scope: 'all', expectedRevision: first.revision });
+    assert.equal(stale.status, 409, '数量不变但历史有更新，旧预览也应失效');
+    const refreshed = await preview('all');
+    assert.equal(refreshed.affectedCount, 5);
+    assert.notEqual(refreshed.revision, first.revision);
+
     // 合法 scope='all' 一键清空正在看与最近打开，保留收藏/笔记/已看完/图库标签
     const okRes = await fetch(`${baseUrl}/api/marks/clear-history`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'X-Portal-Token': localToken },
-      body: JSON.stringify({ scope: 'all' })
+      body: JSON.stringify({ scope: 'all', expectedRevision: refreshed.revision })
     });
     assert.equal(okRes.status, 200);
     const okJson = await okRes.json();
     assert.equal(okJson.ok, true);
-    assert.equal(okJson.affectedCount, 4);
+    assert.equal(okJson.affectedCount, 5);
+    assert.deepEqual(okJson.marks['book::sample'].lastPosition, bookData);
     assert.equal(okJson.markStats.watching, 0);
     assert.equal(okJson.markStats.recent, 0);
     assert.equal(okJson.markStats.starred, 1);
@@ -3959,11 +4097,13 @@ test('个人追踪历史清理全链路：精准清正在看/最近打开、保�
     assert.deepEqual(okJson.marks['w:gallery:b'].lastPosition, { galleryTags: ['风景', '精选'] });
     assert.equal(okJson.marks['w:movie:c'].status, 'completed');
     assert.equal(okJson.marks['w:manga:d'], undefined, '纯历史条目清空后不应留在有效 marks 映射中');
+    assert.equal((await preview('all')).affectedCount, 0);
 
     // 3. 前端模板契约校验
     const portalHtml = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
     for (const marker of [
       '/api/marks/clear-history',
+      '/api/marks/clear-history/preview',
       'id="clearHistoryDialog"',
       'id="settingClearRecentBtn"',
       'id="settingClearWatchingBtn"',
@@ -3973,6 +4113,40 @@ test('个人追踪历史清理全链路：精准清正在看/最近打开、保�
     ]) {
       assert.ok(portalHtml.includes(marker), `template/portal.html 缺少历史清理契约：${marker}`);
     }
+
+    // 空的已配对主目录不能预览或清理独立书架中的记录。
+    await new Promise(resolve => srv.close(resolve));
+    srv = null;
+    const cfgFile = path.join(portalDir, 'config.json');
+    const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, libraryId: 'library-preview-test' }));
+    const paired = openLibraryDb(path.join(portalDir, 'data', 'library.db'));
+    try {
+      paired.setMeta('library_id', 'library-preview-test');
+      paired.upsertUserMark('book::sample', { status: 'watching', lastPosition: { ...bookData, chapterIndex: 4 } });
+    } finally { paired.close(); }
+    srv = createServer({ portalRoot: portalDir, mountedDrivesProvider: () => [], syncPrimaryFn: async () => ({ skipped: true }) });
+    await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+    const host = 'http://127.0.0.1:' + srv.address().port;
+    for (const scope of ['recent', 'watching', 'all']) {
+      const call = async (suffix, body) => {
+        const res = await fetch(host + '/api/marks/clear-history' + suffix, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Origin: host, 'X-Portal-Token': localToken },
+          body: JSON.stringify({ scope, ...body })
+        });
+        assert.equal(res.status, 200);
+        return res.json();
+      };
+      const plan = await call('/preview', {});
+      assert.equal(plan.range, 'visible');
+      assert.equal(plan.affectedCount, 0);
+      assert.equal((await call('', { expectedRevision: plan.revision })).affectedCount, 0);
+    }
+    const kept = openLibraryDb(path.join(portalDir, 'data', 'library.db'), { readonly: true });
+    try {
+      assert.equal(kept.getUserMark('book::sample').status, 'watching');
+      assert.equal(kept.getUserMark('book::sample').lastPosition.chapterIndex, 4);
+    } finally { kept.close(); }
   } finally {
     if (srv) await new Promise((resolve) => srv.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -4506,6 +4680,41 @@ test('工作台返回与切目录防误触回归（方案 A）：四大目录页
   assert.ok($mainStudio.innerHTML.includes('id="switchBooksTreeBtn"'), '文学工作台应继续保留 switchBooksTreeBtn');
 });
 
+test('C01 窄屏更多菜单可展开、移入、按 Esc 返回和点外部关闭', () => {
+  const src = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const i = src.indexOf('const $moreTools =');
+  const j = src.indexOf('const $themeLabel =', i);
+  assert.ok(i > 0 && j > i);
+  const events = {};
+  let expanded = 'false', focused = false, stopped = false;
+  const button = {
+    addEventListener(k, cb) { events.toggle = cb; },
+    getAttribute() { return expanded; },
+    setAttribute(k, v) { assert.equal(k, 'aria-expanded'); expanded = v; },
+    contains: target => target === button,
+    focus() { focused = true; }
+  };
+  const item = {};
+  const tools = { contains: target => target === item };
+  vm.runInNewContext(src.slice(i, j), { document: {
+    getElementById: id => ({ topbarMoreBtn: button, topbarTools: tools })[id],
+    addEventListener(k, cb) { events[k] = cb; }
+  } });
+  events.toggle();
+  events.click({ target: button });
+  events.focusin({ target: item });
+  assert.equal(expanded, 'true');
+  events.keydown({ key: 'Escape', stopPropagation() { stopped = true; } });
+  assert.ok(focused && stopped);
+  assert.equal(expanded, 'false');
+  events.toggle();
+  events.click({ target: {} });
+  assert.equal(expanded, 'false');
+  events.toggle();
+  events.focusin({ target: {} });
+  assert.equal(expanded, 'false');
+});
+
 test('V3.0 Slice C3 前端骨架重构：双态可折叠侧栏、Ctrl+K 命令面板与返栈、4 层策展首页、300ms 骨架屏门控、空库引导与文案脱敏', () => {
   const portalHtml = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
 
@@ -4698,6 +4907,12 @@ test('V3.0 Slice C3 前端骨架重构：双态可折叠侧栏、Ctrl+K 命令�
   assert.equal($mainStub.innerHTML.includes('SECRET_MATURE_SHOULD_NOT_LEAK'), false, '分级私密作品严禁泄露至首页 Hero 或精选书架');
   assert.equal($mainStub.innerHTML.includes('id="emptyLibraryGuide"'), false, '有库时不应展示首次空库引导卡');
 
+  assert.equal($mainStub.innerHTML.includes('快照生成时'), false);
+  c3State.serverOnline = false;
+  c3.renderHome();
+  assert.ok($mainStub.innerHTML.includes('快照生成时'));
+  c3State.serverOnline = true;
+
   // 5d. 空库（开源新用户）首次配置引导卡
   c3Data.items = [];
   c3.renderHome();
@@ -4854,6 +5069,7 @@ test('V3.0 Slice C4 四大专业工作台深度改版、阅读器悬浮 HUD、�
     portalHtml.slice(galStart, galEnd) + '\n' +
     portalHtml.slice(phoStart, phoEnd) + '\n' +
     portalHtml.slice(musStart, musEnd) + '\n' +
+    portalHtml.slice(portalHtml.indexOf('function getBookProgressLabel('), portalHtml.indexOf('function getBookCoverHtml(')) + '\n' +
     portalHtml.slice(bkStart, bkEnd) + '\n' +
     'this.__c4 = { renderGalleryStudio, renderPhotosStudio, renderMusicStudio, renderBooksStudio };',
     c4Sandbox
@@ -4882,6 +5098,7 @@ test('V3.0 Slice C4 四大专业工作台深度改版、阅读器悬浮 HUD、�
   // 文学：精装书封 + 骨架屏 300ms 渲染验证
   c4.renderBooksStudio();
   assert.ok($mainC4.innerHTML.includes('studio-tabs') && $mainC4.innerHTML.includes('bk-cover-quick') && $mainC4.innerHTML.includes('switchBooksTreeBtn'));
+  assert.ok($mainC4.innerHTML.includes('42%'));
   c4Sandbox.booksState.data = null;
   c4Sandbox.booksState.loading = true;
   c4Sandbox.booksState.showSkeleton = true;
@@ -5072,3 +5289,908 @@ test('V3.0.1 画廊多列瀑布流防重排、双模式静默增量加载、文�
   const chapHtml = sandbox.__gal.renderArtistChaptersSection(sandbox.galleryState.data.artistCollections[0]);
   assert.ok(chapHtml.includes('文件夹 / 章节分类') && chapHtml.includes('展开全部 7 个 ▾') && chapHtml.includes('data-gal-chapter-toggle="1"'));
 });
+
+test('B01 硬盘纳管成功后区分工作台失败、同步延期与完整成功', async () => {
+  const src = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const a = src.indexOf('function refreshStageNotice(');
+  const b = src.indexOf("$rescanBtn.addEventListener('click'", a);
+  const c = src.indexOf("$adoptSubmitBtn.addEventListener('click'", b);
+  const d = src.indexOf('/* ===', c);
+  assert.ok(a > 0 && b > a && c > b && d > c);
+  let submit, response, text, delay;
+  const state = { adoptSelectedRoot: 'sample', adoptCandidates: [] };
+  vm.runInNewContext(src.slice(a, b) + src.slice(c, d), {
+    state, document: { getElementById: () => null },
+    $adoptSubmitBtn: { addEventListener(k, cb) { submit = cb; } },
+    apiHeaders() {}, renderAdoptDialogBody() {}, closeAdoptDiskDialog() {},
+    fetch: async () => ({ ok: true, json: async () => response }),
+    showToast(value) { text = value; }, setTimeout(cb, ms) { delay = ms; }
+  });
+  async function check(result, expected, ms) {
+    state.adoptSubmitting = false;
+    response = { ok: true, ...result };
+    text = delay = null;
+    await submit();
+    assert.equal(text, expected);
+    assert.equal(delay, ms);
+  }
+  await check({ refresh: { outcome:'partial', stages: { books:{status:'failed'}, sync:{status:'deferred'} } } },
+    '已在本机纳管，文学未完成。主盘同步待重试', 4200);
+  await check({ refresh: { outcome:'deferred' } }, '已在本机纳管，部分刷新待重试', 4200);
+  await check({ primarySync: { error:'old' } }, '已在本机纳管，主盘备份待重试', 4200);
+  await check({ refresh: { outcome:'success' } }, '硬盘已纳管，正在载入最新目录', 700);
+});
+
+test('W6a B10: template/portal.html 顶部声明 <!-- portal-template-schema: 1 --> 且通过 build-portal 契约校验', () => {
+  const html = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  assert.match(html.slice(0, 120), /^<!DOCTYPE html>\r?\n<!-- portal-template-schema: 1 -->/i);
+  assert.equal(parsePortalTemplateSchema(html), SUPPORTED_PORTAL_TEMPLATE_SCHEMA);
+  const compat = checkPortalTemplateCompatibility(html);
+  assert.equal(compat.compatible, true);
+  assert.equal(compat.schemaVersion, 1);
+  assert.equal(compat.reason, 'ok');
+});
+
+test('W6a NEW-22: 前端重新上锁 applyVaultLockedLocally 同步关闭画廊灯箱与漫画阅读器并清空限制级内存态', async () => {
+  const src = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const slice = (a, b) => {
+    const start = src.indexOf(a);
+    const end = src.indexOf(b, start);
+    assert.ok(start > 0 && end > start, `未找到片段：${a}`);
+    return src.slice(start, end);
+  };
+
+  let mangaFlushCalls = 0;
+  let booksLockedCalls = 0;
+  let batchClosed = false;
+  const $mrOverlay = { hidden: false, classList: { remove: () => {} } };
+  const $mrStage = { innerHTML: '<img src="/api/manga/page?mature=1" />' };
+  const $galLb = { hidden: false };
+  const $galLbImg = { dataset: { loadedUrl: '/api/gallery/image?id=m1' }, removeAttribute: () => {} };
+  const $galLbFallback = { hidden: false };
+  const $galBatchDlg = { open: true, close: () => { $galBatchDlg.open = false; batchClosed = true; } };
+
+  const ctx = {
+    state: {
+      vaultUnlocked: true,
+      vaultToken: 'tok-mature-1',
+      vaultData: { embeddedFolders: [{ folderName: '福利向' }] },
+      activeCategory: 'mature-vault',
+      navPath: ['福利向'],
+      galleryView: 'studio'
+    },
+    CATS_BY_ID: new Map([['gallery', {}]]),
+    galleryState: {
+      data: { assets: [{ id: 'm1', mature: true }] },
+      loaded: true,
+      marks: { 'gal::m1': { starred: true } },
+      customTags: ['私密标签'],
+      showMature: true,
+      artChannel: '福利向',
+      lastFilteredList: [{ id: 'm1', mature: true }],
+      lbOpen: true,
+      lbIndex: 0,
+      lbZoomed: true,
+      lbSavedScrollY: 0,
+      lbWebPreviewActive: true,
+      activeArtistId: 'artist-mature',
+      artistSubFolder: '福利向',
+      batchMode: true,
+      selectedKeys: new Set(['gal::m1']),
+      batchDialogSelectedTags: new Set(['tag1'])
+    },
+    mangaState: {
+      open: true,
+      reqSeq: 1,
+      pageRenderSeq: 1,
+      saveTimer: 123,
+      pendingSavePayload: { workKey: 'work:mature-manga', patch: { page: 3 } },
+      dirtyProgress: true,
+      chromeHidden: true,
+      savedScrollY: 0,
+      savedFocusEl: null,
+      workItem: { id: 'm-comic', name: '分级漫画' },
+      workKey: 'work:mature-manga',
+      workTitle: '分级漫画',
+      workPath: 'X:\\福利向\\分级漫画',
+      volumes: [{ id: 'v1' }],
+      volIndex: 0,
+      curVolume: { id: 'v1' },
+      pages: ['p1.jpg'],
+      pageCount: 1,
+      currentSpread: [0],
+      pdfOutline: [{ title: 'ch1' }],
+      pdfOutlineLoaded: true,
+      preloadCache: new Map([['p1', {}]]),
+      pageDims: new Map([['p1', { w: 100, h: 100 }]])
+    },
+    $mrOverlay,
+    $mrStage,
+    $galLb,
+    $galLbImg,
+    $galLbFallback,
+    $galBatchDlg,
+    $drawerBackdrop: { hidden: true },
+    $loreDrawerBackdrop: { hidden: true },
+    $settingsDlg: { open: false },
+    window: { scrollY: 0, scrollTo: () => {}, confirm: () => true },
+    document: { body: { style: { overflow: 'hidden' } } },
+    clearTimeout: () => {},
+    saveVaultSessionToken: () => {},
+    syncVaultRegistries: () => {},
+    handleBooksVaultLocked: () => { booksLockedCalls++; },
+    clearBrowseState: () => {},
+    render: () => {},
+    ensureGalleryLoaded: () => {},
+    flushMangaProgressSave: async () => { mangaFlushCalls++; },
+    clearMangaChromeTimer: () => {},
+    revokeMangaPdfBlob: () => {},
+    popOverlayLayer: () => {},
+    popOverlayLayersFrom: () => {},
+    stopLightboxWebPreview: () => {},
+    stopLightboxVideoStream: () => {},
+    hideLightboxWeStage: () => {},
+    showToast: () => {}
+  };
+
+  vm.runInNewContext(
+    slice('async function closeMangaReader(', 'async function openMangaReaderForWork(') +
+    slice('function closeGalleryLightbox(', 'function stepGalleryLightbox(') +
+    slice('async function applyVaultLockedLocally(', 'async function lockVaultSession('),
+    ctx
+  );
+
+  await ctx.applyVaultLockedLocally(false);
+
+  assert.equal(ctx.state.vaultUnlocked, false);
+  assert.equal(ctx.state.vaultToken, '');
+  assert.equal(booksLockedCalls, 1);
+  // 画廊灯箱、批量弹窗与限制级预览态全部清零
+  assert.equal(ctx.galleryState.lbOpen, false, '上锁必须关闭画廊灯箱');
+  assert.equal($galLb.hidden, true, '上锁必须隐藏画廊灯箱遮罩');
+  assert.equal(batchClosed, true, '上锁必须关闭画廊批量打标弹窗');
+  assert.equal(ctx.galleryState.lastFilteredList.length, 0, '上锁必须清空 galleryState.lastFilteredList');
+  assert.equal(ctx.galleryState.activeArtistId, '');
+  assert.equal(ctx.galleryState.selectedKeys.size, 0);
+  // 漫画阅读器同步关闭且严禁将私密进度发网
+  assert.equal(ctx.mangaState.open, false, '上锁必须关闭漫画阅读器');
+  assert.equal($mrOverlay.hidden, true, '上锁必须隐藏 mangaReaderOverlay');
+  assert.equal($mrStage.innerHTML, '', '上锁必须清空漫画舞台 DOM');
+  assert.equal(mangaFlushCalls, 0, '上锁关闭漫画阅读器时严禁再发私密进度保存请求');
+  assert.equal(ctx.mangaState.workItem, null);
+  assert.equal(ctx.mangaState.volumes.length, 0);
+  assert.equal(ctx.mangaState.pages.length, 0);
+  assert.equal(ctx.mangaState.preloadCache.size, 0);
+});
+
+test('W6a NEW-26: 刷新结果 Toast 清晰区分延期与失败，完整透出 primarySync.error / mirrorError / bookMetadataWarning / offlineDriveIds', async () => {
+  const src = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const a = src.indexOf('function refreshStageNotice(');
+  const b = src.indexOf('const SIDEBAR_GROUPS =', a);
+  assert.ok(a > 0 && b > a);
+
+  let clickHandler = null;
+  let mockResponse = null;
+  const toasts = [];
+  const labelEl = { textContent: '刷新索引' };
+
+  const ctx = {
+    state: { serverOnline: true, serverBase: 'http://127.0.0.1:18420' },
+    $rescanBtn: {
+      disabled: false,
+      querySelector: () => labelEl,
+      addEventListener: (ev, fn) => { if (ev === 'click') clickHandler = fn; }
+    },
+    AbortController,
+    location: { reload: () => {} },
+    apiHeaders: () => ({}),
+    showToast: (m) => toasts.push(m),
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 2,
+    clearInterval: () => {},
+    fetch: async () => ({ ok: mockResponse._httpOk !== false, json: async () => mockResponse })
+  };
+
+  vm.runInNewContext(src.slice(a, b), ctx);
+  assert.equal(typeof clickHandler, 'function');
+
+  // 1) outcome === 'deferred'（主盘在线 + 副盘 G: 离线）绝不误报「主盘同步未完成」，清晰展示待续与离线盘明细
+  toasts.length = 0;
+  mockResponse = {
+    ok: true,
+    outcome: 'deferred',
+    stages: {
+      scan: { status: 'success' },
+      gallery: { status: 'success' },
+      photos: { status: 'deferred' },
+      sync: { status: 'deferred', skipped: ['photos'], skippedReasons: { photos: 'incomplete' } }
+    },
+    offlineDriveIds: ['G:'],
+    retainedOfflineCount: 18
+  };
+  await clickHandler();
+  assert.equal(toasts.length, 1);
+  assert.ok(toasts[0].includes('本机索引已刷新（部分步骤待续）'), `延期提示文案不清晰：${toasts[0]}`);
+  assert.ok(toasts[0].includes('照片、主盘同步待重试'), `延期阶段缺失：${toasts[0]}`);
+  assert.ok(toasts[0].includes('G: 盘未连接，已保留上次记录 18 项'), `离线盘明细缺失：${toasts[0]}`);
+  assert.equal(toasts[0].includes('主盘同步未完成'), false, '延期绝不可误报为主盘同步未完成');
+
+  // 2) outcome === 'partial'（真实同步失败 + 外部镜像失败 + 文学坏元数据告警）：所有中文诊断明细均不被吞掉
+  toasts.length = 0;
+  mockResponse = {
+    ok: false,
+    outcome: 'partial',
+    stages: {
+      scan: { status: 'success' },
+      gallery: { status: 'failed', error: '画廊目录不可读' },
+      sync: { status: 'failed', error: '本机与主盘配置双端冲突' },
+      publish: { status: 'deferred', mirrorWarnings: ['桌面离线副本只读跳过'] }
+    },
+    primarySync: {
+      error: '本机与主盘配置双端冲突',
+      mirrorError: '外部镜像写入受限',
+      bookMetadataWarning: 'book-metadata.json 已损坏，已只读降级'
+    }
+  };
+  await clickHandler();
+  assert.equal(toasts.length, 1);
+  assert.ok(toasts[0].includes('画廊（画廊目录不可读）'), toasts[0]);
+  assert.ok(toasts[0].includes('本机与主盘配置双端冲突'), toasts[0]);
+  assert.ok(toasts[0].includes('外部镜像写入受限'), toasts[0]);
+  assert.ok(toasts[0].includes('桌面离线副本只读跳过'), toasts[0]);
+  assert.ok(toasts[0].includes('book-metadata.json 已损坏，已只读降级'), toasts[0]);
+});
+
+test('W6a NEW-45 & NEW-33: B06 SSE 轻握手前置到 hydrateBootstrap 之前，且握手成功后立即 replaceState 擦除 ?launch=<uuid>', async () => {
+  const src = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const slice = (a, b) => {
+    const start = src.indexOf(a);
+    const end = src.indexOf(b, start);
+    assert.ok(start > 0 && end > start, `未找到片段：${a}`);
+    return src.slice(start, end);
+  };
+
+  const launchUuid = '11111111-2222-3333-4444-555555555555';
+  const bootstrapGate = Promise.withResolvers();
+  const events = [];
+  const replaceCalls = [];
+  let createdEs = null;
+  let onlineSetCount = 0;
+
+  class MockEventSource {
+    constructor(url) {
+      this.url = url;
+      this.closed = false;
+      createdEs = this;
+      events.push('sse:' + url);
+    }
+    close() { this.closed = true; }
+  }
+
+  const loc = {
+    protocol: 'http:',
+    origin: 'http://127.0.0.1:18420',
+    href: `http://127.0.0.1:18420/?view=grid&launch=${launchUuid}&tab=books#cat/literature`,
+    pathname: '/',
+    search: `?view=grid&launch=${launchUuid}&tab=books`,
+    hash: '#cat/literature'
+  };
+
+  const ctx = {
+    PORTAL_META: { onlineShell: true },
+    state: { serverOnline: false, serverBase: '', bootstrapLoaded: false, activeCategory: 'home' },
+    location: loc,
+    URL,
+    URLSearchParams,
+    EventSource: MockEventSource,
+    history: {
+      state: { marker: 'keep-state' },
+      replaceState: (st, title, url) => {
+        replaceCalls.push({ st, title, url });
+        const parsed = new URL(url, loc.origin);
+        loc.href = parsed.href;
+        loc.pathname = parsed.pathname;
+        loc.search = parsed.search;
+        loc.hash = parsed.hash;
+      }
+    },
+    $modePillText: { textContent: '' },
+    setServerOnline: (online) => {
+      ctx.state.serverOnline = online;
+      if (online) onlineSetCount++;
+    },
+    hydrateBootstrap: async () => {
+      events.push('bootstrap:start');
+      const ok = await bootstrapGate.promise;
+      ctx.state.bootstrapLoaded = Boolean(ok);
+      events.push('bootstrap:end');
+      return ok;
+    },
+    render: () => {}
+  };
+
+  vm.runInNewContext(
+    'let sessionSource = null; let lastProbeAt = 0;\n' +
+    slice('function stripLaunchParamFromUrl(', 'window.addEventListener(\'beforeunload\'') +
+    slice('async function probeLocalServer(', 'window.addEventListener(\'focus\''),
+    ctx
+  );
+
+  // 1) NEW-33: 启动探测时，SSE ?launch= 轻握手必须在慢速 hydrateBootstrap 完成前立即触发
+  const probePromise = ctx.probeLocalServer();
+  assert.ok(createdEs, 'probeLocalServer 必须在 hydrateBootstrap 之前先触发 SSE 轻握手');
+  assert.equal(createdEs.url, `http://127.0.0.1:18420/api/session?launch=${launchUuid}`);
+  assert.deepEqual(events, [`sse:http://127.0.0.1:18420/api/session?launch=${launchUuid}`, 'bootstrap:start']);
+
+  // 2) NEW-45: SSE 握手 onopen 后立即调用 history.replaceState 擦除 ?launch=<uuid>，完整保留其他 query、hash 与 history.state
+  createdEs.onopen();
+  assert.equal(replaceCalls.length, 1);
+  assert.deepEqual(replaceCalls[0].st, { marker: 'keep-state' });
+  assert.equal(replaceCalls[0].url, '/?view=grid&tab=books#cat/literature');
+  assert.equal(new URLSearchParams(loc.search).has('launch'), false, '地址栏中一次性 launch 参数必须已被擦除');
+  assert.equal(onlineSetCount, 0, 'bootstrap 未完成前不提前切换在线态');
+
+  // 3) bootstrap 完成后正常切为在线态
+  bootstrapGate.resolve(true);
+  await probePromise;
+  assert.equal(ctx.state.serverOnline, true);
+  assert.ok(onlineSetCount >= 1);
+});
+
+test('W6b 模板契约与 C01 媒体查询归并：内联脚本 vm.Script 零语法错、buildHtml 零占位符、1120px 媒体查询唯一且无外链', () => {
+  const tplPath = path.join(PORTAL_ROOT, 'template', 'portal.html');
+  const html = fs.readFileSync(tplPath, 'utf8');
+
+  // 1) 全部内联可执行 <script> 通过 vm.Script 编译零语法错误
+  const scriptMatches = [...html.matchAll(/<script(?![^>]*type=['"]application\/json['"])[^>]*>([\s\S]*?)<\/script>/g)];
+  assert.ok(scriptMatches.length >= 2, 'template/portal.html 应包含防闪烁与主逻辑可执行脚本');
+  for (let i = 0; i < scriptMatches.length; i++) {
+    assert.doesNotThrow(() => new vm.Script(scriptMatches[i][1], { filename: `w6b-inline-${i}.js` }), `第 ${i} 段内联脚本存在语法错误`);
+  }
+
+  // 2) 经 buildHtml 产出后无任何 __...__ 占位符残留
+  const built = buildHtml(html, {
+    title: 'W6b 契约验证馆',
+    indexData: {
+      libraryTitle: 'W6b 契约验证馆',
+      generatedAtLocal: '2026-12-20 18:50:00',
+      drives: [],
+      summary: { totalItems: 0, totalSizeBytes: 0, highlights: {} },
+      categories: [],
+      items: []
+    },
+    introsData: {},
+    thumbsMap: {},
+    meta: { appVersion: '3.0.2', onlineShell: true, isMirror: false }
+  });
+  for (const ph of ['__PORTAL_TITLE__', '__LIBRARY_INDEX_JSON__', '__MANGA_INTROS_JSON__', '__MANGA_THUMBS_JSON__', '__PORTAL_META_JSON__']) {
+    assert.equal(built.includes(ph), false, `buildHtml 产物残留占位符：${ph}`);
+  }
+
+  // 3) NEW-47：合并原 5358 与 5665 两处重复的 @media (max-width: 1120px) 为唯一一处
+  const mq1120 = html.match(/@media\s*\(\s*max-width:\s*1120px\s*\)/g) || [];
+  assert.equal(mq1120.length, 1, `max-width: 1120px 媒体查询应已归并为 1 处，当前为 ${mq1120.length} 处`);
+
+  // 4) 必需 W6b DOM 锚点存在且严禁引入外部 CDN/图标库
+  for (const marker of [
+    'id="topbarMoreAlertDot"',
+    'id="offlineModeStrip"',
+    'id="programDiffBtn"',
+    'id="programDiffBanner"',
+    'id="programDiffInspectBtn"',
+    'id="programDiffQuickOverwriteBtn"',
+    'id="programDiffDismissBtn"',
+    'id="programDiffModal"',
+    'id="settingOpenProgramDiffBtn"',
+    '/api/program/difference',
+    '/api/program/sync-overwrite',
+    '/api/program/open-dir'
+  ]) {
+    assert.ok(html.includes(marker), `template/portal.html 缺少 W6b 关键契约：${marker}`);
+  }
+  assert.equal(/https?:\/\/(?:cdn|unpkg|cdnjs|fonts\.googleapis)/i.test(html), false, '严禁引入任何外部 CDN 资源');
+});
+
+test('W6b C01 NEW-37 & NEW-47: 窄屏更多红点联动、跨 1120px 自动复位不吞首次 Esc、点击菜单空白区不误关与全局窄屏离线条', () => {
+  const src = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+
+  // 1) 验证 $moreTools 交互：点击 #topbarTools 空白区不误关 + 跨 1120px 自动复位 + 宽屏不吞首次 Esc
+  const mStart = src.indexOf('const $moreTools =');
+  const mEnd = src.indexOf('const $themeLabel =', mStart);
+  assert.ok(mStart > 0 && mEnd > mStart);
+
+  const docEvents = {};
+  const mqListeners = [];
+  const mq = {
+    matches: true,
+    addEventListener(type, fn) { if (type === 'change') mqListeners.push(fn); }
+  };
+  let expanded = 'false';
+  let focused = 0;
+  let btnClick = null;
+  const button = {
+    addEventListener(ev, fn) { if (ev === 'click') btnClick = fn; },
+    getAttribute(k) { return k === 'aria-expanded' ? expanded : ''; },
+    setAttribute(k, v) { if (k === 'aria-expanded') expanded = String(v); },
+    contains(t) { return t === button; },
+    focus() { focused++; }
+  };
+  const menuChild = { id: 'childBtn' };
+  const tools = {
+    contains(t) { return t === tools || t === menuChild; }
+  };
+  vm.runInNewContext(src.slice(mStart, mEnd), {
+    window: { matchMedia: (q) => (q.includes('1120') ? mq : { matches: false }) },
+    document: {
+      getElementById: (id) => ({ topbarMoreBtn: button, topbarTools: tools })[id],
+      addEventListener: (ev, fn) => { docEvents[ev] = fn; }
+    }
+  });
+
+  // 展开菜单后点击 #topbarTools 空白区自身，不应误关菜单
+  btnClick();
+  assert.equal(expanded, 'true');
+  docEvents.click({ target: tools });
+  assert.equal(expanded, 'true', '点击 #topbarTools 空白区不得误关菜单');
+  docEvents.click({ target: menuChild });
+  assert.equal(expanded, 'true', '点击菜单内子项时由子项逻辑自行决定，不应被外层误吞');
+
+  // 窗口拉宽跨过 1120px：自动复位 aria-expanded="false"
+  mq.matches = false;
+  for (const fn of mqListeners) fn({ matches: false });
+  assert.equal(expanded, 'false', '窗口拉宽跨过 1120px 后必须自动复位 aria-expanded="false"');
+
+  // 即便未触发 change 而宽屏下残余 expanded="true"，按 Esc 只复位且绝不 stopPropagation 吞首次 Esc
+  expanded = 'true';
+  let stopped = false;
+  focused = 0;
+  docEvents.keydown({ key: 'Escape', stopPropagation() { stopped = true; } });
+  assert.equal(expanded, 'false');
+  assert.equal(stopped, false, '宽屏下按 Escape 不得 stopPropagation 吞掉首次 Esc');
+  assert.equal(focused, 0);
+
+  // 2) 验证 syncTopbarMoreAlert / updateRestartServerBtn / updateTrustPlayersBtn / syncOfflineModeStrip 联动
+  const makeClassList = () => {
+    const set = new Set();
+    return {
+      toggle(cls, force) {
+        if (force === undefined) { if (set.has(cls)) { set.delete(cls); return false; } set.add(cls); return true; }
+        if (force) set.add(cls); else set.delete(cls);
+        return Boolean(force);
+      },
+      contains(cls) { return set.has(cls); }
+    };
+  };
+  const attrs = {};
+  const $moreTools = {
+    classList: makeClassList(),
+    dataset: {},
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] || ''; }
+  };
+  const mkBtn = () => ({
+    style: { display: 'none' },
+    hidden: false,
+    disabled: false,
+    title: '',
+    labelSpan: { textContent: '' },
+    querySelector() { return this.labelSpan; }
+  });
+  const $restartServerBtn = mkBtn();
+  const $trustPlayersBtn = mkBtn();
+  const $programDiffBtn = mkBtn();
+  const $offlineModeStrip = { hidden: true };
+  const $offlineModeStripText = { textContent: '' };
+
+  const helperSlice = src.slice(
+    src.indexOf('function isCompactTopbarViewport('),
+    src.indexOf('async function checkServerCodeStaleOnFocus(')
+  );
+  const trustSlice = src.slice(
+    src.indexOf('function getMismatchedPlayers()'),
+    src.indexOf('if ($trustPlayersBtn)')
+  );
+  const ctx = {
+    window: { matchMedia: () => ({ matches: true }) },
+    PORTAL_META: { isMirror: false },
+    state: {
+      serverOnline: false,
+      serverCodeStale: false,
+      serverRestarting: false,
+      players: {
+        video: { label: 'mpv.net', available: true, hashMismatch: false },
+        audio: { label: 'foobar2000', available: true, hashMismatch: false },
+        manga: { label: 'NeeView', available: true, hashMismatch: false }
+      }
+    },
+    $moreTools,
+    $restartServerBtn,
+    $trustPlayersBtn,
+    $programDiffBtn,
+    $offlineModeStrip,
+    $offlineModeStripText
+  };
+  vm.runInNewContext(helperSlice + '\n' + trustSlice, ctx);
+
+  // 离线态：窄屏离线标识条必须显示（切出首页也能看到只读标识）
+  ctx.syncOfflineModeStrip();
+  assert.equal($offlineModeStrip.hidden, false);
+  assert.ok($offlineModeStripText.textContent.includes('纯离线快照（只读）'));
+
+  // 上线态：离线标识条自动隐藏
+  ctx.state.serverOnline = true;
+  ctx.syncOfflineModeStrip();
+  assert.equal($offlineModeStrip.hidden, true);
+
+  // 无高优告警时无红点
+  ctx.syncTopbarMoreAlert();
+  assert.equal($moreTools.classList.contains('has-alert'), false);
+  assert.equal($moreTools.dataset.alertCount, '0');
+  assert.equal(attrs['aria-label'], '更多操作');
+
+  // 1. 重启新版服务激活 → 自动挂红点并更新 aria-label
+  ctx.state.serverCodeStale = true;
+  ctx.updateRestartServerBtn();
+  assert.equal($restartServerBtn.style.display, 'inline-flex');
+  assert.equal($moreTools.classList.contains('has-alert'), true);
+  assert.equal($moreTools.dataset.alertCount, '1');
+  assert.ok(attrs['aria-label'].includes('重启新版服务'), attrs['aria-label']);
+
+  // 2. 信任新版播放器 + 程序差异同时激活 → 红点汇总 3 项提醒
+  ctx.state.players.audio.hashMismatch = true;
+  ctx.updateTrustPlayersBtn();
+  $programDiffBtn.style.display = 'inline-flex';
+  ctx.syncTopbarMoreAlert();
+  assert.equal($moreTools.dataset.alertCount, '3');
+  assert.ok(attrs['aria-label'].includes('程序版本差异'));
+  assert.ok(attrs['aria-label'].includes('重启新版服务'));
+  assert.ok(attrs['aria-label'].includes('信任新版播放器'));
+
+  // 3. 全部恢复后红点清零复位
+  ctx.state.serverCodeStale = false;
+  ctx.state.players.audio.hashMismatch = false;
+  $programDiffBtn.style.display = 'none';
+  ctx.updateRestartServerBtn();
+  ctx.updateTrustPlayersBtn();
+  assert.equal($moreTools.classList.contains('has-alert'), false);
+  assert.equal($moreTools.dataset.alertCount, '0');
+  assert.equal(attrs['aria-label'], '更多操作');
+});
+
+test('W6b 决策#3 & NEW-29: 醒目程序差异告警条、/api/health 焦点轮询与签名去重 Toast、差异诊断弹窗、目录定位、一键安全覆写展示 backupDir 与热重启闭环', async () => {
+  const src = fs.readFileSync(path.join(PORTAL_ROOT, 'template', 'portal.html'), 'utf8');
+  const start = src.indexOf('let lastProbeAt = 0;');
+  const end = src.indexOf('async function probeLocalServer(', start);
+  assert.ok(start > 0 && end > start, '未找到 W6b 核心逻辑切片区间');
+
+  const makeEl = (extra = {}) => {
+    const listeners = {};
+    const classSet = new Set();
+    const elAttrs = {};
+    return {
+      style: { display: 'none' },
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      innerHTML: '',
+      dataset: {},
+      classList: {
+        toggle(c, f) {
+          if (f === undefined) { if (classSet.has(c)) { classSet.delete(c); return false; } classSet.add(c); return true; }
+          if (f) classSet.add(c); else classSet.delete(c);
+          return Boolean(f);
+        },
+        contains(c) { return classSet.has(c); }
+      },
+      setAttribute(k, v) { elAttrs[k] = String(v); },
+      getAttribute(k) { return elAttrs[k] ?? null; },
+      addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+      trigger(ev, payload = {}) { for (const fn of (listeners[ev] || [])) fn(payload); },
+      querySelector() { return null; },
+      ...extra
+    };
+  };
+
+  const diffBtnSpan = { textContent: '程序差异' };
+  const restartBtnSpan = { textContent: '重启新版服务' };
+  const $moreTools = makeEl({ style: { display: 'inline-flex' } });
+  const $restartServerBtn = makeEl({ querySelector: () => restartBtnSpan });
+  const $trustPlayersBtn = makeEl();
+  const $programDiffBtn = makeEl({ querySelector: () => diffBtnSpan });
+  const $programDiffBanner = makeEl({ hidden: true });
+  const $programDiffBannerTitle = makeEl();
+  const $programDiffBannerDesc = makeEl();
+  const $programDiffInspectBtn = makeEl();
+  const $programDiffQuickOverwriteBtn = makeEl();
+  const $programDiffDismissBtn = makeEl();
+  const $programDiffRefreshBtn = makeEl();
+  const $programDiffCloseBtn = makeEl();
+  const $programDiffModalBody = makeEl();
+  const $programDiffModal = makeEl({
+    open: false,
+    showModal() { this.open = true; },
+    close() { if (this.open) { this.open = false; this.trigger('close'); } }
+  });
+
+  const toasts = [];
+  const fetchCalls = [];
+  const overlayStack = [];
+  const copied = [];
+  let reloaded = 0;
+  let compactViewport = true;
+
+  const sampleDiffV1 = {
+    different: true,
+    hasRuntimeDiff: true,
+    templateIncompatible: true,
+    scripts: true,
+    template: true,
+    vendor: false,
+    summary: '移动主盘与本机常驻程序存在 2 个核心文件差异，且主盘模板契约更高',
+    reasonText: '为防静默覆盖双端手工修改，默认保留各自程序文件。',
+    impactText: '本机已跳过回写主盘离线页，双端界面或补丁可能不一致。',
+    recommendation: '推荐点击一键以主盘覆盖本机（会自动备份旧版）并热重启。',
+    recommendedDirection: 'peer_to_local',
+    signature: 'sig-v1-aaaa1111',
+    localRoot: 'C:\\Users\\demo\\AppData\\Local\\PersonalLibraryPortal',
+    peerRoot: 'F:\\0.个人图书馆门户',
+    localCodeId: '1111222233334444',
+    peerCodeId: '5555666677778888',
+    templateCompatibility: { exists: true, compatible: false, schemaVersion: 2, supportedSchema: 1, reason: 'template-schema-newer' },
+    counts: { total: 2, peerNewer: 1, localNewer: 0, modified: 1, onlyInPeer: 0, onlyInLocal: 0 },
+    diffs: [
+      { relPath: 'scripts/server.mjs', category: 'script', status: 'peer_newer', localSize: 1200, peerSize: 1450, localMtimeMs: 1700000000000, peerMtimeMs: 1700000060000 },
+      { relPath: 'template/portal.html', category: 'template', status: 'modified', localSize: 50000, peerSize: 52000, localMtimeMs: 1700000000000, peerMtimeMs: 1700000000000 }
+    ]
+  };
+  const sampleDiffV2 = { ...sampleDiffV1, signature: 'sig-v2-bbbb2222', counts: { ...sampleDiffV1.counts, total: 3 } };
+
+  let healthPayload = { ok: true, codeStale: false, programDifference: sampleDiffV1 };
+  let liveDiffPayload = { ok: true, online: true, programDifference: sampleDiffV1 };
+  let overwritePayload = {
+    ok: true,
+    direction: 'peer_to_local',
+    sourceRoot: sampleDiffV1.peerRoot,
+    targetRoot: sampleDiffV1.localRoot,
+    backupDir: 'C:\\Users\\demo\\AppData\\Local\\PersonalLibraryPortal\\backups\\program-overwrite-20261220-185000-ab12',
+    updatedFiles: ['scripts/server.mjs', 'template/portal.html'],
+    removedFiles: [],
+    unchangedCount: 16,
+    requiresRestart: true,
+    codeStale: true,
+    programDifference: { ...sampleDiffV1, different: false, hasRuntimeDiff: false, templateIncompatible: false, scripts: false, template: false, signature: '', diffs: [], counts: { total: 0 } }
+  };
+
+  let fakeNow = 100000;
+  class MockDate extends Date {
+    static now() { return fakeNow; }
+  }
+  const ctx = {
+    Date: MockDate,
+    window: { matchMedia: () => ({ matches: compactViewport }) },
+    PORTAL_META: { localToken: 'tok-w6b-test', isMirror: false },
+    state: {
+      serverOnline: true,
+      serverBase: 'http://127.0.0.1:18420',
+      serverCodeStale: false,
+      serverRestarting: false,
+      programDifference: null,
+      programDiffDismissedSig: '',
+      programDiffToastedSig: '',
+      programDiffLive: null,
+      programDiffLoading: false,
+      programDiffError: '',
+      programDiffOverwriting: false,
+      programDiffOverwriteResult: null,
+      programDiffPendingDirection: '',
+      programDiffOpeningTarget: '',
+      programDiffHighlightOverwrite: false
+    },
+    $moreTools,
+    $restartServerBtn,
+    $trustPlayersBtn,
+    $programDiffBtn,
+    $programDiffBanner,
+    $programDiffBannerTitle,
+    $programDiffBannerDesc,
+    $programDiffInspectBtn,
+    $programDiffQuickOverwriteBtn,
+    $programDiffDismissBtn,
+    $programDiffModal,
+    $programDiffModalBody,
+    $programDiffRefreshBtn,
+    $programDiffCloseBtn,
+    $offlineModeStrip: makeEl(),
+    $offlineModeStripText: makeEl(),
+    apiHeaders: (withJson) => (withJson ? { 'Content-Type': 'application/json', 'X-Portal-Token': 'tok-w6b-test' } : { 'X-Portal-Token': 'tok-w6b-test' }),
+    esc: (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+    formatBytes: (b) => b + ' B',
+    showToast: (m) => toasts.push(m),
+    copyText: (t) => { copied.push(t); return true; },
+    pushOverlayLayer: (k, fn) => overlayStack.push({ k, fn }),
+    popOverlayLayer: (k) => {
+      const idx = overlayStack.findIndex((x) => x.k === k);
+      if (idx >= 0) overlayStack.splice(idx, 1);
+    },
+    location: { reload: () => { reloaded++; } },
+    setTimeout: (fn) => { fn(); return 1; },
+    fetch: async (url, init = {}) => {
+      const bodyObj = init.body ? JSON.parse(init.body) : null;
+      fetchCalls.push({ url, method: init.method || 'GET', headers: init.headers || {}, body: bodyObj });
+      if (url.endsWith('/api/health')) {
+        return { ok: true, status: 200, json: async () => healthPayload };
+      }
+      if (url.endsWith('/api/program/difference')) {
+        return { ok: true, status: 200, json: async () => liveDiffPayload };
+      }
+      if (url.endsWith('/api/program/open-dir')) {
+        const dir = bodyObj?.target === 'peer' ? sampleDiffV1.peerRoot : sampleDiffV1.localRoot;
+        return { ok: true, status: 200, json: async () => ({ ok: true, target: bodyObj?.target, dir }) };
+      }
+      if (url.endsWith('/api/program/sync-overwrite')) {
+        return { ok: true, status: 200, json: async () => overwritePayload };
+      }
+      if (url.endsWith('/api/system/restart-if-stale')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, restarting: true }) };
+      }
+      return { ok: false, status: 404, json: async () => ({ ok: false, error: 'not found' }) };
+    }
+  };
+
+  vm.runInNewContext(src.slice(start, end), ctx);
+
+  // 1) NEW-29：焦点轮询 /api/health 检测到 programDifference → 弹出告警条 + 顶栏入口 + 窄屏红点 + 仅 1 次去重 Toast
+  await ctx.checkServerCodeStaleOnFocus();
+  assert.equal($programDiffBanner.hidden, false, '存在程序差异时必须显示顶部醒目告警条');
+  assert.ok($programDiffBannerTitle.textContent.includes('2 个核心文件差异'), $programDiffBannerTitle.textContent);
+  assert.equal($programDiffBtn.style.display, 'inline-flex');
+  assert.equal($moreTools.classList.contains('has-alert'), true, '程序差异激活时窄屏更多按钮必须亮红点');
+  assert.ok($moreTools.getAttribute('aria-label').includes('程序版本差异'));
+  assert.equal(toasts.length, 1, '首次发现差异应精确弹 1 次 Toast');
+  assert.ok(toasts[0].includes('更多（红点）'), '窄屏视口下 Toast 应指引「更多（红点）」');
+
+  // 同 signature 再次焦点轮询 /api/health：绝不重复弹 Toast
+  fakeNow += 10000;
+  await ctx.checkServerCodeStaleOnFocus();
+  assert.equal(toasts.length, 1, '相同 signature 再次轮询绝不可重复弹 Toast');
+
+  // 2) 点击「稍后提醒」：按 signature 暂隐 Banner，但保留顶栏入口与红点；出现新 signature 后自动重新弹出
+  $programDiffDismissBtn.trigger('click');
+  assert.equal($programDiffBanner.hidden, true, '点击稍后提醒后应隐藏告警条');
+  assert.equal($programDiffBtn.style.display, 'inline-flex', '暂隐告警条后仍必须保留顶栏入口按钮');
+  assert.equal($moreTools.classList.contains('has-alert'), true, '暂隐告警条后窄屏红点仍应保持可见');
+  const toastCountAfterDismiss = toasts.length;
+
+  fakeNow += 10000;
+  await ctx.checkServerCodeStaleOnFocus();
+  assert.equal($programDiffBanner.hidden, true, '同 signature 轮询不应重弹已暂隐的告警条');
+  assert.equal(toasts.length, toastCountAfterDismiss);
+
+  // 切换为新 signature → Banner 自动重新露出并弹 1 次新 Toast
+  healthPayload = { ok: true, codeStale: false, programDifference: sampleDiffV2 };
+  fakeNow += 10000;
+  await ctx.checkServerCodeStaleOnFocus();
+  assert.equal($programDiffBanner.hidden, false, '出现新 signature 差异时告警条应自动重新露出');
+  assert.equal(toasts.length, toastCountAfterDismiss + 1);
+
+  // 3) 打开诊断弹窗：调用 GET /api/program/difference、注册返栈、完整渲染说明/契约警示/文件定位表/双端路径
+  $programDiffInspectBtn.trigger('click');
+  await new Promise((r) => setImmediate(r));
+  assert.equal($programDiffModal.open, true);
+  assert.ok(overlayStack.some((x) => x.k === 'program-diff-modal'), '弹窗必须接入返栈规范');
+  assert.ok(fetchCalls.some((c) => c.url.endsWith('/api/program/difference') && c.method === 'GET'));
+
+  const modalHtml = $programDiffModalBody.innerHTML;
+  for (const expected of [
+    sampleDiffV1.summary,
+    sampleDiffV1.reasonText,
+    sampleDiffV1.impactText,
+    sampleDiffV1.recommendation,
+    '模板契约不兼容警示',
+    'scripts/server.mjs',
+    'template/portal.html',
+    '脚本',
+    '模板',
+    '主盘较新',
+    '内容不同',
+    sampleDiffV1.peerRoot,
+    sampleDiffV1.localRoot,
+    '打开主盘程序目录',
+    '打开本机程序目录',
+    '一键以主盘覆盖本机（自动备份旧版）',
+    '以本机覆盖主盘（自动备份旧版）'
+  ]) {
+    assert.ok(modalHtml.includes(expected), `差异诊断弹窗缺少预期内容：${expected}`);
+  }
+
+  // 4) 主盘离线时刷新对比：提示「插上主盘后可查看实时文件对比」且仍展示缓存摘要，禁用主盘目录与覆写
+  liveDiffPayload = { ok: true, online: false, message: '移动主盘未连接', programDifference: sampleDiffV1 };
+  await ctx.fetchProgramDifferenceLive();
+  assert.ok($programDiffModalBody.innerHTML.includes('插上主盘后可查看实时文件对比'));
+  assert.ok($programDiffModalBody.innerHTML.includes(sampleDiffV1.summary));
+  assert.ok($programDiffModalBody.innerHTML.includes('data-prog-open-dir="peer" disabled'));
+  assert.ok($programDiffModalBody.innerHTML.includes('data-prog-overwrite-pick="peer_to_local" disabled'));
+
+  // 恢复在线并测试双端目录定位 POST /api/program/open-dir
+  liveDiffPayload = { ok: true, online: true, programDifference: sampleDiffV1 };
+  await ctx.fetchProgramDifferenceLive();
+  const makeTargetBtn = (attrsMap) => ({
+    disabled: false,
+    getAttribute: (k) => attrsMap[k] || null,
+    closest: (sel) => (sel === 'button' ? thisBtn : null)
+  });
+  let thisBtn = makeTargetBtn({ 'data-prog-open-dir': 'peer' });
+  $programDiffModalBody.trigger('click', { target: thisBtn });
+  await new Promise((r) => setImmediate(r));
+  thisBtn = makeTargetBtn({ 'data-prog-open-dir': 'local' });
+  $programDiffModalBody.trigger('click', { target: thisBtn });
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fetchCalls.some((c) => c.url.endsWith('/api/program/open-dir') && c.body?.target === 'peer'));
+  assert.ok(fetchCalls.some((c) => c.url.endsWith('/api/program/open-dir') && c.body?.target === 'local'));
+
+  // 5) 一键安全覆写（先点选进入二次确认，不立刻发请求；再确认调用 POST /api/program/sync-overwrite）
+  thisBtn = makeTargetBtn({ 'data-prog-overwrite-pick': 'peer_to_local' });
+  $programDiffModalBody.trigger('click', { target: thisBtn });
+  assert.equal(fetchCalls.some((c) => c.url.endsWith('/api/program/sync-overwrite')), false, '首次点击仅展开二次确认，不得跳过确认直接覆写');
+  assert.ok($programDiffModalBody.innerHTML.includes('确认立即覆写'));
+
+  thisBtn = makeTargetBtn({ 'data-prog-overwrite-confirm': 'peer_to_local' });
+  $programDiffModalBody.trigger('click', { target: thisBtn });
+  await new Promise((r) => setImmediate(r));
+  const ovCall = fetchCalls.find((c) => c.url.endsWith('/api/program/sync-overwrite'));
+  assert.ok(ovCall && ovCall.method === 'POST' && ovCall.body?.direction === 'peer_to_local');
+  assert.equal(ovCall.headers['X-Portal-Token'], 'tok-w6b-test');
+
+  // 覆写成功后：差异已清空（隐藏 Banner 与程序差异钮）、展示更新文件数与 backupDir，并呈现「立即热重启使新版生效」按钮
+  assert.equal($programDiffBanner.hidden, true, '覆写完成后差异已对齐，应自动隐藏差异告警条');
+  assert.equal($programDiffBtn.style.display, 'none');
+  assert.equal($restartServerBtn.style.display, 'inline-flex', 'codeStale=true 时顶栏应亮起重启新版服务');
+  assert.equal($moreTools.classList.contains('has-alert'), true);
+  assert.ok($programDiffModalBody.innerHTML.includes('本次更新 <strong>2</strong> 个核心文件'));
+  assert.ok($programDiffModalBody.innerHTML.includes(overwritePayload.backupDir), '必须明文展示旧版自动备份目录 backupDir');
+  assert.ok($programDiffModalBody.innerHTML.includes('立即热重启使新版生效'), '覆写更新脚本后必须提供一键热重启按钮');
+
+  // 复制备份路径 + 点击「立即热重启使新版生效」→ 复用 /api/system/restart-if-stale 流程并自动刷新页面
+  thisBtn = makeTargetBtn({ 'data-prog-copy-backup': '1' });
+  $programDiffModalBody.trigger('click', { target: thisBtn });
+  assert.equal(copied[0], overwritePayload.backupDir);
+
+  thisBtn = makeTargetBtn({ 'data-prog-restart-now': '1' });
+  $programDiffModalBody.trigger('click', { target: thisBtn });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fetchCalls.some((c) => c.url.endsWith('/api/system/restart-if-stale') && c.method === 'POST'));
+  assert.equal(reloaded, 1, '热重启探活成功后应自动触发 location.reload()');
+
+  // 6) 次方向「以本机覆盖主盘」：二次确认后发送 local_to_peer，展示主盘备份目录且提示本机无需重启
+  overwritePayload = {
+    ok: true,
+    direction: 'local_to_peer',
+    sourceRoot: sampleDiffV1.localRoot,
+    targetRoot: sampleDiffV1.peerRoot,
+    backupDir: 'F:\\0.个人图书馆门户\\backups\\program-overwrite-20261220-185500-cd34',
+    updatedFiles: ['template/portal.html'],
+    removedFiles: [],
+    unchangedCount: 17,
+    requiresRestart: true,
+    codeStale: false,
+    programDifference: { ...sampleDiffV1, different: false, hasRuntimeDiff: false, templateIncompatible: false, scripts: false, template: false, signature: '', diffs: [], counts: { total: 0 } }
+  };
+  thisBtn = makeTargetBtn({ 'data-prog-overwrite-pick': 'local_to_peer' });
+  $programDiffModalBody.trigger('click', { target: thisBtn });
+  assert.ok($programDiffModalBody.innerHTML.includes('谨慎确认：以「本机常驻端」覆盖「移动主盘」'));
+  thisBtn = makeTargetBtn({ 'data-prog-overwrite-confirm': 'local_to_peer' });
+  $programDiffModalBody.trigger('click', { target: thisBtn });
+  await new Promise((r) => setImmediate(r));
+  assert.ok(fetchCalls.some((c) => c.url.endsWith('/api/program/sync-overwrite') && c.body?.direction === 'local_to_peer'));
+  assert.ok($programDiffModalBody.innerHTML.includes(overwritePayload.backupDir));
+  assert.ok($programDiffModalBody.innerHTML.includes('本机无需重启'));
+
+  // 点击遮罩关闭弹窗并弹栈
+  $programDiffModal.trigger('click', { target: $programDiffModal });
+  assert.equal($programDiffModal.open, false);
+  assert.equal(overlayStack.length, 0, '关闭弹窗后必须从返栈清理');
+});
+
+

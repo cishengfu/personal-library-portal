@@ -11,9 +11,9 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import net from 'node:net';
-import {hash,policyKey,indexPolicyMatches,configSyncHash,verifyMount,publishable,safeDirectory,safeThumb,lockHomes,tieLibrary} from './guard.mjs';
+import {APP_VERSION,computeServerCodeFingerprint,newRefreshStages,workbenchStage,finishRefresh,checkWorkbenchCoverage,currentWorkbenchIndex,workbenchPathFilter,filterPublicCatalog,hash,policyKey,indexPolicyMatches,configSyncHash,verifyMount,safeDirectory,safeThumb,lockHomes,tieLibrary,inspectProgramDifferenceDetailed} from './guard.mjs';
 import {buildHtml,compressJsonPayload} from './build-portal.mjs';
-import {readJson,findPolicyOutdatedDisks,publishAsync} from './projection.mjs';
+import {readJson,findPolicyOutdatedDisks,publishAsync,publishAsyncDetailed} from './projection.mjs';
 import {pipeline} from 'node:stream';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,7 +37,8 @@ import {
   DEFAULT_COMPANION_RULES,
   winNaturalCompare,
   writeFileAtomic,
-  decodeTextBufferSmart
+  decodeTextBufferSmart,
+  cleanupStalePublicationArtifacts
 } from './lib-utils.mjs';
 import {
   DEFAULT_MAX_PAGE_BYTES,
@@ -51,10 +52,11 @@ import {
 import { openLibraryDb, VALID_MARK_STATUSES, isEffectiveUserMark } from './db.mjs';
 import {
   normalizeMatureVaultConfig,
+  isMatureVaultRelPath,
   isMatureVaultPath,
   findMatchingHiddenAllowedRoot,
   createVaultSessionManager,
-  buildMatureVaultCatalog
+  getVaultCatalog as getVaultCatalogRuntime
 } from './vault.mjs';
 import {
   discoverDrives,
@@ -66,7 +68,7 @@ import {
   normalizeRelPath,
   resolveDiskPath
 } from './disk-id.mjs';
-import { syncIfPrimaryOnline, syncIfPrimaryOnlineAsync } from './sync-home.mjs';
+import { findPrimaryPortalDir, overwriteProgramRuntimeFiles, syncIfPrimaryOnline, syncIfPrimaryOnlineAsync } from './sync-home.mjs';
 import {
   GALLERY_INDEX_SCHEMA,
   GALLERY_MIME_MAP,
@@ -76,10 +78,12 @@ import {
   GalleryThumbDaemon,
   buildGalleryLookup,
   extractGalleryMarkView,
+  filterGalleryIndexForLockedView,
   isEffectiveGalleryMark,
   isGalleryAssetWorkKey,
   normalizeGalleryTags,
   resolveGalleryDiskPath,
+  summarizeWallpapers,
   scanGalleryIndex
 } from './gallery.mjs';
 import {
@@ -130,6 +134,7 @@ import {
   buildBooksLookup,
   buildMatureBooksCatalog,
   extractBookMarkView,
+  hasValidBookChapterTotal,
   extractEpubCoverBuffer,
   getLiteratureConfig,
   getOrBuildTxtToc,
@@ -138,6 +143,7 @@ import {
   normalizeBookGenres,
   normalizeBookmarksList,
   parseEpubPackage,
+  readBookMetadataStore,
   readEpubChapterContent,
   readTxtChapterContent,
   resolveBookCoverCacheFile,
@@ -502,6 +508,30 @@ function scheduleAutoShutdown(delayMs) {
   }, delayMs);
 }
 
+function sanitizeStageError(err, fallback = '读写或校验失败') {
+  const raw = String(err?.message || err || '').replace(/[\r\n]+/g, ' ').trim();
+  if (!raw) return fallback;
+  const cleaned = raw
+    .replace(/[A-Za-z]:\\(?:[^\\/:*?"<>|\s]+\\)+([^\\/:*?"<>|\s]+)/g, '…\\$1')
+    .replace(/\\\\[^\\/\s]+\\[^\\/\s]+(?:\\[^\\/:*?"<>|\s]+)*/g, '…');
+  return cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned;
+}
+
+function sweepLegacyPublicationArtifacts(root) {
+  if (!root) return false;
+  cleanupStalePublicationArtifacts(root);
+  const marker = path.join(root, 'data', '.publication-pending.json');
+  let hadPending = false;
+  try {
+    const st = fs.lstatSync(marker);
+    if (!st.isSymbolicLink() && st.isFile()) {
+      hadPending = true;
+      fs.unlinkSync(marker);
+    }
+  } catch {}
+  return hadPending;
+}
+
 function readIndexWhitelistSnapshot(portalRoot, {
   configDrives = [],
   knownDisks = [],
@@ -528,49 +558,73 @@ function readIndexWhitelistSnapshot(portalRoot, {
   } catch (err) {
     snapshotError = err?.message || String(err);
   }
-  if (fs.existsSync(indexPath)) {
+
+  let parsedIdx = null;
+  let idxReadError = '';
+  const hasIndexFile = fs.existsSync(indexPath);
+  if (hasIndexFile) {
     try {
-      const idx = JSON.parse(fs.readFileSync(indexPath, 'utf8').replace(/^\uFEFF/, ''));
+      parsedIdx = JSON.parse(fs.readFileSync(indexPath, 'utf8').replace(/^\uFEFF/, ''));
       if (!sourceConfig) sourceConfig = readJson(path.join(portalRoot, 'config.json'));
-      if(sourceConfig.libraryId && !indexPolicyMatches(idx.policy,sourceConfig))throw Error('目录缺少当前策略验证');
+      drivesSnapshot = Array.isArray(parsedIdx?.drives) ? parsedIdx.drives : [];
+    } catch (err) {
+      idxReadError = err?.message || String(err);
+    }
+  }
+
+  // 将在线盘探测与 library-index.json 存在性/策略匹配解耦，避免缺主索引或刚改隐私规则时四工作台单刷假离线
+  const rawItemsPre = Array.isArray(parsedIdx?.items) ? parsedIdx.items : [];
+  const hasV2DiskUid = rawItemsPre.some((it) => it && typeof it.diskUid === 'string' && it.diskUid.trim());
+  const hasKnownDiskUid =
+    (Array.isArray(configDrives) && configDrives.some((d) => d && typeof d.diskUid === 'string' && d.diskUid.trim())) ||
+    (Array.isArray(knownDisks) && knownDisks.some((d) => d && typeof d.diskUid === 'string' && d.diskUid.trim()));
+  let liveMountMap = null;
+  if (
+    enableLiveMountProbe &&
+    (hasV2DiskUid || sourceConfig?.libraryId || Array.isArray(mountedDrives) || hasKnownDiskUid)
+  ) {
+    try {
+      const snapshotKnown = drivesSnapshot.filter((d) => d && d.diskUid).map((d) => ({
+        diskUid: d.diskUid,
+        displayCode: d.id || '',
+        label: d.label || '',
+        role: d.role || 'media-overflow',
+        lastMountRoot: d.root || '',
+        volumeLabel: d.volumeLabel || '',
+        volumeSerial: d.volumeSerial || '',
+        driveFormat: d.driveFormat || '',
+        totalBytes: Number(d.totalBytes || 0),
+        freeBytes: Number(d.freeBytes || 0),
+        usedBytes: Number(d.usedBytes || 0)
+      }));
+      const discovery = discoverDrives({
+        paired: Boolean(sourceConfig?.libraryId),
+        configDrives,
+        knownDisks: [...snapshotKnown, ...knownDisks],
+        mountedDrives,
+        autoIssueIdentity: false
+      });
+      liveMountMap = discovery.mountMap;
+      liveDisks = discovery.disks || [];
+    } catch {
+      liveMountMap = new Map();
+    }
+  }
+  if (liveMountMap) {
+    offlineDriveIds = liveDisks.filter((d) => !d.isOnline).map((d) => d.displayCode || d.legacyDriveId || d.diskUid);
+  }
+
+  if (hasIndexFile) {
+    try {
+      if (idxReadError) throw new Error(idxReadError);
+      const idx = parsedIdx;
+      if (!sourceConfig) sourceConfig = readJson(path.join(portalRoot, 'config.json'));
+      if (sourceConfig.libraryId && !indexPolicyMatches(idx.policy, sourceConfig)) throw Error('目录缺少当前策略验证');
       generatedAtLocal = idx.generatedAtLocal || '';
-      drivesSnapshot = Array.isArray(idx.drives) ? idx.drives : [];
-      const rawItems = Array.isArray(idx.items) ? idx.items : [];
-      const hasV2DiskUid = rawItems.some((it) => it && typeof it.diskUid === 'string' && it.diskUid.trim());
+      filterPublicCatalog(idx, sourceConfig);
+      const rawItems = idx.items;
 
-      let liveMountMap = null;
-      if (hasV2DiskUid && enableLiveMountProbe) {
-        try {
-          const snapshotKnown = drivesSnapshot.filter((d) => d && d.diskUid).map((d) => ({
-            diskUid: d.diskUid,
-            displayCode: d.id || '',
-            label: d.label || '',
-            role: d.role || 'media-overflow',
-            lastMountRoot: d.root || '',
-            volumeLabel: d.volumeLabel || '',
-            volumeSerial: d.volumeSerial || '',
-            driveFormat: d.driveFormat || '',
-            totalBytes: Number(d.totalBytes || 0),
-            freeBytes: Number(d.freeBytes || 0),
-            usedBytes: Number(d.usedBytes || 0)
-          }));
-          const discovery = discoverDrives({
-            paired:!!sourceConfig.libraryId,
-            configDrives,
-            knownDisks: [...snapshotKnown, ...knownDisks],
-            mountedDrives,
-            autoIssueIdentity: false
-          });
-          liveMountMap = discovery.mountMap;
-          liveDisks = discovery.disks || [];
-        } catch {
-        liveMountMap=new Map();
-        }
-      }
-
-      if (liveMountMap) {
-        offlineDriveIds = liveDisks.filter((d) => !d.isOnline).map((d) => d.displayCode || d.legacyDriveId || d.diskUid);
-      } else {
+      if (!liveMountMap) {
         offlineDriveIds = Array.isArray(idx.summary?.offlineDriveIds)
           ? idx.summary.offlineDriveIds
           : drivesSnapshot.filter((d) => !d.ready).map((d) => d.id);
@@ -579,7 +633,6 @@ function readIndexWhitelistSnapshot(portalRoot, {
 
       for (const it of rawItems) {
         if (!it || !it.id || (!it.path && !it.diskUid)) continue;
-        if(sourceConfig.libraryId&&(!publishable(it,sourceConfig)||!it.relPath))continue;
         const uid = typeof it.diskUid === 'string' ? it.diskUid.trim() : '';
         let effectivePath = it.path || '';
         let isOffline = Boolean(it.offlineSnapshot);
@@ -1323,11 +1376,7 @@ export function resolveBrowserLaunchPlan(url, {
   mode = '',
   appMode = true
 } = {}) {
-  const envMode = String(process.env.LIBRARY_PORTAL_BROWSER || '').trim().toLowerCase();
-  const effectiveMode = String(
-    mode ||
-    (BACKUP_BROWSER_FLAG ? 'backup' : (PORTABLE_BROWSER_FLAG ? 'portable' : (SYSTEM_BROWSER_FLAG ? 'system' : (envMode || 'system'))))
-  ).trim().toLowerCase();
+  const effectiveMode=launchPreference(mode);
 
   if (effectiveMode === 'portable' || effectiveMode === 'backup') {
     const browsers = resolvePortableBrowsers({ portalRoot, primaryPortalDir });
@@ -1426,27 +1475,112 @@ function schedulePortableBrowserIconUpgrade(exePath, { portalRoot = PORTAL_ROOT,
   }
 }
 
-function openBrowser(url, opts = {}) {
-  const plan = resolveBrowserLaunchPlan(url, opts);
-  if (plan.mode === 'system') {
-    execFile('cmd.exe', plan.args, { windowsHide: true }, () => {});
-    return plan;
-  }
+function launchPreference(mode) {
+  const envMode=String(process.env.LIBRARY_PORTAL_BROWSER || '').trim().toLowerCase();
+  return String(mode || (BACKUP_BROWSER_FLAG ? 'backup' : PORTABLE_BROWSER_FLAG ? 'portable' :
+    SYSTEM_BROWSER_FLAG ? 'system' : envMode || 'system')).trim().toLowerCase();
+}
+
+async function launchReady(url,id) {
   try {
-    const child = spawn(plan.exePath, plan.args, {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: false
-    });
-    child.unref();
-    lastPortableBrowserExePath = plan.exePath;
-    schedulePortableBrowserIconUpgrade(plan.exePath, opts);
-    console.log(`  浏览器：${plan.label}（${plan.exePath}）`);
-    return plan;
-  } catch (err) {
-    console.warn(`[便携浏览器拉起失败，回退系统浏览器] ${err?.message || err}`);
-    execFile('cmd.exe', ['/c', 'start', '', url], { windowsHide: true }, () => {});
-    return { mode: 'system', label: '系统默认浏览器', exePath: 'cmd.exe', args: ['/c', 'start', '', url] };
+    const check=new URL('/api/health',url);
+    check.searchParams.set('launch',id);
+    const res=await fetch(check,{signal:AbortSignal.timeout(650),redirect:'error'});
+    const data=await res.json();
+    if (res.ok && data?.service==='personal-library-portal') return data.launchReady ?? null;
+  } catch {}
+  return false;
+}
+
+function warnSystemBrowser() {
+  console.warn('便携浏览器未能接管，系统浏览器可能在本机保存访问历史和偏好。');
+  return new Promise(resolve=>execFile('powershell.exe',['-NoProfile','-NonInteractive','-Command',
+    "$w=New-Object -ComObject WScript.Shell;[void]$w.Popup('便携浏览器未能接管，即将打开系统浏览器。本机可能保存访问历史和偏好。',4,'个人图书馆',48)"],
+    {windowsHide:true,timeout:6000},()=>resolve()));
+}
+
+// 同一次打开可能由原有浏览器进程接管，子进程退出不能单独判断成败。
+export async function openBrowser(url,opts={},hooks={}) {
+  const launch=hooks.spawn || spawn;
+  const check=hooks.ready || launchReady;
+  const warn=hooks.warn || warnSystemBrowser;
+  const budget=hooks.timeoutMs ?? 10000;
+  const grace=hooks.exitGraceMs ?? 3000;
+  const legacyObserveMs = Math.max(0, Number(hooks.legacyObserveMs ?? opts.legacyObserveMs ?? 800));
+  const preference=launchPreference(opts.mode);
+  const portable=['portable','backup'].includes(preference);
+  const order=preference==='backup'?['backup','portable']:['portable','backup'];
+  const tried=new Set();
+  if (portable) for (const mode of order) {
+    const id=crypto.randomUUID();
+    const target=new URL(url);
+    target.searchParams.set('launch',id);
+    const plan=resolveBrowserLaunchPlan(target.href,{...opts,mode});
+    if (plan.mode==='system' || tried.has(plan.exePath)) continue;
+    tried.add(plan.exePath);
+    let failed=false,exited=false;
+    const launchedAt = Date.now();
+    let deadline=launchedAt+budget;
+    try {
+      const child=launch(plan.exePath,plan.args,{detached:true,stdio:'ignore',windowsHide:false});
+      child.on('error',()=>{failed=true;});
+      child.once('exit',()=>{exited=true;deadline=Math.min(deadline,Date.now()+grace);});
+      child.unref();
+      while(!failed) {
+        const ready=await check(url,id,plan);
+        if (ready === true) {
+          if (!hooks.spawn) {
+            lastPortableBrowserExePath=plan.exePath;
+            schedulePortableBrowserIconUpgrade(plan.exePath,opts);
+          }
+          return plan;
+        }
+        if (ready === null) {
+          // 连接无 launchReady 的旧服务时增加最低稳定存活观察窗，避免 0-17ms 误判成功跳过备选故障转移
+          const observeUntil = Math.min(deadline, launchedAt + legacyObserveMs);
+          while (!failed && !exited && Date.now() < observeUntil) {
+            const remain = observeUntil - Date.now();
+            await new Promise((resolve) => {
+              const stepMs = Math.min(hooks.intervalMs ?? 180, Math.max(1, remain));
+              const timer = setTimeout(onDone, stepMs);
+              function onDone() {
+                clearTimeout(timer);
+                const remove = child.off || child.removeListener;
+                if (typeof remove === 'function') {
+                  remove.call(child, 'error', onDone);
+                  remove.call(child, 'exit', onDone);
+                }
+                resolve();
+              }
+              child.once?.('error', onDone);
+              child.once?.('exit', onDone);
+            });
+          }
+          if (!failed && !exited) {
+            if (!hooks.spawn) {
+              lastPortableBrowserExePath=plan.exePath;
+              schedulePortableBrowserIconUpgrade(plan.exePath,opts);
+            }
+            return plan;
+          }
+          break;
+        }
+        if (failed || Date.now()>=deadline) break;
+        await sleep(Math.min(hooks.intervalMs ?? 180,Math.max(1,deadline-Date.now())));
+      }
+    } catch {}
+    console.warn(plan.label+' 未能打开门户，正在尝试下一项。');
+  }
+  if (portable) await warn();
+  lastPortableBrowserExePath='';
+  const system=resolveBrowserLaunchPlan(url,{...opts,mode:'system'});
+  const run=hooks.system || (plan=>new Promise((resolve,reject)=>{
+    execFile(plan.exePath,plan.args,{windowsHide:true,timeout:10000},err=>err?reject(err):resolve());
+  }));
+  try {await run(system);return system;}
+  catch {
+    console.warn('系统浏览器也未能启动，请在浏览器中打开 '+url);
+    return {...system,failed:true};
   }
 }
 
@@ -2039,6 +2173,32 @@ function runNodeScript(scriptPath, args = [], cwd = PORTAL_ROOT) {
       }
     );
   });
+}
+
+// 专项工作台只写本次请求涉及的字段。最后一项取消时仍保留该字段的删除时间。
+function saveAssetPatch(db, key, categoryId, title, changes, existing) {
+  const music = categoryId === 'music_track';
+  const before = music ? extractMusicMarkView(existing) : extractGalleryMarkView(existing);
+  const patch = { categoryId, titleSnapshot: title || existing?.titleSnapshot || '' };
+  if (changes.starred !== undefined) patch.starred = Boolean(changes.starred);
+  if (changes.note !== undefined) patch.note = String(changes.note ?? '').slice(0, 4000);
+  if (music && changes.rating !== undefined) {
+    const n = Number(changes.rating);
+    patch.rating = Number.isFinite(n) && n >= 1 && n <= 5 ? Math.round(n) : null;
+  }
+  if (changes.tags !== undefined) {
+    const tags = music ? normalizeMusicTags(changes.tags) : normalizeGalleryTags(changes.tags);
+    if (JSON.stringify(tags) !== JSON.stringify(before.tags)) {
+      patch.lastPosition = tags.length ? { galleryTags: tags } : null;
+    }
+  }
+  for (const field of ['starred', 'rating', 'note']) {
+    if (patch[field] === before[field]) delete patch[field];
+  }
+  const changed = ['starred', 'rating', 'note', 'lastPosition'].some(k => patch[k] !== undefined);
+  const saved = changed ? db.upsertUserMark(key, patch) : existing;
+  const view = music ? extractMusicMarkView(saved) : extractGalleryMarkView(saved);
+  return (music ? isEffectiveMusicMark(view) : isEffectiveGalleryMark(view)) ? view : null;
 }
 
 function computeMarkStats(marksList = []) {
@@ -3248,49 +3408,7 @@ async function launchWithExternalPlayer(exePath, targetPath, logPath = OPEN_LOG_
   return detail;
 }
 
-/**
- * 计算受管 scripts/ 目录下所有服务端核心 .mjs 文件的 SHA-256 指纹（排除 *.test.mjs）。
- * 用于检测磁盘程序更新后后台常驻旧进程是否过时；测试目录若无 scripts/ 返回 'no-scripts'。
- */
-export function computeServerCodeFingerprint(portalRoot) {
-  const scriptsDir = path.join(portalRoot, 'scripts');
-  if (!fs.existsSync(scriptsDir)) return 'no-scripts';
-  let safeScriptsDir;
-  try {
-    safeScriptsDir = safeDirectory(portalRoot, scriptsDir);
-  } catch {
-    return 'no-scripts';
-  }
-  let entries;
-  try {
-    entries = fs.readdirSync(safeScriptsDir, { withFileTypes: true });
-  } catch {
-    return 'no-scripts';
-  }
-  const names = entries
-    .filter((ent) => ent && typeof ent.name === 'string' && /\.mjs$/i.test(ent.name) && !/\.test\.mjs$/i.test(ent.name))
-    .map((ent) => ent.name)
-    .sort((a, b) => (a < b ? -1 : (a > b ? 1 : 0)));
-  if (names.length === 0) return 'no-scripts';
-
-  const digest = crypto.createHash('sha256');
-  let hashedCount = 0;
-  for (const name of names) {
-    const filePath = path.join(safeScriptsDir, name);
-    try {
-      const lst = fs.lstatSync(filePath);
-      if (lst.isSymbolicLink() || !lst.isFile()) continue;
-      digest.update(name);
-      digest.update('\0');
-      digest.update(fs.readFileSync(filePath));
-      digest.update('\0');
-      hashedCount++;
-    } catch {
-      continue;
-    }
-  }
-  return hashedCount > 0 ? digest.digest('hex').slice(0, 32) : 'no-scripts';
-}
+export {computeServerCodeFingerprint};
 
 /**
  * 校验本机 scripts/server.mjs 入口脚本位于受管目录内且非符号链接，防止自重启时执行外部文件。
@@ -3429,6 +3547,7 @@ function createServerContext(options = {}) {
     booksLookup: null,
     booksScanPromise: null,
     booksMatureCache: { data: null, builtAtMs: 0 },
+    programDifference:options.programDifference || null,
     bootCodeFingerprint: computeServerCodeFingerprint(portalRoot),
     codeFingerprintCacheMs: Number.isFinite(Number(options.codeFingerprintCacheMs))
       ? Math.max(0, Number(options.codeFingerprintCacheMs))
@@ -3437,7 +3556,8 @@ function createServerContext(options = {}) {
     codeFingerprintCachedValue: '',
     shuttingDown: false,
     onUpgradeShutdown: typeof options.onUpgradeShutdown === 'function' ? options.onUpgradeShutdown : null,
-    spawnReplacementFn: typeof options.spawnReplacementFn === 'function' ? options.spawnReplacementFn : null
+    spawnReplacementFn: typeof options.spawnReplacementFn === 'function' ? options.spawnReplacementFn : null,
+    openProgramDirFn: typeof options.openProgramDirFn === 'function' ? options.openProgramDirFn : null
   };
 
   ctx.getCodeStaleStatus = ({ bypassCache = false } = {}) => {
@@ -3598,7 +3718,10 @@ function createServerContext(options = {}) {
       ctx.whitelistDiskSig = sigAfter;
       ctx.visibleKeys=new Set([...snap.itemWhitelist.values()].map(it=>it.workKey).filter(Boolean));
       ctx.liveDisks=snap.liveDisks;
-      ctx.visibleMark=m=>!isPhotoAlbumCoverWorkKey(m?.workKey)&&(!ctx.strict||(ctx.visibleKeys.has(m.workKey)&&(!m.lastTargetRel||!isPrivacyPath(path.resolve('C:/',m.lastTargetRel),ctx.privacyConfig))));
+      const blocked = workbenchPathFilter(curCfg);
+      const restrictMarks = ctx.strict || normalizeMatureVaultConfig(curCfg).enabled;
+      ctx.visibleMark=m=>!isPhotoAlbumCoverWorkKey(m?.workKey)&&(!restrictMarks||ctx.visibleKeys.has(m.workKey))&&
+        (!m.lastTargetRel||!blocked('',m.lastTargetRel));
       ctx.localToken = snap.localToken;
       ctx.itemWhitelist = snap.itemWhitelist;
       ctx.allowedDirRoots = snap.allowedDirRoots;
@@ -3652,6 +3775,8 @@ function createServerContext(options = {}) {
     }
   };
 
+  // 启动时静默清扫旧版遗留的 .publication-pending.json 与 .next/.previous/.tmp 孤儿产物
+  sweepLegacyPublicationArtifacts(portalRoot);
   // 若使用独立测试目录或默认目录白名单为空，自动装载一次
   ctx.reloadWhitelist();
   ctx.verifyCurrent=(file,entry)=>{
@@ -3704,7 +3829,7 @@ function createServerContext(options = {}) {
     if (typeof options.runScanFn === 'function') {
       return options.runScanFn({ portalRoot, fullMode });
     }
-    const args = [];
+    const args = ['--defer-publication'];
     if (fullMode) args.push('--full');
     if (!isDefaultRoot) args.push('--portal-root', portalRoot);
     return runNodeScript(SCAN_SCRIPT, args, portalRoot);
@@ -3714,10 +3839,11 @@ function createServerContext(options = {}) {
     if (typeof options.runBuildFn === 'function') {
       return options.runBuildFn({ portalRoot });
     }
-    return publishAsync(portalRoot, { mirror: isDefaultRoot, withLock: true });
+    return publishAsyncDetailed(portalRoot, { mirror: isDefaultRoot, withLock: true });
   };
 
   const invalidateWorkbenchCachesFromSync = (syncResult) => {
+    if (syncResult?.programDifference) ctx.programDifference=syncResult.programDifference;
     const pulled = syncResult?.workbenchIndexesSynced?.peerToLocal;
     if (!Array.isArray(pulled) || pulled.length === 0) return;
     if (pulled.includes('gallery')) {
@@ -3892,7 +4018,12 @@ function createServerContext(options = {}) {
         artifactsDeferred: Boolean(res?.artifactsDeferred),
         configSyncDir: res?.configSyncDir || 'none',
         rescanRequiredDisks: Array.isArray(res?.rescanRequiredDisks) ? res.rescanRequiredDisks : [],
-        workbenchIndexesSynced: res?.workbenchIndexesSynced || null
+        workbenchIndexesSynced: res?.workbenchIndexesSynced || null,
+        mirrorWarnings: Array.isArray(res?.mirrorWarnings) ? res.mirrorWarnings : [],
+        ...(res?.mirrorError ? { mirrorError: res.mirrorError } : {}),
+        ...(res?.bookMetadataWarning ? { bookMetadataWarning: res.bookMetadataWarning } : {}),
+        programDifference: res?.programDifference || null,
+        ...(res?.error ? { error: res.error } : {})
       };
     } catch (err) {
       return { attempted: true, primaryOnline: false, error: err?.message || String(err) };
@@ -3902,18 +4033,57 @@ function createServerContext(options = {}) {
     }
   };
 
-  ctx.getGalleryMountMap = () => {
+  ctx.getGalleryMountMap = ({ refresh = false } = {}) => {
+    // 单项刷新也可能发生在换盘后。整馆刷新已在主扫描结束时重载白名单。
+    if (refresh && !ctx.isRescanning && (ctx.strict || options.mountedDrivesProvider)) ctx.reloadWhitelist();
     const map = new Map();
     for (const d of ctx.liveDisks || []) {
-      if (d && d.diskUid && d.currentRoot && d.isOnline !== false) {
+      if (d && d.diskUid && d.currentRoot && d.isOnline === true) {
         map.set(d.diskUid, d.currentRoot);
       }
     }
-    return map;
+    return ctx.liveDisks?.length || ctx.strict || options.mountedDrivesProvider ? map : null;
   };
 
+  const refreshAllIndexes = async (fullMode,stages) => {
+    ctx.setRescanStage('scanning');
+    stages.scan={status:'failed'};
+    await ctx.runScan({fullMode});
+    stages.scan={status:'success'};
+    ctx.setRescanStage('publishing');
+    stages.publish={status:'failed'};
+    const buildRes = await ctx.runBuild();
+    ctx.reloadWhitelist();
+    const buildMirrorWarnings = Array.isArray(buildRes?.mirrorResults)
+      ? buildRes.mirrorResults
+          .filter((r) => r && !r.ok)
+          .map((r) => `${path.basename(r.path || '外部镜像')}: ${sanitizeStageError(r.error, '写入失败')}`)
+      : [];
+    stages.publish = buildMirrorWarnings.length > 0
+      ? { status: 'success', mirrorWarnings: buildMirrorWarnings }
+      : { status: 'success' };
+    ctx.booksMatureCache={data:null,builtAtMs:0};
+    const wbLabels = { gallery: '画廊', photos: '照片', music: '音乐', books: '文学' };
+    for (const key of ['gallery','photos','music','books']) {
+      const method='ensure'+key[0].toUpperCase()+key.slice(1)+'Index';
+      try {
+        const {index}=await ctx[method]({refresh:true,full:fullMode});
+        stages[key]=workbenchStage(key,index);
+      } catch (err) {
+        const error = sanitizeStageError(err, `${wbLabels[key] || key}索引刷新失败`);
+        stages[key]={status:'failed',error};
+        ctx[key+'Index']=null;
+        ctx[key+'Lookup']=null;
+      }
+    }
+    ctx.setRescanStage('syncing');
+    return ctx.runImmediatePrimarySync({publishMode:'full',waitIfBusy:true});
+  };
+
+  ctx.refreshAllIndexes=refreshAllIndexes;
   ctx.ensureGalleryIndex = async ({ refresh = false, full = false } = {}) => {
-    if (!refresh && ctx.galleryIndex && ctx.galleryLookup) {
+    const policyConfig = ctx.readConfigStrict();
+    if (!refresh && ctx.galleryIndex && ctx.galleryLookup && currentWorkbenchIndex('gallery',ctx.galleryIndex,policyConfig)) {
       return { index: ctx.galleryIndex, lookup: ctx.galleryLookup };
     }
     if (!refresh && !ctx.galleryIndex) {
@@ -3921,7 +4091,8 @@ function createServerContext(options = {}) {
       if (fs.existsSync(diskFile)) {
         try {
           const cached = JSON.parse(fs.readFileSync(diskFile, 'utf8'));
-          if (cached && cached.schemaVersion === GALLERY_INDEX_SCHEMA && Array.isArray(cached.assets)) {
+          if (cached && cached.schemaVersion === GALLERY_INDEX_SCHEMA && Array.isArray(cached.assets) &&
+              ['complete','partial'].includes(checkWorkbenchCoverage('gallery',cached,policyConfig))) {
             ctx.galleryIndex = cached;
             ctx.galleryLookup = buildGalleryLookup(cached);
             return { index: ctx.galleryIndex, lookup: ctx.galleryLookup };
@@ -3929,7 +4100,7 @@ function createServerContext(options = {}) {
         } catch {}
       }
     }
-    if (ctx.galleryScanPromise) {
+    while (ctx.galleryScanPromise) {
       if (!refresh) {
         return ctx.galleryScanPromise;
       }
@@ -3938,12 +4109,14 @@ function createServerContext(options = {}) {
     }
     const run = (async () => {
       const curCfg = ctx.readConfigStrict();
-      const mounts = ctx.getGalleryMountMap();
+      const mounts = ctx.getGalleryMountMap({ refresh: true });
       const scanned = await scanGalleryIndex({
         config: curCfg,
         portalRoot,
-        mounts: mounts.size > 0 ? mounts : null,
-        previousIndex: full ? null : ctx.galleryIndex,
+        mounts,
+        previousIndex: ctx.galleryIndex,
+        forceReprobe: full,
+        readCurrentConfig: ctx.readConfigStrict,
         writeToDisk: true
       });
       ctx.galleryIndex = scanned;
@@ -3960,7 +4133,8 @@ function createServerContext(options = {}) {
   };
 
   ctx.ensurePhotosIndex = async ({ refresh = false, full = false } = {}) => {
-    if (!refresh && ctx.photosIndex && ctx.photosLookup) {
+    const policyConfig = ctx.readConfigStrict();
+    if (!refresh && ctx.photosIndex && ctx.photosLookup && currentWorkbenchIndex('photos',ctx.photosIndex,policyConfig)) {
       return { index: ctx.photosIndex, lookup: ctx.photosLookup };
     }
     if (!refresh && !ctx.photosIndex) {
@@ -3968,7 +4142,8 @@ function createServerContext(options = {}) {
       if (fs.existsSync(diskFile)) {
         try {
           const cached = JSON.parse(fs.readFileSync(diskFile, 'utf8'));
-          if (cached && cached.schemaVersion === PHOTOS_INDEX_SCHEMA && Array.isArray(cached.items)) {
+          if (cached && cached.schemaVersion === PHOTOS_INDEX_SCHEMA && Array.isArray(cached.items) &&
+              ['complete','partial'].includes(checkWorkbenchCoverage('photos',cached,policyConfig))) {
             ctx.photosIndex = cached;
             ctx.photosLookup = buildPhotosLookup(cached);
             return { index: ctx.photosIndex, lookup: ctx.photosLookup };
@@ -3976,7 +4151,7 @@ function createServerContext(options = {}) {
         } catch {}
       }
     }
-    if (ctx.photosScanPromise) {
+    while (ctx.photosScanPromise) {
       if (!refresh) {
         return ctx.photosScanPromise;
       }
@@ -3984,12 +4159,14 @@ function createServerContext(options = {}) {
     }
     const run = (async () => {
       const curCfg = ctx.readConfigStrict();
-      const mounts = ctx.getGalleryMountMap();
+      const mounts = ctx.getGalleryMountMap({ refresh: true });
       const scanned = await scanPhotosIndex({
         config: curCfg,
         portalRoot,
-        mounts: mounts.size > 0 ? mounts : null,
-        previousIndex: full ? null : ctx.photosIndex,
+        mounts,
+        previousIndex: ctx.photosIndex,
+        forceReprobe: full,
+        readCurrentConfig: ctx.readConfigStrict,
         writeToDisk: true
       });
       ctx.photosIndex = scanned;
@@ -4006,7 +4183,8 @@ function createServerContext(options = {}) {
   };
 
   ctx.ensureMusicIndex = async ({ refresh = false, full = false } = {}) => {
-    if (!refresh && ctx.musicIndex && ctx.musicLookup) {
+    const policyConfig = ctx.readConfigStrict();
+    if (!refresh && ctx.musicIndex && ctx.musicLookup && currentWorkbenchIndex('music',ctx.musicIndex,policyConfig)) {
       return { index: ctx.musicIndex, lookup: ctx.musicLookup };
     }
     if (!refresh && !ctx.musicIndex) {
@@ -4014,7 +4192,8 @@ function createServerContext(options = {}) {
       if (fs.existsSync(diskFile)) {
         try {
           const cached = JSON.parse(fs.readFileSync(diskFile, 'utf8'));
-          if (cached && cached.schemaVersion === MUSIC_INDEX_SCHEMA && Array.isArray(cached.tracks)) {
+          if (cached && cached.schemaVersion === MUSIC_INDEX_SCHEMA && Array.isArray(cached.tracks) &&
+              ['complete','partial'].includes(checkWorkbenchCoverage('music',cached,policyConfig))) {
             ctx.musicIndex = cached;
             ctx.musicLookup = buildMusicLookup(cached);
             return { index: ctx.musicIndex, lookup: ctx.musicLookup };
@@ -4022,7 +4201,7 @@ function createServerContext(options = {}) {
         } catch {}
       }
     }
-    if (ctx.musicScanPromise) {
+    while (ctx.musicScanPromise) {
       if (!refresh) {
         return ctx.musicScanPromise;
       }
@@ -4030,12 +4209,14 @@ function createServerContext(options = {}) {
     }
     const run = (async () => {
       const curCfg = ctx.readConfigStrict();
-      const mounts = ctx.getGalleryMountMap();
+      const mounts = ctx.getGalleryMountMap({ refresh: true });
       const scanned = await scanMusicIndex({
         config: curCfg,
         portalRoot,
-        mounts: mounts.size > 0 ? mounts : null,
-        previousIndex: full ? null : ctx.musicIndex,
+        mounts,
+        previousIndex: ctx.musicIndex,
+        forceReprobe: full,
+        readCurrentConfig: ctx.readConfigStrict,
         writeToDisk: true
       });
       ctx.musicIndex = scanned;
@@ -4051,8 +4232,15 @@ function createServerContext(options = {}) {
     }
   };
 
-  ctx.ensureBooksIndex = async ({ refresh = false, full = false } = {}) => {
-    if (!refresh && ctx.booksIndex && ctx.booksLookup) {
+  ctx.ensureBooksIndex = async ({ refresh = false, full = false, allowDamagedMetadata = false } = {}) => {
+    const policyConfig = ctx.readConfigStrict();
+    if (
+      !refresh &&
+      ctx.booksIndex &&
+      ctx.booksLookup &&
+      (allowDamagedMetadata || !ctx.booksIndex.metadataWarning) &&
+      currentWorkbenchIndex('books',ctx.booksIndex,policyConfig)
+    ) {
       return { index: ctx.booksIndex, lookup: ctx.booksLookup };
     }
     if (!refresh && !ctx.booksIndex) {
@@ -4060,7 +4248,8 @@ function createServerContext(options = {}) {
       if (fs.existsSync(diskFile)) {
         try {
           const cached = JSON.parse(fs.readFileSync(diskFile, 'utf8'));
-          if (cached && cached.schemaVersion === BOOKS_INDEX_SCHEMA && Array.isArray(cached.books)) {
+          if (cached && cached.schemaVersion === BOOKS_INDEX_SCHEMA && Array.isArray(cached.books) &&
+              ['complete','partial'].includes(checkWorkbenchCoverage('books',cached,policyConfig))) {
             ctx.booksIndex = cached;
             ctx.booksLookup = buildBooksLookup(cached);
             return { index: ctx.booksIndex, lookup: ctx.booksLookup };
@@ -4068,7 +4257,7 @@ function createServerContext(options = {}) {
         } catch {}
       }
     }
-    if (ctx.booksScanPromise) {
+    while (ctx.booksScanPromise) {
       if (!refresh) {
         return ctx.booksScanPromise;
       }
@@ -4076,17 +4265,20 @@ function createServerContext(options = {}) {
     }
     const run = (async () => {
       const curCfg = ctx.readConfigStrict();
-      const mounts = ctx.getGalleryMountMap();
+      const mounts = ctx.getGalleryMountMap({ refresh: true });
       const scanned = await scanBooksIndex({
         config: curCfg,
         portalRoot,
-        mounts: mounts.size > 0 ? mounts : null,
-        previousIndex: full ? null : ctx.booksIndex,
-        writeToDisk: true
+        mounts,
+        previousIndex: ctx.booksIndex,
+        forceReprobe: full,
+        readCurrentConfig: ctx.readConfigStrict,
+        writeToDisk: true,
+        allowDamagedMetadata
       });
       ctx.booksIndex = scanned;
       ctx.booksLookup = buildBooksLookup(scanned);
-      if (!ctx.isRescanning && !ctx.closed) ctx.scheduleDebouncedPrimarySync();
+      if (!scanned?.metadataWarning && !ctx.isRescanning && !ctx.closed) ctx.scheduleDebouncedPrimarySync();
       return { index: ctx.booksIndex, lookup: ctx.booksLookup };
     })();
     ctx.booksScanPromise = run;
@@ -4097,11 +4289,12 @@ function createServerContext(options = {}) {
     }
   };
 
-  ctx.ensureBooksFonts = async ({ refresh = false } = {}) => {
-    const { index, lookup } = await ctx.ensureBooksIndex({ refresh });
+  ctx.ensureBooksFonts = async ({ refresh = false, allowDamagedMetadata = true } = {}) => {
+    const { index, lookup } = await ctx.ensureBooksIndex({ refresh, allowDamagedMetadata });
     return {
       fonts: Array.isArray(index?.fonts) ? index.fonts : [],
-      fontById: lookup?.fontById || new Map()
+      fontById: lookup?.fontById || new Map(),
+      metadataWarning: index?.metadataWarning || ''
     };
   };
 
@@ -4122,7 +4315,7 @@ function createServerContext(options = {}) {
     }
     const curCfg = ctx.readConfigStrict();
     const mounts = ctx.getGalleryMountMap();
-    const absPath = resolveGalleryDiskPath(entry.diskUid, entry.relPath, curCfg, mounts.size > 0 ? mounts : null);
+    const absPath = resolveGalleryDiskPath(entry.diskUid, entry.relPath, curCfg, mounts);
     if (!absPath) {
       throw Object.assign(new Error('目标路径无效或对应硬盘未连接'), { statusCode: 404 });
     }
@@ -4195,8 +4388,11 @@ function createServerContext(options = {}) {
 
   ctx.resolveGalleryRealFile = async (diskUid, relPath) => {
     const curCfg = ctx.readConfigStrict();
+    if (workbenchPathFilter(curCfg)(diskUid,relPath)) {
+      throw Object.assign(new Error('目标不在公开工作台范围内'), { statusCode: 403 });
+    }
     const mounts = ctx.getGalleryMountMap();
-    const absPath = resolveGalleryDiskPath(diskUid, relPath, curCfg, mounts.size > 0 ? mounts : null);
+    const absPath = resolveGalleryDiskPath(diskUid, relPath, curCfg, mounts);
     if (!absPath) {
       throw Object.assign(new Error('目标路径无效或对应硬盘未连接'), { statusCode: 404 });
     }
@@ -4210,7 +4406,7 @@ function createServerContext(options = {}) {
     } catch {
       throw Object.assign(new Error('目标文件不存在或硬盘未连接'), { statusCode: 404 });
     }
-    if (!realPath || isPrivacyPath(realPath, ctx.privacyConfig)) {
+    if (!realPath || isMatureVaultPath(realPath,curCfg,ctx.liveDisks) || isPrivacyPath(realPath, ctx.privacyConfig)) {
       throw Object.assign(new Error('目标真实路径越界或命中隐私策略'), { statusCode: 403 });
     }
     const driveRoot = absPath.slice(0, 3);
@@ -4231,8 +4427,8 @@ function createServerContext(options = {}) {
     }
     const curCfg = ctx.readConfigStrict();
     const mounts = ctx.getGalleryMountMap();
-    const absDir = resolveGalleryDiskPath(diskUid, WE_SCENE_PREVIEW_DIR_REL, curCfg, mounts.size > 0 ? mounts : null);
-    const absPath = resolveGalleryDiskPath(diskUid, previewRelPath, curCfg, mounts.size > 0 ? mounts : null);
+    const absDir = resolveGalleryDiskPath(diskUid, WE_SCENE_PREVIEW_DIR_REL, curCfg, mounts);
+    const absPath = resolveGalleryDiskPath(diskUid, previewRelPath, curCfg, mounts);
     if (!absDir || !absPath) {
       throw Object.assign(new Error('实景预览缓存路径无效或对应硬盘未连接'), { statusCode: 404 });
     }
@@ -4313,6 +4509,7 @@ export function createServer(options = {}) {
       }, 350).unref();
     })();
   }
+  const recentLaunches=new Map();
   srv=http.createServer(async(req,res)=>{
     const controller=new AbortController();
     res.once('close',()=>{if(!res.writableFinished)controller.abort()});
@@ -4409,6 +4606,7 @@ export function createServer(options = {}) {
       const index=readJson(path.join(portalRoot,'data/library-index.json'));
       if(ctx.strict&&!indexPolicyMatches(index.policy,current)){sendJson(req,res,409,{ok:false,error:'请先用刷新入口更新隐私规则'});return}
       delete index.userMarks;
+      filterPublicCatalog(index,current);
       const intros=readJson(path.join(portalRoot,'data/manga-intros.json'));
       const allowed=new Set(index.items.filter(it=>it.meta?.hasIntro).map(it=>it.id));
       sendJson(req,res,200,{ok:true,index:compressJsonPayload(index).payload,intros:compressJsonPayload(Object.fromEntries(Object.entries(intros).filter(([key])=>allowed.has(key)))).payload,session:ctx.localToken});
@@ -4468,6 +4666,7 @@ export function createServer(options = {}) {
         pathname === '/api/rescan' ||
         pathname === '/api/marks' ||
         pathname === '/api/marks/clear-history' ||
+        pathname === '/api/marks/clear-history/preview' ||
         pathname === '/api/vault/setup' ||
         pathname === '/api/vault/unlock' ||
         pathname === '/api/vault/lock' ||
@@ -4491,7 +4690,9 @@ export function createServer(options = {}) {
         pathname === '/api/books/open' ||
         pathname === '/api/books/metadata' ||
         pathname === '/api/books/cover/upload' ||
-        pathname === '/api/system/restart-if-stale'
+        pathname === '/api/system/restart-if-stale' ||
+        pathname === '/api/program/sync-overwrite' ||
+        pathname === '/api/program/open-dir'
       )) ||
       (req.method === 'GET' && (
         pathname === '/api/bootstrap' ||
@@ -4511,7 +4712,8 @@ export function createServer(options = {}) {
         pathname === '/api/books/toc' ||
         pathname === '/api/books/chapter' ||
         pathname === '/api/books/search' ||
-        pathname === '/api/books/fonts'
+        pathname === '/api/books/fonts' ||
+        pathname === '/api/program/difference'
       ));
 
     if (isSensitiveApi && !isAuthorizedApiRequest({
@@ -4574,14 +4776,62 @@ export function createServer(options = {}) {
     const reqVaultToken = String(req.headers['x-vault-token'] || urlObj.searchParams.get('vt') || '').trim();
     const reqVaultUnlocked = ctx.vaultSessions.isUnlocked(reqVaultToken);
     const getVaultCatalog = (refresh = false) => {
-      const now = Date.now();
-      if (!refresh && ctx.vaultCache.data && (now - ctx.vaultCache.builtAtMs) < 10000) {
-        return ctx.vaultCache.data;
+      const curCfg = ctx.readConfigStrict();
+      const policy = policyKey(curCfg);
+      if (!refresh) {
+        ctx.ensureWhitelistFresh();
       }
-      ctx.ensureWhitelistFresh();
-      const built = buildMatureVaultCatalog({ config: ctx.readConfig(), disks: ctx.liveDisks || [] });
-      ctx.vaultCache = { data: built, builtAtMs: now };
+      const built = getVaultCatalogRuntime({
+        config: curCfg,
+        disks: ctx.liveDisks || [],
+        refresh,
+        refreshLiveDisks: () => {
+          const snap = ctx.reloadWhitelist();
+          return Array.isArray(snap?.liveDisks) ? snap.liveDisks : [];
+        },
+        mountedDrives: ctx.getMountedDrives(),
+        cache: ctx.vaultCache,
+        policy,
+        ttlMs: 10000
+      });
+      if (Array.isArray(built?.liveDisks)) {
+        ctx.liveDisks = built.liveDisks;
+      }
       return built;
+    };
+    const isStrictLocalAdminRequest = () => {
+      if (!isAllowedHost(hostHeader)) return false;
+      if (!isSafeTokenEqual(reqToken, ctx.localToken)) return false;
+      const originHdr = String(req.headers.origin || '').trim();
+      const sfsHdr = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+      const refererHdr = String(req.headers.referer || '').trim();
+      const expectedOrigin = `http://${hostHeader}`;
+      if (originHdr && originHdr !== expectedOrigin) return false;
+      if (sfsHdr && sfsHdr !== 'same-origin') return false;
+      if (refererHdr && refererHdr !== expectedOrigin && !refererHdr.startsWith(`${expectedOrigin}/`)) return false;
+      return true;
+    };
+    const resolveOnlinePrimaryPortalDir = () => {
+      const curCfg = ctx.readConfigStrict();
+      const knownDisks = ctx.withDbRead((db) => db.listDisks(), []);
+      const mountedOverride = typeof options.mountedDrivesProvider === 'function'
+        ? options.mountedDrivesProvider()
+        : null;
+      let primaryDir = null;
+      try {
+        primaryDir = findPrimaryPortalDir({
+          config: curCfg,
+          knownDisks,
+          mountedDrives: mountedOverride
+        });
+      } catch (err) {
+        throw Object.assign(new Error(err?.message || '移动主盘身份核验失败'), { statusCode: 409 });
+      }
+      if (!primaryDir) return null;
+      if (path.resolve(primaryDir).toLowerCase() === path.resolve(ctx.portalRoot).toLowerCase()) {
+        return null;
+      }
+      return primaryDir;
     };
     const buildReqState = (allowVault = reqVaultUnlocked) => {
       if (!allowVault) return ctx;
@@ -4652,7 +4902,11 @@ export function createServer(options = {}) {
     }
 
     if (req.method === 'GET' && pathname === '/api/health') {
-    if(!hasValidToken){sendJson(req,res,200,{ok:true,service:'personal-library-portal',version:'2.1.0'});return;}
+    if(!hasValidToken){
+      const id=urlObj.searchParams.get('launch');
+      const launchReady=id?Boolean(recentLaunches.get(id)>Date.now()-30000):undefined;
+      sendJson(req,res,200,{ok:true,service:'personal-library-portal',version:'2.1.0',protocolVersion:'2.1.0',appVersion:APP_VERSION,launchReady});return;
+    }
       ctx.ensureWhitelistFresh();
       const playersPublic=toPublicPlayersView(ctx.getPlayersStatus());
       const codeStatus = ctx.getCodeStaleStatus();
@@ -4677,8 +4931,125 @@ export function createServer(options = {}) {
         pdfjsReady: hasLocalPdfJsRuntime(portalRoot),
         codeFingerprint: codeStatus.bootFingerprint,
         codeStale: codeStatus.stale,
-        capabilities: ['open', 'launch', 'browse', 'rescan', 'bootstrap', 'marks', 'disks', 'media', 'manga', 'player', 'thumbs', 'gallery', 'photos', 'music', ...(hasLocalPdfJsRuntime(portalRoot) ? ['pdfjs'] : [])]
+        programDifference: ctx.programDifference,
+        capabilities: ['open', 'launch', 'browse', 'rescan', 'bootstrap', 'marks', 'disks', 'media', 'manga', 'player', 'thumbs', 'gallery', 'photos', 'music', 'program', ...(hasLocalPdfJsRuntime(portalRoot) ? ['pdfjs'] : [])]
       }, true);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/program/difference') {
+      if (!isStrictLocalAdminRequest()) {
+        sendJson(req, res, 403, { ok: false, error: '拒绝未通过同源与本机管理鉴权的程序诊断请求' }, false);
+        return;
+      }
+      try {
+        const primaryDir = resolveOnlinePrimaryPortalDir();
+        if (!primaryDir) {
+          sendJson(req, res, 200, {
+            ok: true,
+            online: false,
+            programDifference: ctx.programDifference || null,
+            message: '移动主盘当前未连接，请插上主盘后刷新查看最新程序差异。'
+          }, false);
+          return;
+        }
+        const diff = inspectProgramDifferenceDetailed(ctx.portalRoot, primaryDir);
+        ctx.programDifference = diff;
+        sendJson(req, res, 200, {
+          ok: true,
+          online: true,
+          programDifference: diff
+        }, false);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, false);
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/program/sync-overwrite') {
+      if (!isStrictLocalAdminRequest()) {
+        sendJson(req, res, 403, { ok: false, error: '拒绝未通过同源与本机管理鉴权的程序覆写请求' }, false);
+        return;
+      }
+      if (ctx.isRescanning || isRescanning || ctx.shuttingDown || shuttingDown) {
+        sendJson(req, res, 409, { ok: false, busy: true, error: '当前正在执行目录扫描或服务重启，请稍后再执行程序覆写' }, false);
+        return;
+      }
+      try {
+        const body = await readJsonBody(req, 16 * 1024);
+        const direction = String(body?.direction || '').trim();
+        if (direction !== 'peer_to_local' && direction !== 'local_to_peer') {
+          sendJson(req, res, 400, { ok: false, error: '无效的覆写方向，仅支持 peer_to_local 或 local_to_peer' }, false);
+          return;
+        }
+        const primaryDir = resolveOnlinePrimaryPortalDir();
+        if (!primaryDir) {
+          sendJson(req, res, 409, { ok: false, online: false, error: '移动主盘当前未连接或与当前目录相同，请先连接移动主盘后再执行程序覆写。' }, false);
+          return;
+        }
+        const overwriteRes = overwriteProgramRuntimeFiles(ctx.portalRoot, primaryDir, { direction });
+        const refreshedDiff = inspectProgramDifferenceDetailed(ctx.portalRoot, primaryDir);
+        ctx.programDifference = refreshedDiff;
+        const codeStatus = ctx.getCodeStaleStatus({ bypassCache: true });
+        sendJson(req, res, 200, {
+          ok: true,
+          direction: overwriteRes.direction,
+          sourceRoot: overwriteRes.sourceRoot,
+          targetRoot: overwriteRes.targetRoot,
+          backupDir: overwriteRes.backupDir,
+          updatedFiles: overwriteRes.updatedFiles,
+          removedFiles: overwriteRes.removedFiles,
+          unchangedCount: overwriteRes.unchangedCount,
+          requiresRestart: true,
+          codeStale: codeStatus.stale,
+          programDifference: refreshedDiff
+        }, false);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, false);
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/program/open-dir') {
+      if (!isStrictLocalAdminRequest()) {
+        sendJson(req, res, 403, { ok: false, error: '拒绝未通过同源与本机管理鉴权的目录定位请求' }, false);
+        return;
+      }
+      try {
+        const body = await readJsonBody(req, 16 * 1024);
+        const target = String(body?.target || '').trim();
+        if (target !== 'local' && target !== 'peer') {
+          sendJson(req, res, 400, { ok: false, error: '无效的定位目标，仅支持 local（本机目录）或 peer（主盘目录）' }, false);
+          return;
+        }
+        let dir = '';
+        if (target === 'local') {
+          dir = path.resolve(ctx.portalRoot);
+          if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+            sendJson(req, res, 404, { ok: false, error: '本机门户目录当前不可访问' }, false);
+            return;
+          }
+        } else {
+          const primaryDir = resolveOnlinePrimaryPortalDir();
+          if (!primaryDir) {
+            sendJson(req, res, 409, { ok: false, online: false, error: '移动主盘当前未连接，无法定位主盘目录。' }, false);
+            return;
+          }
+          dir = path.resolve(primaryDir);
+        }
+        if (ctx.openProgramDirFn) {
+          await ctx.openProgramDirFn({ target, dir });
+        } else if (process.env.LIBRARY_PORTAL_MOCK_OPEN_DIR !== '1') {
+          await openInExplorer(dir, 'dir', ctx.openLogPath);
+        }
+        sendJson(req, res, 200, {
+          ok: true,
+          target,
+          dir
+        }, false);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, false);
+      }
       return;
     }
 
@@ -4708,11 +5079,12 @@ export function createServer(options = {}) {
           players: playersPublic,
           codeFingerprint: codeStatus.bootFingerprint,
           codeStale: codeStatus.stale,
+        programDifference: ctx.programDifference,
           vault: {
             enabled: normalizeMatureVaultConfig(ctx.readConfig()).enabled,
             ...ctx.vaultSessions.getStatus(reqVaultToken)
           },
-          capabilities: ['open', 'launch', 'browse', 'rescan', 'bootstrap', 'marks', 'disks', 'media', 'manga', 'player', 'thumbs', 'gallery', 'photos', 'music', 'vault']
+          capabilities: ['open', 'launch', 'browse', 'rescan', 'bootstrap', 'marks', 'disks', 'media', 'manga', 'player', 'thumbs', 'gallery', 'photos', 'music', 'vault', 'program']
         }, hasValidToken);
       } catch (err) {
         sendJson(req, res, 500, { ok: false, error: err.message }, hasValidToken);
@@ -4786,6 +5158,8 @@ export function createServer(options = {}) {
           lockAll = body?.lockAll === true;
         } catch {}
         const resLock = ctx.vaultSessions.lock(reqVaultToken, { lockAll });
+        ctx.vaultCache = { data:null, builtAtMs:0 };
+        ctx.booksMatureCache = { data:null, builtAtMs:0 };
         sendJson(req, res, 200, { ok: true, ...resLock }, hasValidToken);
       } catch (err) {
         sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message }, hasValidToken);
@@ -4847,12 +5221,22 @@ export function createServer(options = {}) {
           return;
         }
 
-        if(ctx.strict&&!ctx.visibleKeys.has(workKey)){sendJson(req,res,403,{ok:false,error:'当前目录无此作品'});return;}
+        const curCfg = ctx.readConfig();
+        const vaultEnabled = normalizeMatureVaultConfig(curCfg).enabled;
+        const blockedMarkPath = workbenchPathFilter(curCfg);
+        if (ctx.strict && !ctx.visibleKeys.has(workKey)) {
+          sendJson(req, res, 403, { ok: false, error: '当前目录无此作品' }, hasValidToken);
+          return;
+        }
+        if (!ctx.strict && vaultEnabled && !reqVaultUnlocked && !ctx.visibleKeys.has(workKey)) {
+          sendJson(req, res, 403, { ok: false, locked: true, error: '分级私密区未解锁或作品不在公开目录中，禁止写入标注' }, hasValidToken);
+          return;
+        }
         const action = String(body.action || 'upsert').trim().toLowerCase();
         if (action === 'clear') {
           const result = await ctx.withDbWrite((db) => {
             db.clearUserMark(workKey);
-            const marksList = db.listUserMarks();
+            const marksList = db.listUserMarks().filter(ctx.visibleMark);
             return { markStats: computeMarkStats(marksList) };
           });
           ctx.scheduleDebouncedPrimarySync();
@@ -4913,6 +5297,14 @@ export function createServer(options = {}) {
               sendJson(req, res, 400, { ok: false, error: '非法续播相对路径' }, hasValidToken);
               return;
             }
+            if (blockedMarkPath('', normRel) || (vaultEnabled && !reqVaultUnlocked && isMatureVaultRelPath('', normRel, curCfg))) {
+              sendJson(req, res, 403, {
+                ok: false,
+                locked: Boolean(vaultEnabled && !reqVaultUnlocked),
+                error: '续播路径命中隐私或未解锁分级规则，禁止写入'
+              }, hasValidToken);
+              return;
+            }
             patch.lastTargetRel = normRel;
           }
         }
@@ -4938,7 +5330,7 @@ export function createServer(options = {}) {
         if(patch.lastPosition&&patch.status==='watching')patch.autoProgress=true;
         const result = await ctx.withDbWrite((db) => {
           const saved = db.upsertUserMark(workKey, patch);
-          const marksList = db.listUserMarks();
+          const marksList = db.listUserMarks().filter(ctx.visibleMark);
           return {
             mark: isEffectiveUserMark(saved) ? saved : null,
             rawMark: saved,
@@ -4958,7 +5350,7 @@ export function createServer(options = {}) {
       return;
     }
 
-    if (req.method === 'POST' && pathname === '/api/marks/clear-history') {
+    if (req.method === 'POST' && (pathname === '/api/marks/clear-history' || pathname === '/api/marks/clear-history/preview')) {
       try {
         const body = await readJsonBody(req, 64 * 1024);
         const scope = String(body.scope || '').trim().toLowerCase();
@@ -4973,6 +5365,45 @@ export function createServer(options = {}) {
             sendJson(req, res, 400, { ok: false, error: 'workKeys 必须为 1~500 项的非空数组' }, hasValidToken);
             return;
           }
+          const curCfg = ctx.readConfigStrict();
+          const vaultEnabled = normalizeMatureVaultConfig(curCfg).enabled;
+          const blockedClearPath = workbenchPathFilter(curCfg);
+          const wbCacheMemo = new Map();
+          const getCachedWorkbenchState = (key) => {
+            if (wbCacheMemo.has(key)) return wbCacheMemo.get(key);
+            const specs = {
+              books: { idx: 'booksIndex', lkp: 'booksLookup', file: 'books-index.json', schema: BOOKS_INDEX_SCHEMA, arr: 'books', build: buildBooksLookup },
+              gallery: { idx: 'galleryIndex', lkp: 'galleryLookup', file: 'gallery-index.json', schema: GALLERY_INDEX_SCHEMA, arr: 'assets', build: buildGalleryLookup },
+              music: { idx: 'musicIndex', lkp: 'musicLookup', file: 'music-index.json', schema: MUSIC_INDEX_SCHEMA, arr: 'tracks', build: buildMusicLookup },
+              photos: { idx: 'photosIndex', lkp: 'photosLookup', file: 'photos-index.json', schema: PHOTOS_INDEX_SCHEMA, arr: 'items', build: buildPhotosLookup }
+            };
+            const sp = specs[key];
+            if (!sp) return { index: null, lookup: null };
+            let resState = { index: null, lookup: null };
+            if (ctx[sp.idx] && ctx[sp.lkp] && currentWorkbenchIndex(key, ctx[sp.idx], curCfg)) {
+              resState = { index: ctx[sp.idx], lookup: ctx[sp.lkp] };
+            } else {
+              const diskFile = path.join(portalRoot, 'data', sp.file);
+              if (fs.existsSync(diskFile)) {
+                try {
+                  const cached = JSON.parse(fs.readFileSync(diskFile, 'utf8'));
+                  if (
+                    cached &&
+                    cached.schemaVersion === sp.schema &&
+                    Array.isArray(cached[sp.arr]) &&
+                    ['complete', 'partial'].includes(checkWorkbenchCoverage(key, cached, curCfg))
+                  ) {
+                    ctx[sp.idx] = cached;
+                    ctx[sp.lkp] = sp.build(cached);
+                    resState = { index: ctx[sp.idx], lookup: ctx[sp.lkp] };
+                  }
+                } catch {}
+              }
+            }
+            wbCacheMemo.set(key, resState);
+            return resState;
+          };
+
           const cleaned = [];
           for (const rawKey of body.workKeys) {
             const k = typeof rawKey === 'string' ? rawKey.trim() : '';
@@ -4980,9 +5411,57 @@ export function createServer(options = {}) {
               sendJson(req, res, 400, { ok: false, error: 'workKeys 包含非法标识' }, hasValidToken);
               return;
             }
-            if (ctx.strict && !ctx.visibleKeys.has(k)) {
+            if (isPhotoAlbumCoverWorkKey(k)) {
               sendJson(req, res, 403, { ok: false, error: '当前目录无此作品' }, hasValidToken);
               return;
+            }
+            if (isGalleryAssetWorkKey(k)) {
+              const { lookup: gLookup } = getCachedWorkbenchState('gallery');
+              if (!reqVaultUnlocked && gLookup?.matureWorkKeys?.has(k)) {
+                sendJson(req, res, 403, { ok: false, locked: true, error: '分级私密区未解锁，无法清理该作品记录' }, hasValidToken);
+                return;
+              }
+              if (ctx.strict && !ctx.visibleKeys.has(k) && !gLookup?.visibleWorkKeys?.has(k)) {
+                sendJson(req, res, 403, { ok: false, error: '当前目录无此作品' }, hasValidToken);
+                return;
+              }
+            } else if (isBookWorkKey(k)) {
+              const { index: bIndex, lookup: bLookup } = getCachedWorkbenchState('books');
+              const matchedBook = (bIndex?.books || []).find((b) => b && b.workKey === k);
+              if (matchedBook) {
+                if (matchedBook.isMature || blockedClearPath(matchedBook.diskUid, matchedBook.relPath) || isMatureVaultRelPath(matchedBook.diskUid, matchedBook.relPath, curCfg)) {
+                  sendJson(req, res, 403, { ok: false, locked: !reqVaultUnlocked, error: '分级私密文学严格无痕隔离，禁止操作' }, hasValidToken);
+                  return;
+                }
+              } else if (isMatureVaultRelPath('', k.slice('book::'.length), curCfg)) {
+                sendJson(req, res, 403, { ok: false, locked: !reqVaultUnlocked, error: '分级私密文学严格无痕隔离，禁止操作' }, hasValidToken);
+                return;
+              }
+              if (ctx.strict && !ctx.visibleKeys.has(k) && !bLookup?.visibleWorkKeys?.has(k)) {
+                sendJson(req, res, 403, { ok: false, error: '当前目录无此作品' }, hasValidToken);
+                return;
+              }
+            } else if (isMusicTrackWorkKey(k)) {
+              const { lookup: mLookup } = getCachedWorkbenchState('music');
+              if (ctx.strict && !ctx.visibleKeys.has(k) && !mLookup?.visibleWorkKeys?.has(k)) {
+                sendJson(req, res, 403, { ok: false, error: '当前目录无此作品' }, hasValidToken);
+                return;
+              }
+            } else if (isPhotoAssetWorkKey(k)) {
+              const { lookup: pLookup } = getCachedWorkbenchState('photos');
+              if (ctx.strict && !ctx.visibleKeys.has(k) && !pLookup?.visibleWorkKeys?.has(k)) {
+                sendJson(req, res, 403, { ok: false, error: '当前目录无此作品' }, hasValidToken);
+                return;
+              }
+            } else {
+              if (ctx.strict && !ctx.visibleKeys.has(k)) {
+                sendJson(req, res, 403, { ok: false, error: '当前目录无此作品' }, hasValidToken);
+                return;
+              }
+              if (!ctx.strict && vaultEnabled && !reqVaultUnlocked && !ctx.visibleKeys.has(k)) {
+                sendJson(req, res, 403, { ok: false, locked: true, error: '分级私密区未解锁或作品不在公开目录中，禁止清理记录' }, hasValidToken);
+                return;
+              }
             }
             cleaned.push(k);
           }
@@ -4991,8 +5470,24 @@ export function createServer(options = {}) {
           targetKeys = Array.from(ctx.visibleKeys);
         }
 
+        // 单独的预览地址让旧版服务直接拒绝，避免把预览当作清理。
+        const range = body.workKeys != null ? 'selection' : ctx.strict ? 'visible' : 'library';
+        if (pathname.endsWith('/preview')) {
+          const plan = ctx.withDbRead(db => db.planTrackingHistory({ scope, workKeys: targetKeys }));
+          if (!plan) {
+            sendJson(req, res, 503, { ok: false, error: '当前无法读取历史记录' }, hasValidToken);
+            return;
+          }
+          sendJson(req, res, 200, {
+            ok: true, scope, range, revision: plan.revision,
+            affectedCount: plan.updates.length,
+            recentCount: plan.updates.filter(u => u.patch.openCount !== undefined).length,
+            watchingCount: plan.updates.filter(u => u.patch.status !== undefined).length
+          }, hasValidToken);
+          return;
+        }
         const result = await ctx.withDbWrite((db) => {
-          const cleared = db.clearTrackingHistory({ scope, workKeys: targetKeys });
+          const cleared = db.clearTrackingHistory({ scope, workKeys: targetKeys, expectedRevision: body.expectedRevision });
           const visibleList = db.listUserMarks().filter(ctx.visibleMark);
           return {
             ...cleared,
@@ -5006,6 +5501,7 @@ export function createServer(options = {}) {
         sendJson(req, res, 200, {
           ok: true,
           scope: result.scope,
+          range,
           affectedCount: result.affectedCount,
           clearedWorkKeys: result.clearedWorkKeys,
           marks: result.marks,
@@ -5076,6 +5572,7 @@ export function createServer(options = {}) {
       }
 
       if(ctx.isRescanning||isRescanning){sendJson(req,res,409,{ok:false,error:'正在刷新'});return;}
+      const stages = newRefreshStages();
       ctx.isRescanning = true;
       if (ctx.isDefaultRoot) isRescanning = true;
       try {
@@ -5169,41 +5666,12 @@ export function createServer(options = {}) {
         if (ctx.idlePublishTimer) { clearTimeout(ctx.idlePublishTimer); ctx.idlePublishTimer = null; }
         ctx.setRescanStage('waiting');
         await ctx.dbWriteQueue;
-        ctx.setRescanStage('scanning');
-        await ctx.runScan({ fullMode: false });
-        ctx.setRescanStage('publishing');
-        await ctx.runBuild();
-        ctx.reloadWhitelist();
-        try {
-          await ctx.ensureGalleryIndex({ refresh: true, full: false });
-        } catch {
-          ctx.galleryIndex = null;
-          ctx.galleryLookup = null;
-        }
-        try {
-          await ctx.ensurePhotosIndex({ refresh: true, full: false });
-        } catch {
-          ctx.photosIndex = null;
-          ctx.photosLookup = null;
-        }
-        try {
-          await ctx.ensureMusicIndex({ refresh: true, full: false });
-        } catch {
-          ctx.musicIndex = null;
-          ctx.musicLookup = null;
-        }
-        try {
-          ctx.booksMatureCache = { data: null, builtAtMs: 0 };
-          await ctx.ensureBooksIndex({ refresh: true, full: false });
-        } catch {
-          ctx.booksIndex = null;
-          ctx.booksLookup = null;
-        }
-        ctx.setRescanStage('syncing');
-        const primarySync = await ctx.runImmediatePrimarySync({ publishMode: 'full', waitIfBusy: true });
+        const primarySync=await ctx.refreshAllIndexes(false,stages);
+        const refresh=finishRefresh(stages,primarySync,ctx.strict);
 
         sendJson(req, res, 200, {
           ok: true,
+          refresh,
           disk: {
             diskUid: identity.diskUid,
             displayCode: candidate.driveLetter || identity.diskUid,
@@ -5222,7 +5690,7 @@ export function createServer(options = {}) {
           primarySync
         }, hasValidToken);
       } catch (err) {
-        sendJson(req, res, 500, { ok: false, error: err.message }, hasValidToken);
+        sendJson(req, res, 500, { ok: false, refreshed: false, outcome: 'failed', stages, error: err.message }, hasValidToken);
       } finally {
         ctx.setRescanStage('');
         ctx.isRescanning = false;
@@ -5243,6 +5711,11 @@ export function createServer(options = {}) {
         'Connection': 'keep-alive'
       });
       res.write('data: {"connected":true}\n\n');
+      const launchId=urlObj.searchParams.get('launch');
+      if (launchId && /^[0-9a-f-]{36}$/i.test(launchId)) {
+        if (recentLaunches.size>=64) recentLaunches.delete(recentLaunches.keys().next().value);
+        recentLaunches.set(launchId,Date.now());
+      }
       activeSessions++;
       everHadSession = true;
       cancelScheduledShutdown();
@@ -5394,6 +5867,7 @@ export function createServer(options = {}) {
         }
       }catch{sendJson(req,res,400,{ok:false,error:'刷新参数有误'});return;}
       if(ctx.isRescanning||isRescanning){sendJson(req,res,409,{ok:false,error:'已有任务正在运行'});return;}
+      let stages=newRefreshStages();
       ctx.isRescanning = true;
       if (ctx.isDefaultRoot) isRescanning = true;
       try {
@@ -5401,71 +5875,10 @@ export function createServer(options = {}) {
         if (ctx.idlePublishTimer) { clearTimeout(ctx.idlePublishTimer); ctx.idlePublishTimer = null; }
         ctx.setRescanStage('waiting');
         await ctx.dbWriteQueue;
-        ctx.setRescanStage('scanning');
-        await ctx.runScan({ fullMode: mode === 'full' });
-        ctx.setRescanStage('publishing');
-        await ctx.runBuild();
-        ctx.reloadWhitelist();
-        try {
-          await ctx.ensureGalleryIndex({ refresh: true, full: mode === 'full' });
-        } catch {
-          ctx.galleryIndex = null;
-          ctx.galleryLookup = null;
-        }
-        try {
-          await ctx.ensurePhotosIndex({ refresh: true, full: mode === 'full' });
-        } catch {
-          ctx.photosIndex = null;
-          ctx.photosLookup = null;
-        }
-        try {
-          await ctx.ensureMusicIndex({ refresh: true, full: mode === 'full' });
-        } catch {
-          ctx.musicIndex = null;
-          ctx.musicLookup = null;
-        }
-        try {
-          ctx.booksMatureCache = { data: null, builtAtMs: 0 };
-          await ctx.ensureBooksIndex({ refresh: true, full: mode === 'full' });
-        } catch {
-          ctx.booksIndex = null;
-          ctx.booksLookup = null;
-        }
-        ctx.setRescanStage('syncing');
-        let primarySync = await ctx.runImmediatePrimarySync({ publishMode: 'full', waitIfBusy: true });
+        let primarySync=await ctx.refreshAllIndexes(mode==='full',stages);
         if (!primarySync.error && primarySync.configSyncDir === 'peer-to-local' && Array.isArray(primarySync.rescanRequiredDisks) && primarySync.rescanRequiredDisks.length > 0) {
-          ctx.setRescanStage('scanning');
-          await ctx.runScan({ fullMode: mode === 'full' });
-          ctx.setRescanStage('publishing');
-          await ctx.runBuild();
-          ctx.reloadWhitelist();
-          try {
-            await ctx.ensureGalleryIndex({ refresh: true, full: mode === 'full' });
-          } catch {
-            ctx.galleryIndex = null;
-            ctx.galleryLookup = null;
-          }
-          try {
-            await ctx.ensurePhotosIndex({ refresh: true, full: mode === 'full' });
-          } catch {
-            ctx.photosIndex = null;
-            ctx.photosLookup = null;
-          }
-          try {
-            await ctx.ensureMusicIndex({ refresh: true, full: mode === 'full' });
-          } catch {
-            ctx.musicIndex = null;
-            ctx.musicLookup = null;
-          }
-          try {
-            ctx.booksMatureCache = { data: null, builtAtMs: 0 };
-            await ctx.ensureBooksIndex({ refresh: true, full: mode === 'full' });
-          } catch {
-            ctx.booksIndex = null;
-            ctx.booksLookup = null;
-          }
-          ctx.setRescanStage('syncing');
-          const followSync = await ctx.runImmediatePrimarySync({ publishMode: 'full', waitIfBusy: true });
+          stages=newRefreshStages();
+          const followSync=await ctx.refreshAllIndexes(mode==='full',stages);
           primarySync = {
             ...followSync,
             configSyncDir: primarySync.configSyncDir,
@@ -5476,7 +5889,7 @@ export function createServer(options = {}) {
           ? primarySync.rescanRequiredDisks
           : findPolicyOutdatedDisks(ctx.portalRoot);
         sendJson(req, res, 200, {
-          ok: true,
+          ...finishRefresh(stages,primarySync,ctx.strict,rescanRequiredDisks.length>0),
           mode,
           indexedItems: ctx.itemWhitelist.size,
           generatedAtLocal: ctx.lastGeneratedAtLocal,
@@ -5486,7 +5899,7 @@ export function createServer(options = {}) {
           primarySync
         }, hasValidToken);
       } catch (err) {
-        sendJson(req, res, 500, { ok: false, error: err.message }, hasValidToken);
+        sendJson(req, res, 500, { ok:false, refreshed:false, outcome:'failed', stages, error:err.message }, hasValidToken);
       } finally {
         ctx.setRescanStage('');
         ctx.isRescanning = false;
@@ -5753,7 +6166,7 @@ export function createServer(options = {}) {
             return;
           }
           if (directVolTarget.type === 'dir') {
-            const images = await listSafeDirImages(directVolTarget.realPath, ctx);
+            const images = await listSafeDirImages(directVolTarget.realPath, reqState);
             sendJson(req, res, 200, {
               ok: true,
               mode: 'volume',
@@ -5851,7 +6264,7 @@ export function createServer(options = {}) {
         }
 
         // 分支 2：扫描漫画作品目录下的全部分卷
-        const volumes = await collectMangaVolumes(rootTarget, ctx, { includePageCounts });
+        const volumes = await collectMangaVolumes(rootTarget, reqState, { includePageCounts });
         let savedMark = null;
         if (rootTarget.entry?.workKey) {
           const rawMark = ctx.withDbRead((db) => db.getUserMark(rootTarget.entry.workKey), null);
@@ -5973,7 +6386,7 @@ export function createServer(options = {}) {
           sendJson(req, res, 400, { ok: false, error: '非法页码参数' }, hasValidToken);
           return;
         }
-        const images = await listSafeDirImages(target.realPath, ctx);
+        const images = await listSafeDirImages(target.realPath, reqState);
         if (pageIndex >= images.length) {
           sendJson(req, res, 404, { ok: false, error: `页码越界（共 ${images.length} 页）` }, hasValidToken);
           return;
@@ -5981,7 +6394,7 @@ export function createServer(options = {}) {
         const imgVerified = await resolveAuthorizedTarget({
           rawPath: images[pageIndex].fullPath,
           requireType: 'file',
-          state: ctx
+          state: reqState
         });
         const stat = await fs.promises.stat(imgVerified.realPath);
         setMediaCorsHeaders(req, res, hasValidToken);
@@ -6708,61 +7121,11 @@ export function createServer(options = {}) {
       try {
         const refresh = urlObj.searchParams.get('refresh') === '1' || urlObj.searchParams.get('refresh') === 'true';
         const { index, lookup } = await ctx.ensureGalleryIndex({ refresh });
-        const includeMature = reqVaultUnlocked;
-        const hiddenMatureWorkKeys = new Set();
+        const includeMature = reqVaultUnlocked && ctx.vaultSessions.isUnlocked(reqVaultToken);
+        let hiddenMatureWorkKeys = new Set();
         let galleryView = index;
         if (!includeMature) {
-          const safeAssets = [];
-          for (const a of index.assets || []) {
-            if (a && a.mature) {
-              if (a.workKey) hiddenMatureWorkKeys.add(a.workKey);
-            } else {
-              safeAssets.push(a);
-            }
-          }
-          const safeCollections = (index.artistCollections || []).filter((c) => {
-            if (c && c.mature) {
-              if (c.workKey) hiddenMatureWorkKeys.add(c.workKey);
-              return false;
-            }
-            return true;
-          });
-          const safeArtChannels = (index.artChannels || []).map((ah) => {
-            const safeChs = (ah.channels || []).filter((ch) => !ch.mature);
-            return {
-              ...ah,
-              count: safeChs.reduce((s, ch) => s + Number(ch.count || 0), 0),
-              channels: safeChs
-            };
-          }).filter((ah) => ah.count > 0 || (ah.channels && ah.channels.length > 0));
-          const safeWe = index.wallpaperEngine
-            ? {
-                ...index.wallpaperEngine,
-                matureCount: 0,
-                items: (index.wallpaperEngine.items || []).filter((w) => {
-                  if (w && w.mature) {
-                    if (w.workKey) hiddenMatureWorkKeys.add(w.workKey);
-                    return false;
-                  }
-                  return true;
-                })
-              }
-            : null;
-          if (safeWe) safeWe.totalCount = safeWe.items.length;
-          galleryView = {
-            ...index,
-            stats: {
-              ...(index.stats || {}),
-              totalAssets: safeAssets.length,
-              artistCollectionsCount: safeCollections.length,
-              matureCount: 0,
-              matureLocked: true
-            },
-            artChannels: safeArtChannels,
-            artistCollections: safeCollections,
-            wallpaperEngine: safeWe,
-            assets: safeAssets
-          };
+          ({ galleryView, hiddenMatureWorkKeys } = filterGalleryIndexForLockedView(index));
         }
         const rawMarks = ctx.withDbRead((db) => db.listUserMarks(), []);
         const galleryMarks = {};
@@ -6772,6 +7135,7 @@ export function createServer(options = {}) {
           if (!m || !isGalleryAssetWorkKey(m.workKey)) continue;
           if (!lookup.visibleWorkKeys.has(m.workKey)) continue;
           if (hiddenMatureWorkKeys.has(m.workKey)) continue;
+          if (!includeMature && lookup.matureWorkKeys?.has(m.workKey)) continue;
           const view = extractGalleryMarkView(m);
           if (!isEffectiveGalleryMark(view)) continue;
           galleryMarks[m.workKey] = view;
@@ -6802,12 +7166,12 @@ export function createServer(options = {}) {
         const weId = String(urlObj.searchParams.get('weId') || '').trim();
         const pageParam = urlObj.searchParams.get('page');
 
-        const sendBuffer = (buf, mime, maxAge = 300) => {
+        const sendBuffer = (buf, mime, maxAge = 300, { noStore = false } = {}) => {
           setMediaCorsHeaders(req, res, hasValidToken);
           const headers = {
             'Content-Type': mime || 'application/octet-stream',
             'Content-Length': buf.length,
-            'Cache-Control': `private, max-age=${maxAge}`,
+            'Cache-Control': noStore ? 'private, no-store' : `private, max-age=${maxAge}`,
             'Cross-Origin-Resource-Policy': 'same-origin',
             'X-Content-Type-Options': 'nosniff'
           };
@@ -6816,14 +7180,14 @@ export function createServer(options = {}) {
           res.end(buf);
         };
 
-        const sendFile = async (filePath, mime, maxAge = 300) => {
+        const sendFile = async (filePath, mime, maxAge = 300, { noStore = false } = {}) => {
           const st = await fs.promises.stat(filePath);
           if (!st.isFile()) throw Object.assign(new Error('文件不存在'), { statusCode: 404 });
           setMediaCorsHeaders(req, res, hasValidToken);
           const headers = {
             'Content-Type': mime || 'application/octet-stream',
             'Content-Length': st.size,
-            'Cache-Control': `private, max-age=${maxAge}`,
+            'Cache-Control': noStore ? 'private, no-store' : `private, max-age=${maxAge}`,
             'Cross-Origin-Resource-Policy': 'same-origin',
             'X-Content-Type-Options': 'nosniff'
           };
@@ -6839,13 +7203,19 @@ export function createServer(options = {}) {
             sendJson(req, res, 404, { ok: false, error: '该动态壁纸暂无预览封面' }, hasValidToken);
             return;
           }
-          if (weItem.mature && !reqVaultUnlocked) {
+          const isMatureWe = Boolean(weItem.mature);
+          if (isMatureWe && !reqVaultUnlocked) {
             sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画廊内容已锁定，请先输入密码解锁' }, hasValidToken);
             return;
           }
           const { realPath } = await ctx.resolveGalleryRealFile(weItem.diskUid, weItem.previewRelPath);
           const ext = String(weItem.previewExt || path.extname(realPath)).toLowerCase();
           const mime = GALLERY_MIME_MAP[ext] || IMAGE_MIME_MAP[ext] || 'image/jpeg';
+          // 限制级资产严格零缩略图写盘、统一 private, no-store 直出
+          if (isMatureWe) {
+            await sendFile(realPath, mime, 0, { noStore: true });
+            return;
+          }
           if (!isThumb) {
             await sendFile(realPath, mime, 600);
             return;
@@ -6880,19 +7250,31 @@ export function createServer(options = {}) {
             sendJson(req, res, 404, { ok: false, error: '未找到可流式浏览的画师画集' }, hasValidToken);
             return;
           }
-          if (col.mature && !reqVaultUnlocked) {
-            sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
-            return;
-          }
           const pageIndex = Number(pageParam);
           if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= col.pageCount) {
+            if (col.mature && !reqVaultUnlocked) {
+              sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
+              return;
+            }
             sendJson(req, res, 400, { ok: false, error: '画集页码越界' }, hasValidToken);
             return;
           }
-          const { realPath } = await ctx.resolveGalleryRealFile(col.diskUid, col.relPath);
           const pageMeta = col.pages[pageIndex];
+          const isPageMature = Boolean(col.mature) || Boolean(pageMeta?.mature) || /福利向|mature|nsfw/i.test(String(pageMeta?.entryName || pageMeta?.folder || ''));
+          if (isPageMature && !reqVaultUnlocked) {
+            sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
+            return;
+          }
+          const { realPath } = await ctx.resolveGalleryRealFile(col.diskUid, col.relPath);
           const ext = path.extname(pageMeta?.entryName || '.jpg').toLowerCase();
           const mime = GALLERY_MIME_MAP[ext] || IMAGE_MIME_MAP[ext] || 'image/jpeg';
+
+          // 限制级画集页面严禁写盘缩略图，仅内存读取并以 private, no-store 响应
+          if (isPageMature) {
+            const pageData = await readZipPageBuffer(realPath, pageIndex, { maxPageBytes: ctx.zipMaxPageBytes });
+            sendBuffer(pageData.buffer, pageData.mimeType || mime, 0, { noStore: true });
+            return;
+          }
 
           if (isThumb) {
             const cacheKey = crypto.createHash('sha1').update(`${col.id}|${col.mtimeMs}|${col.sizeBytes}|p${pageIndex}`).digest('hex').slice(0, 20);
@@ -6934,13 +7316,20 @@ export function createServer(options = {}) {
           sendJson(req, res, 404, { ok: false, error: '画廊图片不存在或尚未索引' }, hasValidToken);
           return;
         }
-        if (asset.mature && !reqVaultUnlocked) {
+        const isMatureAsset = Boolean(asset.mature);
+        if (isMatureAsset && !reqVaultUnlocked) {
           sendJson(req, res, 403, { ok: false, locked: true, error: '限制级图片已锁定，请先输入密码解锁' }, hasValidToken);
           return;
         }
         const { realPath } = await ctx.resolveGalleryRealFile(asset.diskUid, asset.relPath);
         const ext = String(asset.ext || path.extname(realPath)).toLowerCase();
         const mime = GALLERY_MIME_MAP[ext] || IMAGE_MIME_MAP[ext] || 'image/jpeg';
+
+        // 限制级单图与缩略图严禁写盘 data/gallery-thumbs/，统一按需直出且 private, no-store
+        if (isMatureAsset) {
+          await sendFile(realPath, mime, 0, { noStore: true });
+          return;
+        }
 
         if (!isThumb) {
           await sendFile(realPath, mime, 600);
@@ -7041,7 +7430,7 @@ export function createServer(options = {}) {
         const headers = {
           'Content-Type': mime,
           'Content-Length': st.size,
-          'Cache-Control': 'private, max-age=300',
+          'Cache-Control': weItem.mature ? 'private, no-store' : 'private, max-age=300',
           'Cross-Origin-Resource-Policy': 'cross-origin',
           'X-Content-Type-Options': 'nosniff',
           'Referrer-Policy': 'no-referrer',
@@ -7089,7 +7478,7 @@ export function createServer(options = {}) {
         await streamAuthorizedFileWithRange(req, res, {
           realPath,
           mime,
-          cacheControl: 'private, max-age=600',
+          cacheControl: weItem.mature ? 'private, no-store' : 'private, max-age=600',
           allowNullOrigin: hasValidToken
         });
       } catch (err) {
@@ -7147,7 +7536,7 @@ export function createServer(options = {}) {
         }
         const curCfg = ctx.readConfigStrict();
         const mounts = ctx.getGalleryMountMap();
-        const outputAbs = resolveGalleryDiskPath(weItem.diskUid, previewRel, curCfg, mounts.size > 0 ? mounts : null);
+        const outputAbs = resolveGalleryDiskPath(weItem.diskUid, previewRel, curCfg, mounts);
         if (!outputAbs) {
           sendJson(req, res, 404, { ok: false, error: '目标硬盘未连接，无法保存实景预览视频' }, hasValidToken);
           return;
@@ -7234,6 +7623,10 @@ export function createServer(options = {}) {
           return;
         }
         const { lookup } = await ctx.ensureGalleryIndex({ refresh: false });
+        if (!reqVaultUnlocked && lookup.matureWorkKeys?.has(workKey)) {
+          sendJson(req, res, 403, { ok: false, locked: true, error: '分级私密区未解锁，无法访问该作品标注' }, hasValidToken);
+          return;
+        }
         if (!lookup.visibleWorkKeys.has(workKey)) {
           sendJson(req, res, 403, { ok: false, error: '当前画廊目录无此图片资产' }, hasValidToken);
           return;
@@ -7241,26 +7634,8 @@ export function createServer(options = {}) {
 
         const savedView = await ctx.withDbWrite((db) => {
           const existing = db.getUserMark(workKey);
-          const curView = extractGalleryMarkView(existing);
-          const nextStarred = body.starred !== undefined ? Boolean(body.starred) : curView.starred;
-          const nextTags = body.tags !== undefined ? normalizeGalleryTags(body.tags) : curView.tags;
-          const nextNote = body.note !== undefined ? String(body.note ?? '').slice(0, 4000) : curView.note;
-          const titleSnapshot = typeof body.titleSnapshot === 'string' && body.titleSnapshot.trim()
-            ? body.titleSnapshot.trim().slice(0, 260)
-            : (existing?.titleSnapshot || '');
-
-          if (!nextStarred && nextTags.length === 0 && !nextNote.trim()) {
-            db.clearUserMark(workKey);
-            return null;
-          }
-          const saved = db.upsertUserMark(workKey, {
-            categoryId: 'gallery_asset',
-            titleSnapshot,
-            starred: nextStarred,
-            note: nextNote,
-            lastPosition: nextTags.length > 0 ? { galleryTags: nextTags } : null
-          });
-          return extractGalleryMarkView(saved);
+          const title = typeof body.titleSnapshot === 'string' ? body.titleSnapshot.trim().slice(0, 260) : '';
+          return saveAssetPatch(db, workKey, 'gallery_asset', title, body, existing);
         });
 
         ctx.scheduleDebouncedPrimarySync();
@@ -7302,7 +7677,7 @@ export function createServer(options = {}) {
                   wk = lookup.workKeyByRelKey.get(normKey.toLowerCase()) || '';
                 }
               }
-              if (!wk || !isGalleryAssetWorkKey(wk) || !lookup.visibleWorkKeys.has(wk)) {
+              if (!wk || !isGalleryAssetWorkKey(wk) || !lookup.visibleWorkKeys.has(wk) || (!reqVaultUnlocked && lookup.matureWorkKeys?.has(wk))) {
                 skipped++;
                 continue;
               }
@@ -7312,21 +7687,9 @@ export function createServer(options = {}) {
               const nextTags = mergeTags
                 ? normalizeGalleryTags([...cur.tags, ...incomingTags])
                 : incomingTags;
-              const nextStarred = entry.starred !== undefined ? Boolean(entry.starred) : cur.starred;
-              const nextNote = entry.note !== undefined ? String(entry.note ?? '').slice(0, 4000) : cur.note;
-              if (!nextStarred && nextTags.length === 0 && !nextNote.trim()) {
-                db.clearUserMark(wk);
-                updatedMarks[wk] = null;
-              } else {
-                const saved = db.upsertUserMark(wk, {
-                  categoryId: 'gallery_asset',
-                  titleSnapshot: existing?.titleSnapshot || String(entry.title || '').slice(0, 260),
-                  starred: nextStarred,
-                  note: nextNote,
-                  lastPosition: nextTags.length > 0 ? { galleryTags: nextTags } : null
-                });
-                updatedMarks[wk] = extractGalleryMarkView(saved);
-              }
+              updatedMarks[wk] = saveAssetPatch(db, wk, 'gallery_asset',
+                existing?.titleSnapshot || String(entry.title || '').slice(0, 260),
+                { starred: entry.starred, note: entry.note, tags: entry.tags === undefined ? undefined : nextTags }, existing);
               matched++;
             }
           });
@@ -7344,7 +7707,7 @@ export function createServer(options = {}) {
           await ctx.withDbWrite((db) => {
             for (const it of items) {
               const wk = typeof it === 'string' ? it.trim() : String(it?.workKey || '').trim();
-              if (!wk || !isGalleryAssetWorkKey(wk) || !lookup.visibleWorkKeys.has(wk)) {
+              if (!wk || !isGalleryAssetWorkKey(wk) || !lookup.visibleWorkKeys.has(wk) || (!reqVaultUnlocked && lookup.matureWorkKeys?.has(wk))) {
                 skipped++;
                 continue;
               }
@@ -7352,24 +7715,11 @@ export function createServer(options = {}) {
               const cur = extractGalleryMarkView(existing);
               const filtered = cur.tags.filter((t) => !removeLower.has(t.toLowerCase()));
               const nextTags = normalizeGalleryTags([...filtered, ...addTags]);
-              const nextStarred = hasStarOverride ? starVal : cur.starred;
-              const titleSnapshot = (typeof it === 'object' && it?.titleSnapshot)
-                ? String(it.titleSnapshot).slice(0, 260)
-                : (existing?.titleSnapshot || '');
-
-              if (!nextStarred && nextTags.length === 0 && !cur.note.trim()) {
-                db.clearUserMark(wk);
-                updatedMarks[wk] = null;
-              } else {
-                const saved = db.upsertUserMark(wk, {
-                  categoryId: 'gallery_asset',
-                  titleSnapshot,
-                  starred: nextStarred,
-                  note: cur.note,
-                  lastPosition: nextTags.length > 0 ? { galleryTags: nextTags } : null
-                });
-                updatedMarks[wk] = extractGalleryMarkView(saved);
-              }
+              const title = typeof it === 'object' && it?.titleSnapshot ? String(it.titleSnapshot).slice(0, 260) : '';
+              updatedMarks[wk] = saveAssetPatch(db, wk, 'gallery_asset', title, {
+                starred: hasStarOverride ? starVal : undefined,
+                tags: addTags.length || removeLower.size ? nextTags : undefined
+              }, existing);
               matched++;
             }
           });
@@ -7733,35 +8083,8 @@ export function createServer(options = {}) {
 
         const savedView = await ctx.withDbWrite((db) => {
           const existing = db.getUserMark(workKey);
-          const curView = extractMusicMarkView(existing);
-          const nextStarred = body.starred !== undefined ? Boolean(body.starred) : curView.starred;
-          let nextRating = curView.rating;
-          if (body.rating !== undefined) {
-            if (body.rating === null || body.rating === '') nextRating = null;
-            else {
-              const nr = Number(body.rating);
-              nextRating = (Number.isFinite(nr) && nr >= 1 && nr <= 5) ? Math.round(nr) : null;
-            }
-          }
-          const nextTags = body.tags !== undefined ? normalizeMusicTags(body.tags) : curView.tags;
-          const nextNote = body.note !== undefined ? String(body.note ?? '').slice(0, 4000) : curView.note;
-          const titleSnapshot = typeof body.titleSnapshot === 'string' && body.titleSnapshot.trim()
-            ? body.titleSnapshot.trim().slice(0, 260)
-            : (existing?.titleSnapshot || '');
-
-          if (!nextStarred && nextRating == null && nextTags.length === 0 && !nextNote.trim()) {
-            db.clearUserMark(workKey);
-            return null;
-          }
-          const saved = db.upsertUserMark(workKey, {
-            categoryId: 'music_track',
-            titleSnapshot,
-            starred: nextStarred,
-            rating: nextRating,
-            note: nextNote,
-            lastPosition: nextTags.length > 0 ? { galleryTags: nextTags } : null
-          });
-          return extractMusicMarkView(saved);
+          const title = typeof body.titleSnapshot === 'string' ? body.titleSnapshot.trim().slice(0, 260) : '';
+          return saveAssetPatch(db, workKey, 'music_track', title, body, existing);
         });
 
         ctx.scheduleDebouncedPrimarySync();
@@ -8331,26 +8654,8 @@ export function createServer(options = {}) {
 
         const savedView = await ctx.withDbWrite((db) => {
           const existing = db.getUserMark(workKey);
-          const curView = extractGalleryMarkView(existing);
-          const nextStarred = body.starred !== undefined ? Boolean(body.starred) : curView.starred;
-          const nextTags = body.tags !== undefined ? normalizeGalleryTags(body.tags) : curView.tags;
-          const nextNote = body.note !== undefined ? String(body.note ?? '').slice(0, 4000) : curView.note;
-          const titleSnapshot = typeof body.titleSnapshot === 'string' && body.titleSnapshot.trim()
-            ? body.titleSnapshot.trim().slice(0, 260)
-            : (existing?.titleSnapshot || '');
-
-          if (!nextStarred && nextTags.length === 0 && !nextNote.trim()) {
-            db.clearUserMark(workKey);
-            return null;
-          }
-          const saved = db.upsertUserMark(workKey, {
-            categoryId: 'photo_asset',
-            titleSnapshot,
-            starred: nextStarred,
-            note: nextNote,
-            lastPosition: nextTags.length > 0 ? { galleryTags: nextTags } : null
-          });
-          return extractGalleryMarkView(saved);
+          const title = typeof body.titleSnapshot === 'string' ? body.titleSnapshot.trim().slice(0, 260) : '';
+          return saveAssetPatch(db, workKey, 'photo_asset', title, body, existing);
         });
 
         ctx.scheduleDebouncedPrimarySync();
@@ -8508,16 +8813,22 @@ export function createServer(options = {}) {
     // =========================================================================
 
     const getMatureBooksMemoryCatalog = async (forceRefresh = false) => {
+      if (!ctx.vaultSessions.isUnlocked(reqVaultToken)) throw Object.assign(new Error('分级区已上锁。'),{statusCode:403});
       const now = Date.now();
-      if (!forceRefresh && ctx.booksMatureCache.data && (now - ctx.booksMatureCache.builtAtMs) < 10000) {
+      const currentPolicy = policyKey(ctx.readConfigStrict());
+      if (!forceRefresh && ctx.booksMatureCache.policy === currentPolicy && ctx.booksMatureCache.data && (now - ctx.booksMatureCache.builtAtMs) < 10000) {
         return ctx.booksMatureCache.data;
       }
+      const mounts = ctx.getGalleryMountMap({ refresh: true });
       const built = await buildMatureBooksCatalog({
         config: ctx.readConfig(),
         disks: ctx.liveDisks || [],
-        mounts: ctx.getGalleryMountMap()
+        mounts
       });
-      ctx.booksMatureCache = { data: built, builtAtMs: now };
+      if (!ctx.vaultSessions.isUnlocked(reqVaultToken) || currentPolicy !== policyKey(ctx.readConfigStrict())) {
+        throw Object.assign(new Error('分级访问状态已变化，请刷新。'),{statusCode:403});
+      }
+      ctx.booksMatureCache = { policy:currentPolicy, data:built, builtAtMs:now };
       return built;
     };
 
@@ -8527,12 +8838,12 @@ export function createServer(options = {}) {
       const { lookup } = await ctx.ensureBooksIndex({ refresh: false });
       const pubHit = lookup.bookById.get(id);
       if (pubHit) return { book: pubHit, lockedMature: false };
+      if (!ctx.vaultSessions.isUnlocked(reqVaultToken)) {
+        return { book:null, lockedMature:normalizeMatureVaultConfig(ctx.readConfigStrict()).enabled };
+      }
       const mCat = await getMatureBooksMemoryCatalog(false);
       const matureHit = mCat.bookById.get(id);
       if (matureHit) {
-        if (!reqVaultUnlocked) {
-          return { book: null, lockedMature: true };
-        }
         return { book: matureHit, lockedMature: false };
       }
       return { book: null, lockedMature: false };
@@ -8541,7 +8852,27 @@ export function createServer(options = {}) {
     if (req.method === 'GET' && pathname === '/api/books/index') {
       try {
         const refresh = urlObj.searchParams.get('refresh') === '1' || urlObj.searchParams.get('refresh') === 'true';
-        const { index, lookup } = await ctx.ensureBooksIndex({ refresh });
+        let { index, lookup } = await ctx.ensureBooksIndex({ refresh, allowDamagedMetadata: true });
+        let metadataWarning = index?.metadataWarning
+          ? `${index.metadataWarning} 当前已降级只读展示基础书架，请修复后刷新。`
+          : '';
+        if (!refresh) {
+          // 常驻服务可能仍缓存着同步前的书架或上次降级态。只在请求书架时核对，不增加翻页成本。
+          try {
+            const store = readBookMetadataStore(ctx.portalRoot, ctx.readConfigStrict());
+            if (index?.metadataWarning || store.revision !== (index.metadataRevision || '')) {
+              ({ index, lookup } = await ctx.ensureBooksIndex({ refresh: true, allowDamagedMetadata: true }));
+              metadataWarning = index?.metadataWarning
+                ? `${index.metadataWarning} 当前已降级只读展示基础书架，请修复后刷新。`
+                : '';
+            }
+          } catch (err) {
+            if (!['BOOK_METADATA_INVALID', 'BOOK_METADATA_IO', 'BOOK_METADATA_MISSING', 'BOOK_METADATA_VERSION'].includes(err.code)) throw err;
+            metadataWarning = index?.metadataWarning
+              ? `${err.message} 当前已降级只读展示基础书架，请修复后刷新。`
+              : `${err.message} 当前显示上次的书架。`;
+          }
+        }
         const rawMarks = ctx.withDbRead((db) => db.listUserMarks(), []);
         const bookMarks = {};
         for (const m of rawMarks) {
@@ -8573,6 +8904,7 @@ export function createServer(options = {}) {
         sendJson(req, res, 200, {
           ok: true,
           books: responseBooks,
+          ...(metadataWarning ? { metadataWarning } : {}),
           marks: bookMarks,
           vaultUnlocked: reqVaultUnlocked
         }, hasValidToken);
@@ -8585,8 +8917,12 @@ export function createServer(options = {}) {
     if (req.method === 'GET' && pathname === '/api/books/fonts') {
       try {
         const refresh = urlObj.searchParams.get('refresh') === '1' || urlObj.searchParams.get('refresh') === 'true';
-        const { fonts } = await ctx.ensureBooksFonts({ refresh });
-        sendJson(req, res, 200, { ok: true, fonts }, hasValidToken);
+        const { fonts, metadataWarning } = await ctx.ensureBooksFonts({ refresh, allowDamagedMetadata: true });
+        sendJson(req, res, 200, {
+          ok: true,
+          fonts,
+          ...(metadataWarning ? { metadataWarning: `${metadataWarning} 当前已降级只读返回字体列表，请修复后刷新。` } : {})
+        }, hasValidToken);
       } catch (err) {
         sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidToken);
       }
@@ -8971,6 +9307,7 @@ export function createServer(options = {}) {
         let workKey = typeof body.workKey === 'string' ? body.workKey.trim() : '';
 
         // 严格分级隔离：禁止对任何分级文学（无论解锁与否）保存任何数据库记录
+        let resolvedBook = null;
         if (bookId) {
           const { book, lockedMature } = await resolveBookByIdWithVaultCheck(bookId);
           if (lockedMature || (book && book.isMature)) {
@@ -8981,6 +9318,7 @@ export function createServer(options = {}) {
             }, hasValidToken);
             return;
           }
+          resolvedBook = book;
           if (book && !workKey) workKey = book.workKey;
         }
 
@@ -8989,13 +9327,29 @@ export function createServer(options = {}) {
           return;
         }
 
-        const relKeyPart = workKey.slice('book::'.length);
-        if (isMatureVaultPath(relKeyPart, ctx.readConfig(), ctx.liveDisks)) {
-          sendJson(req, res, 403, { ok: false, error: '分级私密文学严格无痕隔离，禁止写库' }, hasValidToken);
-          return;
+        const curCfg = ctx.readConfigStrict();
+        const { index: booksIdx, lookup } = await ctx.ensureBooksIndex({ refresh: false, allowDamagedMetadata: true });
+        const targetBook = (resolvedBook && resolvedBook.workKey === workKey)
+          ? resolvedBook
+          : (booksIdx?.books || []).find((b) => b && b.workKey === workKey);
+        const blockedBookPath = workbenchPathFilter(curCfg);
+        if (targetBook) {
+          if (
+            targetBook.isMature ||
+            blockedBookPath(targetBook.diskUid, targetBook.relPath) ||
+            isMatureVaultRelPath(targetBook.diskUid, targetBook.relPath, curCfg)
+          ) {
+            sendJson(req, res, 403, { ok: false, error: '分级私密文学严格无痕隔离，禁止写库' }, hasValidToken);
+            return;
+          }
+        } else {
+          const relKeyPart = workKey.slice('book::'.length);
+          if (isMatureVaultRelPath('', relKeyPart, curCfg) || isMatureVaultPath(relKeyPart, curCfg, ctx.liveDisks)) {
+            sendJson(req, res, 403, { ok: false, error: '分级私密文学严格无痕隔离，禁止写库' }, hasValidToken);
+            return;
+          }
         }
 
-        const { lookup } = await ctx.ensureBooksIndex({ refresh: false });
         if (!lookup.visibleWorkKeys.has(workKey)) {
           sendJson(req, res, 403, { ok: false, error: '目标书籍不在公开文学索引中，禁止写库' }, hasValidToken);
           return;
@@ -9003,74 +9357,60 @@ export function createServer(options = {}) {
 
         const savedView = await ctx.withDbWrite((db) => {
           const existing = db.getUserMark(workKey);
-          const curView = extractBookMarkView(existing);
-
-          const nextStatus = body.status !== undefined
-            ? (VALID_MARK_STATUSES.has(String(body.status).toLowerCase()) ? String(body.status).toLowerCase() : curView.status)
-            : curView.status;
-          const nextStarred = body.starred !== undefined ? Boolean(body.starred) : curView.starred;
-          let nextRating = curView.rating;
+          const patch = { categoryId: 'literature_book' };
+          if (typeof body.titleSnapshot === 'string' && body.titleSnapshot.trim()) {
+            patch.titleSnapshot = body.titleSnapshot.trim().slice(0, 260);
+          }
+          if (body.status !== undefined) {
+            const status = String(body.status).toLowerCase();
+            if (VALID_MARK_STATUSES.has(status)) patch.status = status;
+          }
+          if (body.starred !== undefined) patch.starred = Boolean(body.starred);
           if (body.rating !== undefined) {
-            if (body.rating === null || body.rating === '') nextRating = null;
-            else {
-              const nr = Number(body.rating);
-              nextRating = (Number.isFinite(nr) && nr >= 1 && nr <= 5) ? Math.round(nr) : null;
+            const n = Number(body.rating);
+            patch.rating = Number.isFinite(n) && n >= 1 && n <= 5 ? Math.round(n) : null;
+          }
+          if (body.note !== undefined) patch.note = String(body.note ?? '').slice(0, 4000);
+          const incoming = body.lastPosition && typeof body.lastPosition === 'object' && !Array.isArray(body.lastPosition)
+            ? body.lastPosition : null;
+          if (incoming || body.tags !== undefined || body.bookmarks !== undefined) {
+            // 从原记录合并，避免用界面投影重建未提交的书签、标签和编码偏好。
+            const pos = { ...existing?.lastPosition };
+            if (incoming) {
+              for (const [k, value] of Object.entries(incoming)) {
+                if (!['tags', 'galleryTags', 'bookmarks', '__proto__'].includes(k)) pos[k] = value;
+              }
+              if (!hasValidBookChapterTotal(pos)) delete pos.totalChapters;
             }
+            if (body.tags !== undefined) {
+              const tags = normalizeGalleryTags(body.tags);
+              delete pos.galleryTags;
+              if (tags.length) pos.tags = tags;
+              else delete pos.tags;
+            }
+            if (body.bookmarks !== undefined) {
+              const bookmarks = normalizeBookmarksList(body.bookmarks);
+              if (bookmarks.length) pos.bookmarks = bookmarks;
+              else delete pos.bookmarks;
+            }
+            patch.lastPosition = Object.keys(pos).length ? pos : null;
           }
-          const nextNote = body.note !== undefined ? String(body.note ?? '').slice(0, 4000) : curView.note;
-          const nextTags = body.tags !== undefined ? normalizeGalleryTags(body.tags) : curView.tags;
-          const nextBookmarks = body.bookmarks !== undefined ? normalizeBookmarksList(body.bookmarks) : curView.bookmarks;
-
-          const curPos = curView.lastPosition && typeof curView.lastPosition === 'object' ? curView.lastPosition : {};
-          const incomingPos = body.lastPosition && typeof body.lastPosition === 'object' ? body.lastPosition : null;
-          const mergedPos = incomingPos ? { ...curPos, ...incomingPos } : (Object.keys(curPos).length > 0 ? { ...curPos } : {});
-          if (nextTags.length > 0) mergedPos.tags = nextTags;
-          else delete mergedPos.tags;
-          if (nextBookmarks.length > 0) mergedPos.bookmarks = nextBookmarks;
-          else delete mergedPos.bookmarks;
-
-          const nextTargetRel = body.lastTargetRel !== undefined
-            ? (body.lastTargetRel ? String(body.lastTargetRel).slice(0, 120) : null)
-            : (incomingPos && Number.isInteger(Number(incomingPos.chapterIndex)) ? String(incomingPos.chapterIndex) : curView.lastTargetRel);
-          const nextTargetLabel = body.lastTargetLabel !== undefined
-            ? (body.lastTargetLabel ? String(body.lastTargetLabel).slice(0, 200) : null)
-            : (incomingPos?.chapterTitle ? String(incomingPos.chapterTitle).slice(0, 200) : curView.lastTargetLabel);
-
-          const titleSnapshot = typeof body.titleSnapshot === 'string' && body.titleSnapshot.trim()
-            ? body.titleSnapshot.trim().slice(0, 260)
-            : (existing?.titleSnapshot || '');
-
-          const nextViewCandidate = {
-            status: nextStatus,
-            starred: nextStarred,
-            rating: nextRating,
-            note: nextNote,
-            tags: nextTags,
-            bookmarks: nextBookmarks,
-            lastTargetRel: nextTargetRel,
-            lastPosition: Object.keys(mergedPos).length > 0 ? mergedPos : null,
-            openCount: curView.openCount + (body.touchOpen ? 1 : 0)
-          };
-
-          if (!isEffectiveBookMark(nextViewCandidate)) {
-            db.clearUserMark(workKey);
-            return null;
+          if (body.lastTargetRel !== undefined) {
+            patch.lastTargetRel = body.lastTargetRel ? String(body.lastTargetRel).slice(0, 120) : null;
+          } else if (incoming && Number.isInteger(Number(incoming.chapterIndex))) {
+            patch.lastTargetRel = String(incoming.chapterIndex);
           }
-
-          const saved = db.upsertUserMark(workKey, {
-            categoryId: 'literature_book',
-            titleSnapshot,
-            status: nextStatus,
-            starred: nextStarred,
-            rating: nextRating,
-            note: nextNote,
-            lastTargetRel: nextTargetRel,
-            lastTargetLabel: nextTargetLabel,
-            lastPosition: Object.keys(mergedPos).length > 0 ? mergedPos : null,
-            openCount: body.touchOpen ? curView.openCount + 1 : curView.openCount,
-            lastOpenedAtMs: body.touchOpen ? Date.now() : curView.lastOpenedAtMs
-          });
-          return extractBookMarkView(saved);
+          if (body.lastTargetLabel !== undefined) {
+            patch.lastTargetLabel = body.lastTargetLabel ? String(body.lastTargetLabel).slice(0, 200) : null;
+          } else if (incoming?.chapterTitle) {
+            patch.lastTargetLabel = String(incoming.chapterTitle).slice(0, 200);
+          }
+          if (body.touchOpen) {
+            patch.openCount = (existing?.openCount || 0) + 1;
+            patch.lastOpenedAtMs = Date.now();
+          }
+          const view = extractBookMarkView(db.upsertUserMark(workKey, patch));
+          return isEffectiveBookMark(view) ? view : null;
         });
 
         ctx.scheduleDebouncedPrimarySync();
@@ -9208,13 +9548,16 @@ export function createServer(options = {}) {
           return;
         }
 
-        const saved = saveBookCoverToCache(ctx.portalRoot, imgBuf, ctx.config);
-        writeBookMetadataEntry(ctx.portalRoot, book.workKey, {
-          coverHash: saved.hash,
-          coverExt: saved.ext,
-          coverSource,
-          ...(coverUrlSaved ? { coverUrl: coverUrlSaved } : {}),
-          manualLocked: true
+        let saved;
+        writeBookMetadataEntry(ctx.portalRoot, book.workKey, () => {
+          saved = saveBookCoverToCache(ctx.portalRoot, imgBuf, ctx.config);
+          return {
+            coverHash: saved.hash,
+            coverExt: saved.ext,
+            coverSource,
+            ...(coverUrlSaved ? { coverUrl: coverUrlSaved } : {}),
+            manualLocked: true
+          };
         }, { config: ctx.config });
         const { lookup } = await ctx.ensureBooksIndex({ refresh: true });
         const updatedBook = lookup.bookById.get(book.id) || null;
@@ -9271,7 +9614,7 @@ export function createServer(options = {}) {
       const template=fs.readFileSync(path.join(portalRoot,'template/portal.html'),'utf8');
       const favAsset = getPortalFaviconAsset({ portalRoot, primaryPortalDir: ctx.primaryPortalDir || '' });
       const shell=stampPortalFaviconVersion(
-        buildHtml(template,{title:'个人图书馆',indexData:{},introsData:{},thumbsMap:{},meta:{onlineShell:true}}),
+        buildHtml(template,{title:'个人图书馆',indexData:{},introsData:{},thumbsMap:{},meta:{onlineShell:true,appVersion:APP_VERSION,codeId:ctx.bootCodeFingerprint,templateId:hash(template).slice(0,12)}}),
         favAsset?.versionHash || ''
       );
       res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Frame-Options':'DENY','Referrer-Policy':'same-origin','Content-Security-Policy':"frame-ancestors 'none'; base-uri 'none'; object-src 'self' blob:"});
@@ -9381,7 +9724,7 @@ async function main() {
       const released = await waitForPortRelease(baseUrl, UPGRADE_PORT_WAIT_MS);
       if (!released) {
         console.warn('[升级切换提醒] 旧服务释放端口超时，暂保留现有服务。');
-        if (!UPGRADE_RUNNING_ONLY && AUTO_OPEN) openBrowser(baseUrl);
+        if (!UPGRADE_RUNNING_ONLY && AUTO_OPEN) await openBrowser(baseUrl);
         return;
       }
       if (UPGRADE_RUNNING_ONLY) {
@@ -9412,7 +9755,7 @@ async function main() {
       } else {
         console.log(`个人图书馆直开服务已在运行且为最新代码：${baseUrl}`);
       }
-      if (!UPGRADE_RUNNING_ONLY && AUTO_OPEN) openBrowser(baseUrl);
+      if (!UPGRADE_RUNNING_ONLY && AUTO_OPEN) await openBrowser(baseUrl);
       return;
     }
   } else if (UPGRADE_RUNNING_ONLY) {
@@ -9421,14 +9764,28 @@ async function main() {
   }
 
   // 启动时轻量探测主馆藏盘：仅已配对库执行无损双栖合并（绝不锁盘）
+  let programDifference=null;
   if (!PORTABLE_HOME_MODE && startupCheck.mode === 'paired') {
     try {
-      await syncIfPrimaryOnline({ localHomeDir: PORTAL_ROOT, quiet: true });
+      ({programDifference}=await syncIfPrimaryOnline({ localHomeDir: PORTAL_ROOT, quiet: true }));
     } catch (err) {
       console.warn('[双栖启动同步提醒]', err?.message || err);
     }
   }
 
+  const hadLegacyPending = sweepLegacyPublicationArtifacts(PORTAL_ROOT);
+  if (hadLegacyPending) {
+    console.warn('检测到旧版遗留的未完成发布标记，已清理并尝试从数据库补发离线文件。');
+    try {
+      const pubRes = await publishAsyncDetailed(PORTAL_ROOT, { mirror: true, withLock: true });
+      const failedMirrors = (pubRes?.mirrorResults || []).filter((r) => r && !r.ok);
+      if (failedMirrors.length > 0) {
+        console.warn(`[启动补偿发布提醒] 主馆已就绪，${failedMirrors.length} 份外部镜像未同步成功。`);
+      }
+    } catch (err) {
+      console.warn('[启动补偿发布提醒] 补偿发布未完成（不影响在线门户启动）：', err?.message || err);
+    }
+  }
   // 若门户 HTML 尚未生成，先补跑一次扫描/构建
   if (!fs.existsSync(INDEX_PATH)) {
     console.log('未发现索引文件，正在执行首次全馆扫描...');
@@ -9439,14 +9796,14 @@ async function main() {
     await runNodeScript(BUILD_SCRIPT);
   }
 
-  const server = createServer();
+  const server = createServer({programDifference});
 
-  server.on('error', async (err) => {
+  server.on('error', async err => {
     if (err.code === 'EADDRINUSE') {
       const alive = await checkAlreadyRunning(baseUrl);
       if (alive) {
         console.log(`个人图书馆直开服务已在运行：${baseUrl}`);
-        if (!UPGRADE_RUNNING_ONLY && AUTO_OPEN) openBrowser(baseUrl);
+        if (!UPGRADE_RUNNING_ONLY && AUTO_OPEN) await openBrowser(baseUrl);
         process.exit(0);
       }
       console.error(`[错误] 端口 ${PORT} 已被其他程序占用，可在 config.json 修改 server.port。`);
@@ -9456,7 +9813,7 @@ async function main() {
     process.exit(1);
   });
 
-  server.listen(PORT, HOST, () => {
+  server.listen(PORT, HOST, async () => {
     console.log('====================================================');
     console.log('  个人图书馆 · 本地直开服务已启动');
     console.log(`  访问地址：${baseUrl}`);
@@ -9470,7 +9827,7 @@ async function main() {
     setTimeout(() => {
       ensureRevealDaemon().catch(() => {});
     }, 150);
-    if (!UPGRADE_RUNNING_ONLY && AUTO_OPEN) openBrowser(baseUrl);
+    if (!UPGRADE_RUNNING_ONLY && AUTO_OPEN) await openBrowser(baseUrl);
   });
 }
 

@@ -15,7 +15,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { resolvePortableFfmpegExe, resolvePortableFfprobeExe } from './runtime-paths.mjs';
 import { normalizeLocalWinPath } from './lib-utils.mjs';
-import { GALLERY_INDEX_SCHEMA, scanGalleryIndex } from './gallery.mjs';
+import { GALLERY_INDEX_SCHEMA, scanGalleryIndex, discoverWorkbenchMounts, resolveGalleryDiskPath } from './gallery.mjs';
+import { resolveDiskPath } from './disk-id.mjs';
+import { checkWorkbenchCoverage } from './guard.mjs';
 
 export const WE_SCENE_PREVIEW_DIR_REL = '0.个人图书馆门户\\data\\we-scene-previews';
 export const WE_SCENE_PREVIEW_NAME_RE = /^we_(?:f_[a-f0-9]{12}|\d{4,16})\.mp4$/i;
@@ -1106,6 +1108,13 @@ export async function captureWallpaperPreview({
 // 独立 CLI：断点批量预录 2K 60fps 实景预览视频（默认优先虚拟副屏后台无感录制）
 // 用法：node scripts/we-capture.mjs --batch [--limit 5] [--only 2025206419] [--duration 10] [--fps 60] [--display auto|virtual|primary] [--keep-display] [--no-refresh-index] [--force] [--dry-run]
 // ============================================================
+export function resolveBatchWallpaperRoot(config, we, mountedDrives = null) {
+  const mounts = discoverWorkbenchMounts(config, mountedDrives);
+  const root = resolveGalleryDiskPath(we?.diskUid, '', config, mounts);
+  if (!root) throw new Error('动态壁纸所在硬盘未连接或身份未确认，请重新挂载后刷新。');
+  return root;
+}
+
 async function runBatchCli(argv) {
   const args = new Map();
   const flags = new Set();
@@ -1127,8 +1136,10 @@ async function runBatchCli(argv) {
   const configPath = path.join(portalRoot, 'config.json');
   const galleryIndexPath = path.join(portalRoot, 'data', 'gallery-index.json');
 
-  let cfg = {};
-  try { cfg = JSON.parse(fs.readFileSync(configPath, 'utf8')); } catch {}
+  const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
+  const refreshGallery = () => scanGalleryIndex({
+    config: cfg, portalRoot, mounts: discoverWorkbenchMounts(cfg), writeToDisk: true
+  });
   const weExe = resolveWallpaperEngineExe(cfg);
   if (!weExe) {
     console.error('[错误] 未找到本机 Wallpaper Engine（wallpaper64.exe）');
@@ -1145,12 +1156,13 @@ async function runBatchCli(argv) {
   }
   const needRescan = !gIndex ||
     gIndex.schemaVersion !== GALLERY_INDEX_SCHEMA ||
+    !['complete','partial'].includes(checkWorkbenchCoverage('gallery',gIndex,cfg)) ||
     !gIndex.wallpaperEngine ||
     !Array.isArray(gIndex.wallpaperEngine.items) ||
     !gIndex.wallpaperEngine.items.some((x) => x && x.projectRelPath);
   if (needRescan) {
     console.log('[提示] 正在同步刷新最新画廊与动态壁纸索引...');
-    gIndex = await scanGalleryIndex({ config: cfg, portalRoot, writeToDisk: true });
+    gIndex = await refreshGallery();
   }
   const we = gIndex?.wallpaperEngine;
   if (!we || !Array.isArray(we.items)) {
@@ -1158,7 +1170,8 @@ async function runBatchCli(argv) {
     process.exit(1);
   }
 
-  const driveRoot = `${String(we.drive || 'F').replace(/[:\\]+$/, '')}:\\`;
+  const driveRoot = resolveBatchWallpaperRoot(cfg, we);
+  const liveRoot = new Map([[we.diskUid, driveRoot]]);
   const durationSec = Number(args.get('duration') || DEFAULT_CAPTURE_OPTIONS.durationSec);
   const fps = Number(args.get('fps') || DEFAULT_CAPTURE_OPTIONS.fps);
   const width = Number(args.get('width') || DEFAULT_CAPTURE_OPTIONS.width);
@@ -1184,12 +1197,14 @@ async function runBatchCli(argv) {
   let alreadyDone = 0;
   for (const it of candidates) {
     const outRel = buildWeScenePreviewRelPath(it.workshopId, it.folderRelPath);
-    const outAbs = path.win32.join(driveRoot, outRel);
+    const outAbs = resolveDiskPath(we.diskUid, outRel, liveRoot);
+    const projAbs = resolveDiskPath(we.diskUid, it.projectRelPath, liveRoot);
+    if (!outAbs || !projAbs) throw new Error('动态壁纸索引路径无效，请刷新画廊。');
     if (!force && fs.existsSync(outAbs) && fs.statSync(outAbs).size > 32 * 1024) {
       alreadyDone++;
       continue;
     }
-    todo.push({ item: it, outRel, outAbs, projAbs: path.win32.join(driveRoot, it.projectRelPath) });
+    todo.push({ item: it, outRel, outAbs, projAbs });
   }
 
   const batchList = limit > 0 ? todo.slice(0, limit) : todo;
@@ -1260,6 +1275,9 @@ async function runBatchCli(argv) {
     for (let i = 0; i < batchList.length; i++) {
       if (aborted) break;
       const entry = batchList[i];
+      if (cfg.libraryId && resolveBatchWallpaperRoot(cfg, we) !== driveRoot) {
+        throw new Error('动态壁纸所在硬盘的挂载位置已变化，请重新刷新。');
+      }
       const tag = `[${i + 1}/${batchList.length}]`;
       console.log(`${tag} 开始录制：${entry.item.title} (${entry.item.workshopId}) ...`);
       try {
@@ -1283,7 +1301,7 @@ async function runBatchCli(argv) {
         console.log(`  ✔ 完成 [${res.displayMode}]: ${res.width}x${res.height}@${res.fps}fps ${res.durationSec}s (${mb} MB, 耗时 ${(res.elapsedMs / 1000).toFixed(1)}s)`);
         if (!noRefreshIndex && okCount % 10 === 0) {
           try {
-            await scanGalleryIndex({ config: cfg, portalRoot, writeToDisk: true });
+            await refreshGallery();
             console.log(`  ↻ 已增量刷新门户画廊索引（累计本次成功 ${okCount} 条）`);
           } catch (e) {
             console.warn(`  ⚠ 增量刷新索引跳过：${e.message}`);
@@ -1301,7 +1319,7 @@ async function runBatchCli(argv) {
 
   if (!noRefreshIndex && okCount > 0) {
     try {
-      await scanGalleryIndex({ config: cfg, portalRoot, writeToDisk: true });
+      await refreshGallery();
       console.log('[同步] 已刷新门户画廊索引（gallery-index.json），打开门户即可直接预览！');
     } catch (e) {
       console.warn(`[提示] 终末刷新索引失败（可稍后在门户点刷新）：${e.message}`);

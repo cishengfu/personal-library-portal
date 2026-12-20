@@ -1051,22 +1051,36 @@ test('音乐实体画册阅读器：首次默认双页不劈宽图、6项偏好�
   assert.deepEqual(Array.from(fresh.computeSpreadIndices(1, 6, fresh.mangaState.layout, fresh.mangaState.coverSingle, new Map())), [1, 2]);
   assert.equal(fresh.store.size, 0, '仅打开画册不应提前写入偏好');
 
-  // 2) 已有漫画偏好（单页、左开、适宽、开拆宽图、栏常驻）：首次打开画册继承方向/适应/隐栏，但保持双页且不劈跨页宽图
-  const inherited = await bootReader({
+  // 2) C02 首次打开或只有部分画册偏好时，漫画设置不参与回退。
+  const comicOnly = {
     'personal-library-manga-layout': 'single',
     'personal-library-manga-read-dir': 'ltr',
+    'personal-library-manga-cover-single': '0',
     'personal-library-manga-split-wide': '1',
     'personal-library-manga-fit': 'width',
     'personal-library-manga-hud-pinned': '1'
+  };
+  const independent = await bootReader(comicOnly);
+  await independent.openMusicBookletReader('alb-1');
+  assert.equal(independent.mangaState.layout, 'double-rtl');
+  assert.equal(independent.mangaState.readDir, 'rtl');
+  assert.equal(independent.mangaState.coverSingle, true);
+  assert.equal(independent.mangaState.splitWide, false);
+  assert.equal(independent.mangaState.fit, 'height');
+  assert.equal(independent.mangaState.hudPinned, false);
+  assert.equal(independent.getEl('$mrLayoutBtn').textContent, '右开双页');
+  assert.equal(independent.getEl('$mrHudToggleBtn').textContent, '自动隐栏');
+  assert.deepEqual(Object.fromEntries(independent.store), comicOnly);
+  const partial = await bootReader({
+    ...comicOnly,
+    'personal-library-booklet-read-dir': 'ltr',
+    'personal-library-booklet-split-wide': 'invalid'
   });
-  await inherited.openMusicBookletReader('alb-1');
-  assert.equal(inherited.mangaState.layout, 'double-ltr');
-  assert.equal(inherited.mangaState.readDir, 'ltr');
-  assert.equal(inherited.mangaState.splitWide, false);
-  assert.equal(inherited.mangaState.fit, 'width');
-  assert.equal(inherited.mangaState.hudPinned, true);
-  assert.equal(inherited.getEl('$mrLayoutBtn').textContent, '左开双页');
-  assert.equal(inherited.getEl('$mrHudToggleBtn').textContent, '栏常驻');
+  await partial.openMusicBookletReader('alb-1');
+  assert.equal(partial.mangaState.layout, 'double-ltr');
+  assert.equal(partial.mangaState.splitWide, false);
+  assert.equal(partial.mangaState.fit, 'height');
+  assert.equal(partial.mangaState.hudPinned, false);
 
   // 3) 在画册内切换阅读方向（双页下联动 layout）、封面单页、切单页、宽图拆单页、适应窗口、隐栏 -> 仅写 booklet 键，重开另一张专辑画册完整恢复
   await fresh.openMusicBookletReader('alb-1');
@@ -1131,4 +1145,59 @@ test('音乐实体画册阅读器：首次默认双页不劈宽图、6项偏好�
   await corrupt.openMusicBookletReader('alb-1');
   assert.equal(corrupt.mangaState.layout, 'double-rtl');
   assert.equal(corrupt.mangaState.readDir, 'rtl');
+});
+
+test('NEW-08(music) & NEW-39: 音乐坏索引/旧 schema 全盘在线自动自愈、断盘护原件与小写盘符源根解析', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-music-new08-39-'));
+  try {
+    const fakeDrive = path.join(tmpBase, 'driveF');
+    const portalRoot = path.join(tmpBase, 'portal');
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    const albumDir = path.join(fakeDrive, '3.音乐', '1.日音', 'Test Album');
+    fs.mkdirSync(albumDir, { recursive: true });
+    const flacBuf = buildSyntheticFlac({
+      sampleRate: 96000,
+      bitDepth: 24,
+      tags: { TITLE: 'Healing Track', ARTIST: 'Test Artist', ALBUM: 'Test Album', TRACKNUMBER: '1' }
+    });
+    fs.writeFileSync(path.join(albumDir, '01. Healing Track.flac'), flacBuf);
+
+    // NEW-39: drives 注册大写 id='F' + 自定义 diskUid，source 故意写小写 drive='f'
+    const cfg = {
+      libraryId: 'lib-music-new08-39',
+      drives: [{ id: 'F', diskUid: 'uid-music-custom-f', root: fakeDrive, label: 'F盘', role: 'primary' }],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: [] },
+      categories: [{
+        id: 'music',
+        title: '音乐',
+        sources: [{ drive: 'f', path: '3.音乐', strategy: 'music' }]
+      }]
+    };
+    const mountsOnline = new Map([['uid-music-custom-f', fakeDrive]]);
+    const mountsOffline = new Map();
+    const idxFile = path.join(portalRoot, 'data', 'music-index.json');
+
+    // 1) 截断坏 JSON：全盘在线（forceReprobe=false/true）均自愈覆写并正确映射自定义 diskUid
+    const brokenJson = '{"schemaVersion":"broken';
+    for (const forceReprobe of [false, true]) {
+      fs.writeFileSync(idxFile, brokenJson, 'utf8');
+      const healed = await scanMusicIndex({ config: cfg, portalRoot, mounts: mountsOnline, forceReprobe, writeToDisk: true });
+      assert.equal(healed.schemaVersion, MUSIC_INDEX_SCHEMA);
+      assert.equal(healed.tracks.length, 1);
+      assert.equal(healed.tracks[0].diskUid, 'uid-music-custom-f');
+      assert.equal(JSON.parse(fs.readFileSync(idxFile, 'utf8')).tracks.length, 1);
+    }
+
+    // 2) 旧 schema 版本：全盘在线自愈覆写
+    fs.writeFileSync(idxFile, JSON.stringify({ schemaVersion: '0.9-legacy', tracks: [] }), 'utf8');
+    const legacyHealed = await scanMusicIndex({ config: cfg, portalRoot, mounts: mountsOnline, forceReprobe: true, writeToDisk: true });
+    assert.equal(legacyHealed.tracks.length, 1);
+
+    // 3) 断盘（scan.partial === true）遇损坏索引必须抛错并保留损坏原件
+    fs.writeFileSync(idxFile, brokenJson, 'utf8');
+    await assert.rejects(() => scanMusicIndex({ config: cfg, portalRoot, mounts: mountsOffline, writeToDisk: true }));
+    assert.equal(fs.readFileSync(idxFile, 'utf8'), brokenJson, '断盘时不得覆盖损坏的 music-index.json 原件');
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
 });

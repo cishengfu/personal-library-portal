@@ -10,14 +10,38 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { writeFileAtomic, stripOrderPrefix } from './lib-utils.mjs';
+import { writeFileAtomic, stripOrderPrefix, isPathWithinRoot } from './lib-utils.mjs';
 import { discoverDrives, normalizeMountRoot } from './disk-id.mjs';
 import { openLibraryDb } from './db.mjs';
-import {policyKey,lockHomes,hash,verifyMount,safeDirectory,safeThumb,tieLibrary,canonicalJson,configSyncHash,legacyConfigSyncHash,validatePortableConfig,upgradeDiskPolicyCanonicalIfEquivalent} from './guard.mjs';
-import {publish,readJson,findPolicyOutdatedDisks} from './projection.mjs';
-import {resolveBookMetaStoragePaths} from './books.mjs';
+import {
+  computeServerCodeFingerprint,
+  CORE_RUNTIME_EXCLUDED_SCRIPTS,
+  listCoreRuntimeFiles,
+  inspectProgramDifferenceDetailed,
+  checkWorkbenchCoverage,
+  policyKey,
+  lockHomes,
+  hash,
+  verifyMount,
+  safeDirectory,
+  safeThumb,
+  tieLibrary,
+  canonicalJson,
+  configSyncHash,
+  legacyConfigSyncHash,
+  validatePortableConfig,
+  upgradeDiskPolicyCanonicalIfEquivalent
+} from './guard.mjs';
+import { publish, publishDetailed, readJson, findPolicyOutdatedDisks } from './projection.mjs';
+import { checkPortalTemplateFile } from './build-portal.mjs';
+import { normalizeMatureVaultConfig, resolveSourceDiskUid } from './vault.mjs';
+import {BOOKS_INDEX_SCHEMA,resolveBookMetaStoragePaths, syncBookMetadataFiles as syncBookMetadataBidirectional} from './books.mjs';
+import { GALLERY_INDEX_SCHEMA } from './gallery.mjs';
+import { PHOTOS_INDEX_SCHEMA } from './photos.mjs';
+import { MUSIC_INDEX_SCHEMA } from './music.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,10 +58,10 @@ const VENDOR_PDFJS_EXACT_NAMES = new Set(['LICENSE']);
 const MAX_WORKBENCH_INDEX_BYTES = 64 * 1024 * 1024;
 
 export const WORKBENCH_INDEX_SPECS = Object.freeze([
-  Object.freeze({ file: 'gallery-index.json', key: 'gallery', arrayField: 'assets' }),
-  Object.freeze({ file: 'photos-index.json', key: 'photos', arrayField: 'items' }),
-  Object.freeze({ file: 'music-index.json', key: 'music', arrayField: 'tracks' }),
-  Object.freeze({ file: 'books-index.json', key: 'books', arrayField: 'books' })
+  Object.freeze({ file: 'gallery-index.json', key: 'gallery', arrayField: 'assets', schema: GALLERY_INDEX_SCHEMA, total: 'totalAssets' }),
+  Object.freeze({ file: 'photos-index.json', key: 'photos', arrayField: 'items', schema: PHOTOS_INDEX_SCHEMA, total: 'totalItems' }),
+  Object.freeze({ file: 'music-index.json', key: 'music', arrayField: 'tracks', schema: MUSIC_INDEX_SCHEMA, total: 'totalTracks' }),
+  Object.freeze({ file: 'books-index.json', key: 'books', arrayField: 'books', schema: BOOKS_INDEX_SCHEMA, total: 'totalBooks' })
 ]);
 
 function sameDirPath(a, b) {
@@ -174,116 +198,122 @@ export function syncBookCoversBidirectional(dirA, dirB) {
   return { aToB: copy(dirA, dirB), bToA: copy(dirB, dirA) };
 }
 
-export function syncBookMetadataBidirectional(fileA, fileB) {
-  const readSafe = (p) => {
-    if (!fs.existsSync(p)) return null;
-    try {
-      const obj = JSON.parse(fs.readFileSync(p, 'utf8'));
-      return obj && typeof obj === 'object' && obj.entries && typeof obj.entries === 'object' ? obj : null;
-    } catch {
-      return null;
-    }
-  };
-  const a = readSafe(fileA);
-  const b = readSafe(fileB);
-  if (!a && !b) return { merged: 0 };
-  const merged = {};
-  const keys = new Set([...Object.keys(a?.entries || {}), ...Object.keys(b?.entries || {})]);
-  for (const k of keys) {
-    const ea = a?.entries?.[k];
-    const eb = b?.entries?.[k];
-    if (ea && !eb) merged[k] = ea;
-    else if (!ea && eb) merged[k] = eb;
-    else if (ea && eb) {
-      const ta = Number(ea.updatedAtMs || 0);
-      const tb = Number(eb.updatedAtMs || 0);
-      merged[k] = tb > ta ? eb : ea;
-    }
-  }
-  const nextPayload = JSON.stringify({
-    schemaVersion: String(a?.schemaVersion || b?.schemaVersion || '1.0.0'),
-    updatedAtMs: Math.max(Number(a?.updatedAtMs || 0), Number(b?.updatedAtMs || 0), Date.now()),
-    entries: merged
-  }, null, 2);
-  const writeIfDiff = (p, prevObj) => {
-    if (prevObj && JSON.stringify(prevObj.entries || {}) === JSON.stringify(merged)) return false;
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    writeFileAtomic(p, nextPayload, 'utf8');
-    return true;
-  };
-  const wA = writeIfDiff(fileA, a);
-  const wB = writeIfDiff(fileB, b);
-  return { merged: keys.size, wroteA: wA, wroteB: wB };
-}
+export { syncBookMetadataBidirectional };
 
-function inspectWorkbenchIndexFile(filePath, spec) {
-  if (!fs.existsSync(filePath)) {
-    return { exists: false, valid: false, unsafe: false, reason: 'missing' };
-  }
-  let lstat;
-  try {
-    lstat = fs.lstatSync(filePath);
-  } catch {
-    return { exists: true, valid: false, unsafe: true, reason: 'stat-failed' };
-  }
-  if (lstat.isSymbolicLink() || !lstat.isFile()) {
-    return { exists: true, valid: false, unsafe: true, reason: 'symlink-or-nonfile' };
-  }
-  if (lstat.size <= 0 || lstat.size > MAX_WORKBENCH_INDEX_BYTES) {
-    return { exists: true, valid: false, unsafe: false, reason: 'size-out-of-range' };
-  }
-  let buf;
-  let parsed;
-  try {
-    buf = fs.readFileSync(filePath);
-    parsed = JSON.parse(buf.toString('utf8').replace(/^\uFEFF/, ''));
-  } catch {
-    return { exists: true, valid: false, unsafe: false, reason: 'invalid-json' };
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { exists: true, valid: false, unsafe: false, reason: 'invalid-root' };
-  }
-  if (typeof parsed.schemaVersion !== 'string' || !parsed.schemaVersion.trim()) {
-    return { exists: true, valid: false, unsafe: false, reason: 'missing-schema' };
-  }
-  if (!Array.isArray(parsed[spec.arrayField])) {
-    return { exists: true, valid: false, unsafe: false, reason: 'missing-array' };
-  }
+function extractWorkbenchTimestampMs(parsed, lstat) {
   let timestampMs = 0;
-  const genMs = Number(parsed.generatedAtMs);
+  const genMs = Number(parsed?.generatedAtMs);
   if (Number.isFinite(genMs) && genMs > 0) {
     timestampMs = genMs;
-  } else if (typeof parsed.generatedAt === 'string' && parsed.generatedAt.trim()) {
+  } else if (typeof parsed?.generatedAt === 'string' && parsed.generatedAt.trim()) {
     const parsedTs = Date.parse(parsed.generatedAt);
     if (Number.isFinite(parsedTs) && parsedTs > 0) {
       timestampMs = parsedTs;
     }
   }
   if (!timestampMs) {
-    timestampMs = Number.isFinite(lstat.mtimeMs) ? lstat.mtimeMs : 0;
+    timestampMs = Number.isFinite(lstat?.mtimeMs) ? lstat.mtimeMs : 0;
   }
+  return timestampMs;
+}
+
+const OUTDATED_WORKBENCH_COVERAGES = new Set(['policy', 'sources', 'rescan-required']);
+
+function inspectWorkbenchIndexFile(filePath, spec, config) {
+  const unsafe = reason => ({ exists: true, valid: false, unsafe: true, outdated: false, reason });
+  let lstat;
+  try {
+    lstat = fs.lstatSync(filePath, {throwIfNoEntry:false});
+    if (!lstat) return { exists: false, valid: false, unsafe: false, outdated: false, reason: 'missing' };
+  } catch { return unsafe('stat-failed'); }
+  if (lstat.isSymbolicLink() || !lstat.isFile()) {
+    return { exists: true, valid: false, unsafe: true, outdated: false, reason: 'symlink-or-nonfile' };
+  }
+  if (lstat.size > MAX_WORKBENCH_INDEX_BYTES) return unsafe('oversized');
+  let buf;
+  try { buf = fs.readFileSync(filePath); }
+  catch { return unsafe('read-failed'); }
+  if (buf.length !== lstat.size) return unsafe('changed');
+  let parsed;
+  try { parsed = JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf)); }
+  catch {
+    // 旧版支持从完整的另一端修复截断 JSON，读文件失败与格式损坏必须分开。
+    return { exists:true, valid:false, unsafe:false, outdated:false, reason:'invalid-json', sha256:hash(buf) };
+  }
+  if (parsed?.schemaVersion !== spec.schema) return unsafe('unknown-schema');
+  const rows = parsed[spec.arrayField];
+  if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== 'string' || !row.id)) {
+    return unsafe('invalid-items');
+  }
+  const total = parsed.stats?.[spec.total];
+  if (total !== undefined && total !== rows.length) return unsafe('count-mismatch');
+  const timestampMs = extractWorkbenchTimestampMs(parsed, lstat);
+  const mtimeMs = Number.isFinite(lstat.mtimeMs) ? lstat.mtimeMs : 0;
+  const coverage = checkWorkbenchCoverage(spec.key,parsed,config);
+  // 严格分离「文件安全/IO/结构危险（unsafe:true）」与「规则/来源/版本过期（outdated:true, unsafe:false）」
+  if (OUTDATED_WORKBENCH_COVERAGES.has(coverage)) {
+    return {
+      exists: true,
+      valid: false,
+      unsafe: false,
+      outdated: true,
+      reason: coverage,
+      coverage,
+      scanCoverageVersion: parsed.scanCoverage?.version,
+      policy: parsed.scanCoverage?.policy,
+      sha256: hash(buf),
+      timestampMs,
+      mtimeMs,
+      stat: lstat
+    };
+  }
+  if (!['legacy','complete','partial'].includes(coverage)) return unsafe(coverage);
+  if (coverage !== 'legacy' && total !== rows.length) return unsafe('missing-total');
+  const policy = parsed.scanCoverage?.policy;
+  const roots = parsed.scanCoverage?.sources.map(s => [s.diskUid,s.root]);
+  const legacyOffline = coverage === 'legacy' && rows.some(r => r.offline);
+  const configured = config?.categories?.some(c =>
+    c.id === (spec.key === 'books' ? 'literature' : spec.key) && c.sources?.length);
   return {
+    buf, coverage, policy, roots, count:rows.length, legacyOffline, configured,
     exists: true,
     valid: true,
     unsafe: false,
+    outdated: false,
     sha256: hash(buf),
     timestampMs,
-    mtimeMs: Number.isFinite(lstat.mtimeMs) ? lstat.mtimeMs : 0,
+    mtimeMs,
     stat: lstat
   };
 }
 
-/**
- * 双向择新同步四个专项工作台索引（画廊/照片/音乐/文学）：
- * - 优先依据索引内部逻辑生成时间（generatedAtMs / generatedAt）判定新旧，文件 mtime 兜底
- * - 拒绝读取或覆写符号链接、超大文件及损坏 JSON，确保绝不以坏索引覆盖完好索引
- */
-export function syncWorkbenchIndexesBidirectional(peerDataDir, localDataDir, { writeBackToPrimary = true } = {}) {
+function rejectWorkbenchCopy(src, dst) {
+  if (src.coverage === 'partial' || src.legacyOffline) return 'incomplete';
+  if (src.coverage === 'legacy' && (!src.count || dst.policy || src.configured)) return 'rescan-required';
+  // 当目标端是已识别为过期的旧索引（dst.outdated && !dst.valid）时，允许符合当前配置且完整的 src 覆盖它
+  if (dst.valid && src.policy && dst.policy && (src.policy !== dst.policy || canonicalJson(src.roots) !== canonicalJson(dst.roots))) {
+    return 'different-sources';
+  }
+  return '';
+}
+
+function unchangedWorkbenchFile(file, checked) {
+  try {
+    const st = fs.lstatSync(file,{throwIfNoEntry:false});
+    if (!st) return !checked.exists;
+    return checked.exists && st.isFile() && !st.isSymbolicLink() && st.size <= MAX_WORKBENCH_INDEX_BYTES &&
+      hash(fs.readFileSync(file)) === checked.sha256;
+  } catch { return false; }
+}
+
+// 先验证快照和来源，再择新。只有确认完整的扫描可以传播空目录或覆写对端过期旧索引。
+export function syncWorkbenchIndexesBidirectional(peerDataDir, localDataDir, { writeBackToPrimary = true, config = null } = {}) {
   const result = {
     peerToLocal: [],
     localToPeer: [],
     unchanged: [],
-    skipped: []
+    skipped: [],
+    skippedReasons: {}
   };
   if (!peerDataDir || !localDataDir || sameDirPath(peerDataDir, localDataDir)) {
     return result;
@@ -291,15 +321,22 @@ export function syncWorkbenchIndexesBidirectional(peerDataDir, localDataDir, { w
   for (const spec of WORKBENCH_INDEX_SPECS) {
     const peerPath = path.join(peerDataDir, spec.file);
     const localPath = path.join(localDataDir, spec.file);
-    const peerInfo = inspectWorkbenchIndexFile(peerPath, spec);
-    const localInfo = inspectWorkbenchIndexFile(localPath, spec);
-
-    if (peerInfo.unsafe || localInfo.unsafe) {
+    const peerInfo = inspectWorkbenchIndexFile(peerPath, spec, config);
+    const localInfo = inspectWorkbenchIndexFile(localPath, spec, config);
+    const skip = reason => {
       result.skipped.push(spec.key);
+      result.skippedReasons[spec.key] = reason;
+    };
+    if (peerInfo.unsafe || localInfo.unsafe) {
+      skip(peerInfo.unsafe ? peerInfo.reason : localInfo.reason);
       continue;
     }
     if (!peerInfo.valid && !localInfo.valid) {
-      if (peerInfo.exists || localInfo.exists) result.skipped.push(spec.key);
+      if (peerInfo.outdated || localInfo.outdated) {
+        skip(peerInfo.outdated ? peerInfo.reason : localInfo.reason);
+      } else if (peerInfo.exists || localInfo.exists) {
+        skip('no-valid-source');
+      }
       continue;
     }
     if (peerInfo.valid && localInfo.valid && peerInfo.sha256 === localInfo.sha256) {
@@ -321,17 +358,32 @@ export function syncWorkbenchIndexesBidirectional(peerDataDir, localDataDir, { w
       direction = writeBackToPrimary ? 'local-to-peer' : 'none';
     }
 
-    if (direction === 'peer-to-local') {
-      fs.mkdirSync(localDataDir, { recursive: true });
-      copyFileAtomicWithMtime(peerPath, localPath, peerInfo.stat);
-      result.peerToLocal.push(spec.key);
-    } else if (direction === 'local-to-peer') {
-      fs.mkdirSync(peerDataDir, { recursive: true });
-      copyFileAtomicWithMtime(localPath, peerPath, localInfo.stat);
-      result.localToPeer.push(spec.key);
-    } else {
-      result.skipped.push(spec.key);
+    if (direction === 'none') { skip('read-only'); continue; }
+    const toLocal = direction === 'peer-to-local';
+    const [src,dst] = toLocal ? [peerInfo,localInfo] : [localInfo,peerInfo];
+    // 优先核验源端是否完整（如 partial 断盘残缺始终先报可延期的 incomplete），再处理目标过期保护
+    const reason = rejectWorkbenchCopy(src,dst);
+    if (reason) { skip(reason); continue; }
+    // 允许完整合规的新索引覆盖对端 outdated 旧索引，但禁止用更旧的索引反向覆盖更新的异策略快照或同刻篡改来源快照
+    if (dst.outdated) {
+      if (dst.reason === 'policy' && dst.timestampMs > src.timestampMs) {
+        skip('policy');
+        continue;
+      }
+      if (dst.reason === 'sources' && src.timestampMs <= dst.timestampMs) {
+        skip('sources');
+        continue;
+      }
     }
+    const [source,target] = toLocal ? [peerPath,localPath] : [localPath,peerPath];
+    if (!unchangedWorkbenchFile(source,src) || !unchangedWorkbenchFile(target,dst)) {
+      skip('changed');
+      continue;
+    }
+    fs.mkdirSync(path.dirname(target), { recursive:true });
+    writeFileAtomic(target,src.buf,null);
+    try { fs.utimesSync(target,src.stat.atime,src.stat.mtime); } catch {}
+    (toLocal ? result.peerToLocal : result.localToPeer).push(spec.key);
   }
   return result;
 }
@@ -430,14 +482,19 @@ export function deployCodeToLocalHome({
     srcBookMeta.coversDir,
     dstBookMeta.coversDir
   );
-  syncBookMetadataBidirectional(
-    srcBookMeta.metadataFile,
-    dstBookMeta.metadataFile
-  );
+  let bookMetadataWarning = '';
+  try {
+    syncBookMetadataBidirectional(
+      srcBookMeta.metadataFile,
+      dstBookMeta.metadataFile
+    );
+  } catch (metaErr) {
+    bookMetadataWarning = `书籍元数据同步已跳过（请检查 book-metadata.json 完整性）：${metaErr?.message || String(metaErr)}`;
+  }
   const workbenchIndexesSynced = syncWorkbenchIndexesBidirectional(
     srcDataDir,
     dstDataDir,
-    { writeBackToPrimary: false }
+    { writeBackToPrimary: false, config: cfg }
   );
 
   return {
@@ -447,7 +504,8 @@ export function deployCodeToLocalHome({
     copiedFiles,
     writtenBackFiles,
     thumbsSynced,
-    workbenchIndexesSynced
+    workbenchIndexesSynced,
+    ...(bookMetadataWarning ? { bookMetadataWarning } : {})
   };
 }
 
@@ -693,6 +751,44 @@ function detectSensitiveConfigChanges(targetCurCfg, candidateCfg, { allowAdoptEx
     const removed = [...oldSet].filter((v) => !newSet.has(v));
     if (removed.length > 0) {
       reasons.push(`减少了隐私排除项 privacy.${field}（共 ${removed.length} 项）`);
+    }
+  }
+
+  // NEW-18：纳入分级私密区（matureVault）关闭/禁用与 folderNames/sources 缩减拦截，防对端静默放宽分级区覆写本机
+  const curVault = normalizeMatureVaultConfig(targetCurCfg);
+  const nextVault = normalizeMatureVaultConfig(candidateCfg);
+  if (curVault.enabled) {
+    if (!nextVault.enabled) {
+      reasons.push('禁用或移除了分级私密区（matureVault）');
+    } else {
+      const removedFolderNames = [];
+      for (const name of curVault.folderNames) {
+        const lower = name.toLowerCase();
+        const stripped = stripOrderPrefix(name).toLowerCase();
+        if (!nextVault.folderNameLowerSet.has(lower) && (!stripped || !nextVault.folderNameLowerSet.has(stripped))) {
+          removedFolderNames.push(name);
+        }
+      }
+      if (removedFolderNames.length > 0) {
+        reasons.push(`减少了分级私密区目录名 matureVault.folderNames（共 ${removedFolderNames.length} 项）`);
+      }
+
+      const nextVaultSources = nextVault.sources.map((s) => ({
+        diskUid: resolveSourceDiskUid(s, candidateCfg),
+        rel: normalizeSourceRel(s.path)
+      }));
+      let removedVaultSources = 0;
+      for (const oldSrc of curVault.sources) {
+        const oldUid = resolveSourceDiskUid(oldSrc, targetCurCfg);
+        const oldRel = normalizeSourceRel(oldSrc.path);
+        const stillCovered = nextVaultSources.some((ns) =>
+          ns.diskUid === oldUid && (ns.rel === oldRel || ns.rel === '' || oldRel.startsWith(`${ns.rel}/`))
+        );
+        if (!stillCovered) removedVaultSources++;
+      }
+      if (removedVaultSources > 0) {
+        reasons.push(`减少了分级私密区来源 matureVault.sources（共 ${removedVaultSources} 条）`);
+      }
     }
   }
 
@@ -981,18 +1077,24 @@ export async function syncAndDeploy({sourcePortalDir=DEFAULT_PORTAL_ROOT,localHo
         writeFileAtomic(localCfgPath,expectedLocal,'utf8');
       }
       let thumbsSynced={aToB:0,bToA:0};
+      let bookMetadataWarning='';
       if(writeBackToPrimary){
         thumbsSynced=syncThumbsBidirectional(path.join(source,'data/thumbs'),path.join(local,'data/thumbs'));
         const peerMetaCfg=candidatePeer||peerCfg||effectiveCfg;
         const peerBookMeta=resolveBookMetaStoragePaths(source,peerMetaCfg);
         const localBookMeta=resolveBookMetaStoragePaths(local,effectiveCfg);
         syncBookCoversBidirectional(peerBookMeta.coversDir,localBookMeta.coversDir);
-        syncBookMetadataBidirectional(peerBookMeta.metadataFile,localBookMeta.metadataFile);
+        try {
+          syncBookMetadataBidirectional(peerBookMeta.metadataFile,localBookMeta.metadataFile);
+        } catch (metaErr) {
+          bookMetadataWarning = `书籍元数据同步已跳过（请检查 book-metadata.json 完整性）：${metaErr?.message || String(metaErr)}`;
+          if (!quiet) console.warn(`[同步告警] ${bookMetadataWarning}`);
+        }
       }
       const workbenchIndexesSynced=syncWorkbenchIndexesBidirectional(
         path.join(source,'data'),
         path.join(local,'data'),
-        {writeBackToPrimary}
+        {writeBackToPrimary, config:effectiveCfg}
       );
       upgradeDbDiskPoliciesIfEquivalent(localDbFile,effectiveCfg);
       if(writeBackToPrimary)upgradeDbDiskPoliciesIfEquivalent(peerDbFile,effectiveCfg);
@@ -1003,25 +1105,64 @@ export async function syncAndDeploy({sourcePortalDir=DEFAULT_PORTAL_ROOT,localHo
         Number(mergeStats.disksWrittenBack||0)>0||
         Number(mergeStats.introsMerged||0)>0||
         (thumbsSynced.aToB+thumbsSynced.bToA)>0;
-      const localReceiptMissing=!fs.existsSync(path.join(local,'data','published.json'));
+      const localReceiptPath=path.join(local,'data','published.json');
+      const localReceiptMissing=!fs.existsSync(localReceiptPath);
+      let localReceiptHasFailedMirror=false;
+      if(!localReceiptMissing){
+        try{
+          const rec=readJson(localReceiptPath);
+          if(Array.isArray(rec?.mirrors)&&rec.mirrors.some(m=>m&&m.ok===false)){
+            localReceiptHasFailedMirror=true;
+          }
+        }catch{localReceiptHasFailedMirror=true;}
+      }
       const peerReceiptMissing=writeBackToPrimary&&!fs.existsSync(path.join(source,'data','published.json'));
       const rescanRequiredBeforePublish=findPolicyOutdatedDisks(local);
       const shouldPublishArtifacts=
         publishMode!=='light'||
         catalogOrConfigChanged||
         localReceiptMissing||
+        localReceiptHasFailedMirror||
         peerReceiptMissing||
         rescanRequiredBeforePublish.length>0;
+
+      // 决策 #3 & NEW-29 & NEW-30：基于单一事实核心运行时白名单 + 主盘模板契约检查生成详细差异诊断（不再因 pdf-viewer.html 软链误拦同步）
+      const programDifference=inspectProgramDifferenceDetailed(local,source);
+      if(!quiet && programDifference.different) {
+        console.warn(`${programDifference.summary}。${programDifference.recommendation}`);
+      }
       let localPublished=false;
       let peerPublished=false;
+      let peerPublishSkippedReason='';
       let artifactsDeferred=false;
+      let mirrorResults=[];
+      let mirrorWarnings=[];
+      let mirrorError='';
       if(shouldPublishArtifacts){
         checkConfigs();
-        localPublished=publish(local,{mirror:true,mounts:effectiveMounts});
+        const localPub=publishDetailed(local,{mirror:true,mounts:effectiveMounts});
+        localPublished=Boolean(localPub.published);
+        mirrorResults=Array.isArray(localPub.mirrorResults)?localPub.mirrorResults:[];
+        const failedMirrors=mirrorResults.filter(r=>!r.ok);
+        if(failedMirrors.length>0){
+          mirrorWarnings=failedMirrors.map(r=>({path:r.path,error:r.error||'离线镜像写入失败'}));
+          mirrorError=failedMirrors.map(r=>`${r.error||'离线镜像写入失败'}（${path.basename(String(r.path||''))||'镜像'}）`).join('；');
+          // 主馆已安全提交不回滚，仅保留 pending_sync='1' 待下轮补发失败的外部镜像
+          markPendingSync(localDbFile);
+          if(!quiet)console.warn(`[离线镜像告警] 主馆已安全更新，但部分外部镜像未写入：${mirrorError}`);
+        }
         if(writeBackToPrimary){
           verifyPrimary?.();
           checkConfigs();
-          peerPublished=publish(source,{templateRoot:local,mounts:effectiveMounts});
+          const peerTplCheck=programDifference.templateCompatibility||checkPortalTemplateFile(source);
+          if(!peerTplCheck.exists || !peerTplCheck.compatible){
+            peerPublished=false;
+            peerPublishSkippedReason=peerTplCheck.reason||'template-incompatible';
+            if(!quiet)console.warn(`[主盘快照跳过] ${programDifference.reasonText||'主盘模板缺失或契约版本高于本机支持，已跳过回写主盘 HTML，请核对升级。'}`);
+          }else{
+            const peerPub=publishDetailed(source,{mounts:effectiveMounts});
+            peerPublished=Boolean(peerPub.published);
+          }
         }
       }else{
         artifactsDeferred=true;
@@ -1043,12 +1184,17 @@ export async function syncAndDeploy({sourcePortalDir=DEFAULT_PORTAL_ROOT,localHo
       if(createShortcut)createLocalHomeShortcut({localHomeDir:local,shortcutPath});
       return {
         dbRes,
+        programDifference,
         configSyncDir,
         appliedFields:configSyncDir==='none'?[]:diffFields,
         localPublished,
         peerPublished,
+        ...(peerPublishSkippedReason?{peerPublishSkippedReason}:{}),
         artifactsDeferred,
         publishMode,
+        mirrorResults,
+        ...(mirrorWarnings.length>0?{mirrorWarnings,mirrorError}:{}),
+        ...(bookMetadataWarning?{bookMetadataWarning}:{}),
         rescanRequiredDisks,
         localHomeDir:local,
         sourcePortalDir:source,
@@ -1095,11 +1241,315 @@ export async function syncIfPrimaryOnline({
     }
     const unlock=lockHomes([absLocal]);
     let localPublished=false;
-    try{localPublished=publish(absLocal,{mirror:true,mounts:mounts.mountMap});}finally{unlock()}
-    return {primaryOnline:!!primaryDir,skippedSameDir:!!primaryDir,localHomeDir:absLocal,localPublished,peerPublished:false,artifactsDeferred:false,publishMode,rescanRequiredDisks:findPolicyOutdatedDisks(absLocal)};
+    let mirrorResults=[];
+    let mirrorWarnings=[];
+    let mirrorError='';
+    try{
+      const pub=publishDetailed(absLocal,{mirror:true,mounts:mounts.mountMap});
+      localPublished=Boolean(pub.published);
+      mirrorResults=Array.isArray(pub.mirrorResults)?pub.mirrorResults:[];
+      const failedMirrors=mirrorResults.filter(r=>!r.ok);
+      if(failedMirrors.length>0){
+        mirrorWarnings=failedMirrors.map(r=>({path:r.path,error:r.error||'离线镜像写入失败'}));
+        mirrorError=failedMirrors.map(r=>`${r.error||'离线镜像写入失败'}（${path.basename(String(r.path||''))||'镜像'}）`).join('；');
+        markPendingSync(path.join(absLocal,'data','library.db'));
+      }
+    }finally{unlock()}
+    return {
+      primaryOnline:!!primaryDir,
+      skippedSameDir:!!primaryDir,
+      localHomeDir:absLocal,
+      localPublished,
+      peerPublished:false,
+      artifactsDeferred:false,
+      publishMode,
+      mirrorResults,
+      ...(mirrorWarnings.length>0?{mirrorWarnings,mirrorError}:{}),
+      rescanRequiredDisks:findPolicyOutdatedDisks(absLocal)
+    };
   }
   const res=await syncAndDeploy({sourcePortalDir:primaryDir,localHomeDir:absLocal,quiet,mounts:mounts.mountMap,rawMountedDrives:effectiveMounted,acceptConfig,publishMode,verifyPrimary:mountedDrives?null:()=>verifyMount(mounts.primaryDisk,primaryDir)});
   return {primaryOnline:true,primaryDir,...res};
+}
+
+function formatBackupStamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function assertSafeRuntimeRelPath(relPath) {
+  if (typeof relPath !== 'string' || !relPath.trim()) {
+    throw Error('核心运行时相对路径为空');
+  }
+  if (/[\0\r\n:]/.test(relPath) || relPath.startsWith('/') || relPath.startsWith('\\')) {
+    throw Error(`非法核心运行时路径：${relPath}`);
+  }
+  const segs = relPath.split(/[\\/]/);
+  if (segs.length < 2 || segs.some((s) => !s || s === '.' || s === '..')) {
+    throw Error(`核心运行时路径存在越界段：${relPath}`);
+  }
+  if (!['scripts', 'template', 'vendor'].includes(segs[0])) {
+    throw Error(`路径不在核心运行时白名单目录内：${relPath}`);
+  }
+  if (segs[0] === 'scripts') {
+    const base = segs[segs.length - 1];
+    if (segs.length !== 2 || /\.test\.mjs$/i.test(base) || CORE_RUNTIME_EXCLUDED_SCRIPTS.has(base.toLowerCase())) {
+      throw Error(`拒绝触碰受保护或排除脚本：${relPath}`);
+    }
+  }
+  return segs.join('/');
+}
+
+function assertNoSymlinkInRuntimeTrees(rootDir, label) {
+  const absRoot = path.resolve(rootDir);
+  const checkTree = (relDir, recursive) => {
+    const absDir = path.resolve(absRoot, relDir);
+    if (!isPathWithinRoot(absDir, absRoot)) {
+      throw Error(`${label}目录超出安全边界：${relDir}`);
+    }
+    const dirStat = fs.lstatSync(absDir, { throwIfNoEntry: false });
+    if (!dirStat) return;
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw Error(`${label}核心目录为符号链接或非目录，已拒绝覆写：${relDir}`);
+    }
+    for (const ent of fs.readdirSync(absDir, { withFileTypes: true })) {
+      const childAbs = path.join(absDir, ent.name);
+      if (!isPathWithinRoot(childAbs, absRoot)) {
+        throw Error(`${label}子路径超出安全边界：${relDir}/${ent.name}`);
+      }
+      const st = fs.lstatSync(childAbs, { throwIfNoEntry: false });
+      if (!st) continue;
+      if (st.isSymbolicLink()) {
+        // 排除清单内的维护脚本/测试脚本不受覆写引擎触碰，但白名单内任何路径严禁软链
+        const isExcludedScript = relDir === 'scripts' &&
+          (/\.test\.mjs$/i.test(ent.name) || CORE_RUNTIME_EXCLUDED_SCRIPTS.has(ent.name.toLowerCase()));
+        if (!isExcludedScript) {
+          throw Error(`${label}存在符号链接，已拒绝安全覆写：${relDir}/${ent.name}`);
+        }
+        continue;
+      }
+      if (st.isDirectory() && recursive && !ent.name.startsWith('.')) {
+        checkTree(`${relDir}/${ent.name}`, true);
+      }
+    }
+  };
+  checkTree('scripts', false);
+  checkTree('template', true);
+  checkTree('vendor', true);
+}
+
+function assertSafeTargetPath(targetRoot, relPath) {
+  const cleanRel = assertSafeRuntimeRelPath(relPath);
+  const absTargetRoot = path.resolve(targetRoot);
+  const absFile = path.resolve(absTargetRoot, cleanRel);
+  if (!isPathWithinRoot(absFile, absTargetRoot)) {
+    throw Error(`目标路径越界：${cleanRel}`);
+  }
+  const segs = cleanRel.split('/');
+  let cur = absTargetRoot;
+  for (let i = 0; i < segs.length - 1; i++) {
+    cur = path.join(cur, segs[i]);
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) {
+      throw Error(`目标父目录不是普通目录或为符号链接：${segs.slice(0, i + 1).join('/')}`);
+    }
+  }
+  const leaf = fs.lstatSync(absFile, { throwIfNoEntry: false });
+  if (leaf && (leaf.isSymbolicLink() || !leaf.isFile())) {
+    throw Error(`目标文件为符号链接或非普通文件，已拒绝覆写：${cleanRel}`);
+  }
+  return absFile;
+}
+
+function cleanupEmptyVendorSubdirs(vendorDir) {
+  if (!fs.existsSync(vendorDir)) return;
+  const walk = (dir, isRoot) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const child = path.join(dir, ent.name);
+      const st = fs.lstatSync(child, { throwIfNoEntry: false });
+      if (st && !st.isSymbolicLink() && st.isDirectory()) {
+        walk(child, false);
+      }
+    }
+    if (!isRoot) {
+      try {
+        if (fs.readdirSync(dir).length === 0) fs.rmdirSync(dir);
+      } catch {}
+    }
+  };
+  walk(vendorDir, true);
+}
+
+/**
+ * 决策 #3 一键安全覆写核心运行时白名单文件（scripts/ 核心运行时 + template/ + vendor/）。
+ * - 支持 direction: 'peer_to_local'（以主盘覆盖本机，推荐）与 'local_to_peer'（以本机覆盖主盘）；
+ * - 严格复用 listCoreRuntimeFiles 单一事实白名单，绝不触碰 config.json、data/、runtime/、维护者脚本或 *.test.mjs；
+ * - 覆写前在目标端 backups/program-overwrite-<YYYYMMDD-HHmmss>-<rand4>/ 按原相对路径完整备份所有将被修改或清理的既有文件；
+ * - 逐文件经 writeFileAtomic 原子落盘并比对 SHA-256，防软链与路径越界。
+ */
+export function overwriteProgramRuntimeFiles(localRoot, peerRoot, { direction = 'peer_to_local' } = {}) {
+  if (direction !== 'peer_to_local' && direction !== 'local_to_peer') {
+    throw Error(`不支持的程序覆写方向：${direction}`);
+  }
+  if (!localRoot || !peerRoot) {
+    throw Error('必须同时提供本机常驻目录与移动主盘目录');
+  }
+  const absLocal = path.resolve(localRoot);
+  const absPeer = path.resolve(peerRoot);
+  if (sameDirPath(absLocal, absPeer)) {
+    throw Error('本机目录与主盘目录相同，无需覆写');
+  }
+  const sourceRoot = direction === 'peer_to_local' ? absPeer : absLocal;
+  const targetRoot = direction === 'peer_to_local' ? absLocal : absPeer;
+  if (!fs.existsSync(sourceRoot) || !fs.statSync(sourceRoot).isDirectory()) {
+    throw Error('覆写源端门户目录不存在或不可访问');
+  }
+  if (!fs.existsSync(targetRoot) || !fs.statSync(targetRoot).isDirectory()) {
+    throw Error('覆写目标端门户目录不存在或不可访问');
+  }
+
+  const release = lockHomes([sourceRoot, targetRoot]);
+  try {
+    // 1. 零盘改前置安全预检：严禁源端或目标端核心白名单目录/文件存在软链或越界
+    assertNoSymlinkInRuntimeTrees(sourceRoot, '源端');
+    assertNoSymlinkInRuntimeTrees(targetRoot, '目标端');
+
+    const srcFiles = listCoreRuntimeFiles(sourceRoot, { includeHash: true });
+    const dstFiles = listCoreRuntimeFiles(targetRoot, { includeHash: true });
+    if (!srcFiles.some((f) => f.category === 'script')) {
+      throw Error('源端缺少核心程序脚本（scripts/），已中止覆写以防破坏目标端');
+    }
+
+    const srcMap = new Map(srcFiles.map((f) => [f.relPath.toLowerCase(), f]));
+    const dstMap = new Map(dstFiles.map((f) => [f.relPath.toLowerCase(), f]));
+
+    const toWrite = [];
+    const toRemove = [];
+    let unchangedCount = 0;
+
+    for (const [key, srcEntry] of srcMap.entries()) {
+      const dstEntry = dstMap.get(key) || null;
+      if (dstEntry && dstEntry.sha256 === srcEntry.sha256) {
+        unchangedCount++;
+        continue;
+      }
+      toWrite.push({ srcEntry, dstEntry });
+    }
+    for (const [key, dstEntry] of dstMap.entries()) {
+      if (!srcMap.has(key)) {
+        toRemove.push(dstEntry);
+      }
+    }
+
+    // 预校验所有计划写入和清理的目标路径合法性（零盘改）
+    for (const { srcEntry } of toWrite) {
+      assertSafeTargetPath(targetRoot, srcEntry.relPath);
+    }
+    for (const dstEntry of toRemove) {
+      assertSafeTargetPath(targetRoot, dstEntry.relPath);
+    }
+
+    // 2. 自动备份兜底：在目标端 backups/program-overwrite-<YYYYMMDD-HHmmss>-<rand4>/ 按原相对路径完整备份所有将被修改或清理的既有核心文件
+    let backupDir = null;
+    const backedUpFiles = [];
+    if (toWrite.length > 0 || toRemove.length > 0) {
+      const backupsParent = path.join(targetRoot, 'backups');
+      const bpStat = fs.lstatSync(backupsParent, { throwIfNoEntry: false });
+      if (bpStat && (bpStat.isSymbolicLink() || !bpStat.isDirectory())) {
+        throw Error('目标端 backups 路径异常（符号链接或非目录），已拒绝覆写');
+      }
+      const stamp = `${formatBackupStamp()}-${crypto.randomBytes(2).toString('hex')}`;
+      backupDir = path.join(backupsParent, `program-overwrite-${stamp}`);
+      fs.mkdirSync(backupDir, { recursive: true });
+
+      const existingToBackup = [
+        ...toWrite.filter((w) => w.dstEntry).map((w) => w.dstEntry),
+        ...toRemove
+      ];
+      for (const oldEntry of existingToBackup) {
+        const cleanRel = assertSafeRuntimeRelPath(oldEntry.relPath);
+        const backupAbs = path.resolve(backupDir, cleanRel);
+        if (!isPathWithinRoot(backupAbs, backupDir)) {
+          throw Error(`备份目标路径越界：${cleanRel}`);
+        }
+        const oldBuf = fs.readFileSync(oldEntry.absPath);
+        fs.mkdirSync(path.dirname(backupAbs), { recursive: true });
+        writeFileAtomic(backupAbs, oldBuf, null);
+        if (hash(fs.readFileSync(backupAbs)) !== hash(oldBuf)) {
+          throw Error(`备份文件校验失败，已中止覆写：${cleanRel}`);
+        }
+        backedUpFiles.push(cleanRel);
+      }
+
+      const manifest = {
+        createdAt: new Date().toISOString(),
+        direction,
+        sourceRoot,
+        targetRoot,
+        backedUpFiles,
+        plannedUpdates: toWrite.map((w) => w.srcEntry.relPath),
+        plannedRemovals: toRemove.map((r) => r.relPath)
+      };
+      writeFileAtomic(path.join(backupDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    }
+
+    // 3. 逐文件原子覆写并校验 SHA-256
+    const updatedFiles = [];
+    for (const { srcEntry } of toWrite) {
+      const cleanRel = assertSafeRuntimeRelPath(srcEntry.relPath);
+      const dstAbs = assertSafeTargetPath(targetRoot, cleanRel);
+      const srcBuf = fs.readFileSync(srcEntry.absPath);
+      const srcHash = hash(srcBuf);
+      if (srcHash !== srcEntry.sha256) {
+        throw Error(`源端文件在覆写期间发生变化，已中止：${cleanRel}`);
+      }
+      fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+      writeFileAtomic(dstAbs, srcBuf, null);
+      try {
+        const st = fs.statSync(srcEntry.absPath);
+        fs.utimesSync(dstAbs, st.atime, st.mtime);
+      } catch {}
+      const writtenHash = hash(fs.readFileSync(dstAbs));
+      if (writtenHash !== srcHash) {
+        throw Error(`目标文件落盘 SHA-256 校验不一致：${cleanRel}`);
+      }
+      updatedFiles.push(cleanRel);
+    }
+
+    // 4. 清理仅存在于目标端白名单内的冗余旧核心文件（均已先备份）
+    const removedFiles = [];
+    for (const dstEntry of toRemove) {
+      const cleanRel = assertSafeRuntimeRelPath(dstEntry.relPath);
+      const dstAbs = assertSafeTargetPath(targetRoot, cleanRel);
+      if (fs.existsSync(dstAbs)) {
+        fs.unlinkSync(dstAbs);
+        removedFiles.push(cleanRel);
+      }
+    }
+    if (removedFiles.some((p) => p.startsWith('vendor/'))) {
+      cleanupEmptyVendorSubdirs(path.join(targetRoot, 'vendor'));
+    }
+
+    return {
+      ok: true,
+      direction,
+      sourceRoot,
+      targetRoot,
+      backupDir,
+      updatedFiles,
+      removedFiles,
+      unchangedCount,
+      requiresRestart: true
+    };
+  } finally {
+    release();
+  }
 }
 
 /**

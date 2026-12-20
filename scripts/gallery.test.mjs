@@ -22,13 +22,39 @@ import {
   computeResolutionTier,
   computeOrientation,
   scanGalleryIndex,
-  buildGalleryAssetWorkKey
+  buildGalleryAssetWorkKey,
+  buildGalleryLookup,
+  filterGalleryIndexForLockedView
 } from './gallery.mjs';
+import {
+  isSafeWeScenePreviewRelPath,
+  checkWorkbenchCoverage,
+  workbenchPathFilter,
+  publishable,
+  legacyPolicyKey,
+  canonicalPolicyKey,
+  indexPolicyMatches,
+  isDiskPolicyValid,
+  isDiskPolicyOutdated,
+  upgradeDiskPolicyCanonicalIfEquivalent,
+  resolveSourceDiskUid,
+  buildWorkbenchFallbackMountMap,
+  resolveWorkbenchSourceRoot
+} from './guard.mjs';
+import {
+  isMatureVaultPath,
+  isMatureVaultRelPath,
+  findMatchingHiddenAllowedRoot,
+  buildMatureVaultCatalog,
+  getVaultCatalog
+} from './vault.mjs';
+import { scanBooksIndex } from './books.mjs';
 import { createServer, ensureAsciiWallpaperProjectPath } from './server.mjs';
 import { buildFfmpegCaptureArgs, setVirtualDisplayActive } from './we-capture.mjs';
 import { openLibraryDb } from './db.mjs';
 import { publish } from './projection.mjs';
 import { createNewDiskIdentity, writeDiskIdentity } from './disk-id.mjs';
+import { getOrCreateLocalToken } from './lib-utils.mjs';
 
 function makePngBuffer(width, height) {
   const buf = Buffer.alloc(33);
@@ -394,6 +420,32 @@ test('V2.2-G3 端到端画廊扫描、画师作品集双形态解析、API 安�
       const jIdx2 = await rIdx2.json();
       assert.equal(jIdx2.marks[hero.workKey].starred, true);
       assert.ok(jIdx2.customTags.includes('测试自定义'));
+
+      const readClock = () => {
+        const db = openLibraryDb(path.join(portalRoot, 'data', 'library.db'), { readonly: true });
+        try { return JSON.parse(db.getMeta('fields:' + hero.workKey)); } finally { db.close(); }
+      };
+      const batch = async (patch) => {
+        const res = await fetch(base + '/api/gallery/tags/batch', {
+          method: 'POST', headers: { ...hdrs, 'content-type': 'application/json' },
+          body: JSON.stringify({ items: [hero.workKey], ...patch })
+        });
+        assert.equal(res.status, 200);
+        return (await res.json()).updatedMarks[hero.workKey];
+      };
+      const before = readClock();
+      const tagged = await batch({ addTags: ['新标签'] });
+      assert.equal(tagged.note, '构图很棒');
+      assert.equal(readClock().note, before.note);
+      assert.equal(readClock().starred, before.starred);
+      const noTags = await batch({ removeTags: tagged.tags });
+      assert.deepEqual(noTags.tags, []);
+      await batch({ mode: 'import', merge: false, entries: [{ workKey: hero.workKey, note: '' }] });
+      const last = readClock();
+      assert.equal(await batch({ starred: false }), null);
+      assert.equal(readClock().note, last.note, '取消最后一项不能把未提交的字段全部清空');
+      assert.equal(readClock().position, last.position);
+      assert.ok(readClock().starred > last.starred);
     } finally {
       srv.close();
     }
@@ -862,7 +914,10 @@ test('V2.3-WE4 动态壁纸 2K 实景按需录制、独立窗试看、206 Range 
       meta: { group: '', fileCount: 3 }
     }]);
     db.close();
-    publish(portalRoot, { mounts: new Map([[diskUid, diskRoot]]) });
+    publish(portalRoot, {
+      templateRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+      mounts: new Map([[diskUid, diskRoot]])
+    });
 
     const fakeMp4 = Buffer.concat([Buffer.from('00000018667479706d703432', 'hex'), Buffer.alloc(64 * 1024, 0x5A)]);
     const captureCalls = [];
@@ -1465,6 +1520,789 @@ test('V3.0.1 文件夹形态设定集：完整统计多层 subFolders、标记 a
     assert.ok(colAssets.some((a) => a.subGroup === '2.图库收集/角色原画'));
     assert.ok(colAssets.some((a) => a.subGroup === '(根目录)'));
   } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('NEW-01: WE 实景预览缓存走独立白名单 isSafeWeScenePreviewRelPath，不被默认排除名误杀且拦截篡改路径', async () => {
+  // 1) 白名单正反边界（斜杠/大小写兼容，严禁 ..、盘符、UNC、额外子目录与非 we_*.mp4）
+  assert.equal(isSafeWeScenePreviewRelPath('0.个人图书馆门户\\data\\we-scene-previews\\we_2025206419.mp4'), true);
+  assert.equal(isSafeWeScenePreviewRelPath('0.个人图书馆门户/DATA/WE-Scene-Previews/WE_f_0123456789ab.MP4'), true);
+  assert.equal(isSafeWeScenePreviewRelPath('0.个人图书馆门户/data/we-scene-previews/../secret.mp4'), false);
+  assert.equal(isSafeWeScenePreviewRelPath('F:\\0.个人图书馆门户\\data\\we-scene-previews\\we_123456.mp4'), false);
+  assert.equal(isSafeWeScenePreviewRelPath('\\\\server\\share\\0.个人图书馆门户\\data\\we-scene-previews\\we_123456.mp4'), false);
+  assert.equal(isSafeWeScenePreviewRelPath('0.个人图书馆门户/data/we-scene-previews/sub/we_123456.mp4'), false);
+  assert.equal(isSafeWeScenePreviewRelPath('0.个人图书馆门户/data/we-scene-previews/other_123.mp4'), false);
+  assert.equal(isSafeWeScenePreviewRelPath('0.个人图书馆门户/data/we-scene-previews/we_123.mkv'), false);
+
+  // 2) 带默认 privacy.excludeNames: ['0.个人图书馆门户'] 扫描含 2K 实景预览缓存的画廊不再崩溃
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-new01-we-'));
+  try {
+    const fakeDrive = path.join(tmpBase, 'driveF');
+    const portalRoot = path.join(tmpBase, 'portal');
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    const weRoot = path.join(fakeDrive, '6.画廊', '3.壁纸库', '3.动态壁纸_WallpaperEngine');
+    const itemDir = path.join(weRoot, 'Someday_2025206419');
+    fs.mkdirSync(itemDir, { recursive: true });
+    fs.writeFileSync(path.join(itemDir, 'project.json'), JSON.stringify({ title: 'Someday', type: 'scene', file: 'scene.json' }), 'utf8');
+    fs.writeFileSync(path.join(weRoot, 'wallpaper_catalog.json'), JSON.stringify({
+      items: [{ workshop_id: '2025206419', title: 'Someday', display_type: 'scene', folder_name: 'Someday_2025206419', entry_file: 'scene.json' }]
+    }), 'utf8');
+    const previewDir = path.join(fakeDrive, '0.个人图书馆门户', 'data', 'we-scene-previews');
+    fs.mkdirSync(previewDir, { recursive: true });
+    fs.writeFileSync(path.join(previewDir, 'we_2025206419.mp4'), Buffer.alloc(64 * 1024, 0x33));
+
+    const cfg = {
+      libraryId: 'lib-new01-test',
+      drives: [{ id: 'F', diskUid: 'disk-new01-f', root: fakeDrive, label: 'F盘', role: 'primary' }],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: ['0.个人图书馆门户'] },
+      categories: [{
+        id: 'gallery',
+        title: '画廊',
+        sources: [{ drive: 'F', diskUid: 'disk-new01-f', path: '6.画廊', strategy: 'tree' }]
+      }]
+    };
+
+    const scanned = await scanGalleryIndex({
+      config: cfg,
+      portalRoot,
+      mounts: new Map([['disk-new01-f', fakeDrive]]),
+      writeToDisk: true
+    });
+    assert.equal(scanned.wallpaperEngine?.items?.length, 1);
+    assert.match(scanned.wallpaperEngine.items[0].scenePreviewRelPath, /we_2025206419\.mp4$/);
+    assert.equal(checkWorkbenchCoverage('gallery', scanned, cfg), 'complete');
+
+    // 3) 篡改 scenePreviewRelPath 为越界/非白名单路径必须被 checkWorkbenchCoverage 拦截
+    const tampered = structuredClone(scanned);
+    tampered.wallpaperEngine.items[0].scenePreviewRelPath = '0.个人图书馆门户/data/vault-auth.json';
+    assert.equal(checkWorkbenchCoverage('gallery', tampered, cfg), 'invalid');
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('NEW-02(lookup) & NEW-19: buildGalleryLookup 输出 matureWorkKeys，上锁视图重算混含福利向的文件夹画集且隐藏纯限制级画集', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-new02-new19-'));
+  try {
+    const fakeDrive = path.join(tmpBase, 'driveF');
+    const portalRoot = path.join(tmpBase, 'portal');
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    const galRoot = path.join(fakeDrive, '6.画廊');
+
+    // 公开单图 + 限制级单图
+    const singlePubDir = path.join(galRoot, '1.单图', '风景');
+    const singleMatDir = path.join(galRoot, '1.单图', '福利向');
+    // 混合文件夹画集：刻意让 01.福利向 排在 02.常规 前面，验证上锁态封面 ID 切换到公开图
+    const mixMatDir = path.join(galRoot, '2.作品集、设定集', 'ArtistMix', '01.福利向');
+    const mixPubDir = path.join(galRoot, '2.作品集、设定集', 'ArtistMix', '02.常规');
+    // 纯限制级文件夹画集：上锁态应整体隐藏且 workKey 进入 matureWorkKeys
+    const pureMatDir = path.join(galRoot, '2.作品集、设定集', 'ArtistPureNSFW', '福利向');
+    // 含一条限制级壁纸与一条公开壁纸的 Wallpaper Engine
+    const weRoot = path.join(galRoot, '3.壁纸库', '3.动态壁纸_WallpaperEngine');
+    for (const d of [singlePubDir, singleMatDir, mixMatDir, mixPubDir, pureMatDir, path.join(weRoot, 'SafeWP_10001'), path.join(weRoot, 'MatureWP_10002')]) {
+      fs.mkdirSync(d, { recursive: true });
+    }
+
+    const pngSmall = makePngBuffer(1920, 1080);
+    const pngBig = Buffer.concat([makePngBuffer(2560, 1440), Buffer.alloc(128, 0x11)]);
+    fs.writeFileSync(path.join(singlePubDir, 'sky.png'), pngSmall);
+    fs.writeFileSync(path.join(singleMatDir, 'secret-single.png'), pngSmall);
+    fs.writeFileSync(path.join(mixMatDir, '001-secret.png'), pngBig);
+    fs.writeFileSync(path.join(mixPubDir, '002-public.png'), pngSmall);
+    fs.writeFileSync(path.join(pureMatDir, 'only-secret.png'), pngSmall);
+    fs.writeFileSync(path.join(weRoot, 'SafeWP_10001', 'project.json'), JSON.stringify({ title: 'SafeWP', type: 'scene', contentrating: 'Everyone' }), 'utf8');
+    fs.writeFileSync(path.join(weRoot, 'MatureWP_10002', 'project.json'), JSON.stringify({ title: 'MatureWP', type: 'scene', contentrating: 'Mature' }), 'utf8');
+    fs.writeFileSync(path.join(weRoot, 'wallpaper_catalog.json'), JSON.stringify({
+      items: [
+        { workshop_id: '10001', title: 'SafeWP', display_type: 'scene', folder_name: 'SafeWP_10001', content_rating: 'Everyone' },
+        { workshop_id: '10002', title: 'MatureWP', display_type: 'scene', folder_name: 'MatureWP_10002', content_rating: 'Mature' }
+      ]
+    }), 'utf8');
+
+    const cfg = {
+      drives: [{ id: 'F', diskUid: 'disk-new19-f', root: fakeDrive, label: 'F盘', role: 'primary' }],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: [] },
+      categories: [{
+        id: 'gallery',
+        title: '画廊',
+        sources: [{ drive: 'F', diskUid: 'disk-new19-f', path: '6.画廊', strategy: 'tree' }]
+      }]
+    };
+
+    const scanned = await scanGalleryIndex({
+      config: cfg,
+      portalRoot,
+      mounts: new Map([['disk-new19-f', fakeDrive]]),
+      writeToDisk: false
+    });
+
+    // 验证 NEW-02: buildGalleryLookup 导出并精准收集 matureWorkKeys
+    const lookup = buildGalleryLookup(scanned);
+    assert.ok(lookup.matureWorkKeys instanceof Set, 'buildGalleryLookup 必须返回 matureWorkKeys Set');
+
+    const pubSingle = scanned.assets.find((a) => a.name === 'sky.png');
+    const matSingle = scanned.assets.find((a) => a.name === 'secret-single.png');
+    const mixMatImg = scanned.assets.find((a) => a.name === '001-secret.png');
+    const mixPubImg = scanned.assets.find((a) => a.name === '002-public.png');
+    const pureMatImg = scanned.assets.find((a) => a.name === 'only-secret.png');
+    const mixCol = scanned.artistCollections.find((c) => c.name === 'ArtistMix');
+    const pureCol = scanned.artistCollections.find((c) => c.name === 'ArtistPureNSFW');
+    const safeWe = scanned.wallpaperEngine.items.find((w) => w.workshopId === '10001');
+    const matWe = scanned.wallpaperEngine.items.find((w) => w.workshopId === '10002');
+
+    assert.equal(lookup.matureWorkKeys.has(matSingle.workKey), true);
+    assert.equal(lookup.matureWorkKeys.has(mixMatImg.workKey), true);
+    assert.equal(lookup.matureWorkKeys.has(pureMatImg.workKey), true);
+    assert.equal(lookup.matureWorkKeys.has(pureCol.workKey), true, '纯限制级文件夹画集自身 workKey 应归入 matureWorkKeys');
+    assert.equal(lookup.matureWorkKeys.has(matWe.workKey), true);
+    assert.equal(lookup.matureWorkKeys.has(pubSingle.workKey), false);
+    assert.equal(lookup.matureWorkKeys.has(mixPubImg.workKey), false);
+    assert.equal(lookup.matureWorkKeys.has(mixCol.workKey), false, '混含公开页的文件夹画集本身不应误判为全限制级');
+    assert.equal(lookup.matureWorkKeys.has(safeWe.workKey), false);
+
+    // 原始扫描中混合画集首位是限制级图（01.福利向 排在 02.常规 前面）
+    assert.equal(mixCol.pageCount, 2);
+    assert.equal(mixCol.coverAssetId, mixMatImg.id);
+
+    // 验证 NEW-19: 上锁态过滤后绝不泄露 福利向 子目录与页数，且封面切换为公开图、纯限制级画集彻底隐藏
+    const { galleryView, hiddenMatureWorkKeys } = filterGalleryIndexForLockedView(scanned);
+    assert.equal(galleryView.assets.some((a) => a.mature), false);
+    assert.equal(galleryView.artistCollections.length, 1, '纯限制级文件夹画集上锁态应隐藏');
+    const lockedMix = galleryView.artistCollections[0];
+    assert.equal(lockedMix.name, 'ArtistMix');
+    assert.equal(lockedMix.pageCount, 1);
+    assert.equal(lockedMix.sizeBytes, mixPubImg.sizeBytes);
+    assert.equal(lockedMix.coverAssetId, mixPubImg.id, '上锁态封面 ID 必须切换为过滤后的公开图');
+    assert.deepEqual(lockedMix.subFolders, [{ name: '02.常规', count: 1 }]);
+    assert.equal(JSON.stringify(galleryView.artistCollections).includes('福利向'), false, '上锁态画集不得泄露限制级子目录名');
+    assert.equal(galleryView.stats.artistStreamablePages, 1);
+    assert.equal(galleryView.wallpaperEngine.items.length, 1);
+    assert.equal(hiddenMatureWorkKeys.has(pureCol.workKey), true);
+    assert.equal(hiddenMatureWorkKeys.has(mixMatImg.workKey), true);
+    assert.equal(hiddenMatureWorkKeys.has(matWe.workKey), true);
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('NEW-20, NEW-21 & NEW-24: 启用 matureVault 禁 legacyPolicyKey 静默升级、按 (diskUid,relPath) 判权防跨盘误杀、vault 热插拔刷新与离线 allowHiddenRoot 收紧', () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-new20-21-24-'));
+  try {
+    const driveQ = path.join(tmpBase, 'driveQ');
+    const driveR = path.join(tmpBase, 'driveR');
+    const portalRoot = path.join(tmpBase, 'portal');
+    fs.mkdirSync(path.join(driveQ, 'PrivateBox', 'VaultShelf'), { recursive: true });
+    fs.writeFileSync(path.join(driveQ, 'PrivateBox', 'VaultShelf', 'secret-doc.txt'), 'secret-content', 'utf8');
+    fs.mkdirSync(path.join(driveR, 'PrivateBox', 'VaultShelf'), { recursive: true });
+    fs.writeFileSync(path.join(driveR, 'PrivateBox', 'VaultShelf', 'stranger-file.txt'), 'stranger-content', 'utf8');
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+
+    const baseCfg = {
+      libraryId: 'lib-vault-guard-test',
+      drives: [
+        { id: 'Q', diskUid: 'disk-q', root: 'Q:\\', label: '盘Q', role: 'primary' },
+        { id: 'R', diskUid: 'disk-r', root: 'R:\\', label: '盘R', role: 'media-overflow' }
+      ],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: [] },
+      categories: [{
+        id: 'literature',
+        title: '文学',
+        sources: [
+          { drive: 'Q', diskUid: 'disk-q', path: 'literature', strategy: 'tree' },
+          { drive: 'R', diskUid: 'disk-r', path: 'literature', strategy: 'tree' }
+        ]
+      }]
+    };
+    const vaultEnabledCfg = {
+      ...baseCfg,
+      matureVault: {
+        enabled: true,
+        folderNames: ['R18Zone'],
+        sources: [
+          { drive: 'Q', diskUid: 'disk-q', path: 'literature/private-zone', strategy: 'tree', allowHiddenRoot: true },
+          { drive: 'Q', diskUid: 'disk-q', path: 'PrivateBox', strategy: 'tree', allowHiddenRoot: true }
+        ]
+      }
+    };
+    const implicitVaultCfg = {
+      ...baseCfg,
+      matureVault: {
+        folderNames: ['R18Zone']
+      }
+    };
+
+    // === NEW-20: 启用 matureVault 时禁止 legacyPolicyKey 与新策略静默等价或自动升级 ===
+    const oldLegacy = legacyPolicyKey(baseCfg);
+    assert.equal(indexPolicyMatches(oldLegacy, baseCfg), true, '未启用 matureVault 时保持旧库兼容');
+    assert.equal(indexPolicyMatches(oldLegacy, vaultEnabledCfg), false, '启用 matureVault 后禁止 legacyPolicyKey 等价');
+    assert.equal(indexPolicyMatches(oldLegacy, implicitVaultCfg), false, '含有效分级规则时禁止 legacyPolicyKey 等价');
+
+    const db = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+    try {
+      db.upsertDisk({ diskUid: 'disk-q', displayCode: 'Q', label: '盘Q', role: 'primary' });
+      db.setMeta('policy:disk-q', oldLegacy);
+      db.setMeta('scan_policy', oldLegacy);
+
+      assert.equal(isDiskPolicyValid(db, 'disk-q', vaultEnabledCfg), false);
+      assert.equal(isDiskPolicyOutdated(db, 'disk-q', vaultEnabledCfg), true);
+      assert.equal(upgradeDiskPolicyCanonicalIfEquivalent(db, vaultEnabledCfg), 0, '启用 matureVault 时严禁静默盖新章');
+      assert.equal(db.getMeta('policy_canonical:disk-q'), null);
+      assert.equal(db.getMeta('scan_policy'), oldLegacy);
+
+      // 未启用 matureVault 的配置才允许等价升级
+      assert.equal(isDiskPolicyValid(db, 'disk-q', baseCfg), true);
+      assert.equal(isDiskPolicyOutdated(db, 'disk-q', baseCfg), false);
+      assert.ok(upgradeDiskPolicyCanonicalIfEquivalent(db, baseCfg) >= 1);
+      assert.equal(db.getMeta('policy_canonical:disk-q'), canonicalPolicyKey(baseCfg));
+    } finally {
+      db.close();
+    }
+
+    // === NEW-21: 统一按 (diskUid, relPath) 判权，防跨盘同名路径与换盘符误杀 ===
+    const blocked = workbenchPathFilter(vaultEnabledCfg);
+    assert.equal(blocked('disk-q', 'literature/private-zone/secret-q.txt'), true);
+    assert.equal(blocked('disk-r', 'literature/private-zone/public-r.txt'), false, '跨盘同名相对路径不得误杀盘R公开书');
+    assert.equal(isMatureVaultRelPath('disk-q', 'literature/private-zone/secret-q.txt', vaultEnabledCfg), true);
+    assert.equal(isMatureVaultRelPath('disk-r', 'literature/private-zone/public-r.txt', vaultEnabledCfg), false);
+
+    // 即使盘 R 换盘符挂载到原盘 Q 的盘符 Q:\，publishable 与 isMatureVaultPath(带 liveDisks) 也不得误杀盘 R 公开书
+    const pubBookOnRAtQ = {
+      categoryId: 'literature',
+      diskUid: 'disk-r',
+      relPath: 'literature/private-zone/public-r.txt',
+      path: 'Q:\\literature\\private-zone\\public-r.txt'
+    };
+    const secretBookOnQAtZ = {
+      categoryId: 'literature',
+      diskUid: 'disk-q',
+      relPath: 'literature/private-zone/secret-q.txt',
+      path: 'Z:\\literature\\private-zone\\secret-q.txt'
+    };
+    assert.equal(publishable(pubBookOnRAtQ, vaultEnabledCfg, blocked), true, '换盘符后盘R公开书不应被 publishable 误杀');
+    assert.equal(publishable(secretBookOnQAtZ, vaultEnabledCfg, blocked), false, '盘Q私密书无论挂到哪个盘符都必须拦截');
+
+    const liveSwapped = [
+      { diskUid: 'disk-r', displayCode: 'Q', currentRoot: 'Q:\\', isOnline: true },
+      { diskUid: 'disk-q', displayCode: 'Z', currentRoot: 'Z:\\', isOnline: true }
+    ];
+    assert.equal(isMatureVaultPath('Q:\\literature\\private-zone\\public-r.txt', vaultEnabledCfg, liveSwapped), false);
+    assert.equal(isMatureVaultPath('Z:\\literature\\private-zone\\secret-q.txt', vaultEnabledCfg, liveSwapped), true);
+
+    // === NEW-24: getVaultCatalog refresh=true 刷新 liveDisks + 禁盘符串扫陌生盘 + 收紧离线 allowHiddenRoot ===
+    const cache = { policy: 'p1', data: null, builtAtMs: 0 };
+    let onlineNow = false;
+    let refreshProbeCalls = 0;
+    const refreshLiveDisks = () => {
+      refreshProbeCalls++;
+      return onlineNow
+        ? [{ diskUid: 'disk-q', displayCode: 'Q', currentRoot: driveQ, isOnline: true }]
+        : [];
+    };
+
+    // 1) 离线启动：初始 0 项
+    const catCold = getVaultCatalog({
+      config: vaultEnabledCfg,
+      liveDisks: [],
+      refresh: false,
+      refreshLiveDisks,
+      cache,
+      policy: 'p1',
+      nowMs: 1000
+    });
+    assert.equal(catCold.items.length, 0);
+    assert.equal(refreshProbeCalls, 0);
+
+    // 2) 热插拔盘 Q 上线：refresh=false 命中旧缓存仍 0 项；refresh=true 强制刷新 liveDisks 立即扫出私密项
+    onlineNow = true;
+    const catCached = getVaultCatalog({
+      config: vaultEnabledCfg,
+      liveDisks: [],
+      refresh: false,
+      refreshLiveDisks,
+      cache,
+      policy: 'p1',
+      nowMs: 2000
+    });
+    assert.equal(catCached.items.length, 0);
+
+    const catRefreshed = getVaultCatalog({
+      config: vaultEnabledCfg,
+      liveDisks: [],
+      refresh: true,
+      refreshLiveDisks,
+      cache,
+      policy: 'p1',
+      nowMs: 2500
+    });
+    assert.equal(refreshProbeCalls, 1, 'refresh=true 必须触发强制刷新 liveDisks');
+    assert.equal(catRefreshed.items.length, 1);
+    assert.equal(catRefreshed.items[0].name, 'secret-doc.txt');
+    assert.equal(catRefreshed.liveDisks.length, 1);
+
+    // 3) 盘 Q 离线而陌生盘占用了盘符 Q：严禁回落盘符串扫陌生盘
+    const strangerOnly = [{ diskUid: 'disk-stranger', displayCode: 'Q', id: 'Q', currentRoot: driveR, isOnline: true }];
+    const catStranger = buildMatureVaultCatalog({ config: vaultEnabledCfg, disks: strangerOnly });
+    assert.equal(catStranger.items.length, 0, 'diskUid 缺席时严禁回落盘符串扫陌生盘');
+
+    // 配对库若来源未写 diskUid 且 drives 无匹配，同样拒绝盲扫
+    const missingUidCfg = {
+      ...vaultEnabledCfg,
+      drives: [{ id: 'F', diskUid: 'disk-f-only', root: 'F:\\', role: 'primary' }],
+      matureVault: {
+        enabled: true,
+        sources: [{ drive: 'Q', path: 'PrivateBox', strategy: 'tree', allowHiddenRoot: true }]
+      }
+    };
+    assert.equal(buildMatureVaultCatalog({ config: missingUidCfg, disks: strangerOnly }).items.length, 0);
+
+    // 4) 离线或配对未传 liveDisks 时严格收紧 allowHiddenRoot；仅目标盘在线且 diskUid 匹配才放行
+    const targetFile = path.join(driveQ, 'PrivateBox', 'VaultShelf', 'secret-doc.txt');
+    assert.equal(findMatchingHiddenAllowedRoot(targetFile, vaultEnabledCfg, []), '', '无在线盘时必须收紧 allowHiddenRoot');
+    assert.equal(
+      findMatchingHiddenAllowedRoot(targetFile, vaultEnabledCfg, [{ diskUid: 'disk-q', displayCode: 'Q', currentRoot: driveQ, isOnline: false }]),
+      '',
+      '目标盘离线时必须收紧 allowHiddenRoot'
+    );
+    assert.equal(
+      findMatchingHiddenAllowedRoot(targetFile, vaultEnabledCfg, strangerOnly),
+      '',
+      '陌生盘占盘符时必须收紧 allowHiddenRoot'
+    );
+    assert.equal(
+      findMatchingHiddenAllowedRoot(targetFile, vaultEnabledCfg, null),
+      '',
+      '已配对库未传入实时挂载列表时必须收紧 allowHiddenRoot'
+    );
+    assert.equal(
+      findMatchingHiddenAllowedRoot(targetFile, vaultEnabledCfg, [{ diskUid: 'disk-q', displayCode: 'Q', currentRoot: driveQ, isOnline: true }]).toLowerCase(),
+      path.join(driveQ, 'PrivateBox').toLowerCase(),
+      '仅目标盘确认在线且 diskUid 匹配时放行 allowHiddenRoot'
+    );
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('NEW-08(gallery/books) & NEW-39: 损坏/旧 schema 索引全盘在线自动自愈、断盘保留原件，以及大小写不敏感共享源根解析', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-new08-new39-gb-'));
+  try {
+    const fakeDrive = path.join(tmpBase, 'driveF');
+    const portalRoot = path.join(tmpBase, 'portal');
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(fakeDrive, '6.画廊', '1.单图'), { recursive: true });
+    fs.mkdirSync(path.join(fakeDrive, '5.文学', '1.小说'), { recursive: true });
+    fs.writeFileSync(path.join(fakeDrive, '6.画廊', '1.单图', 'sample.png'), makePngBuffer(1280, 720));
+    fs.writeFileSync(path.join(fakeDrive, '5.文学', '1.小说', '测试小说.txt'), '第一章 开始\n这是一段用于自愈回归测试的正文。\n', 'utf8');
+
+    // NEW-39: drives 注册大写 id='F' 与自定义 diskUid，来源故意写小写 drive='f' 且省略 diskUid
+    const cfg = {
+      libraryId: 'lib-new08-39-test',
+      drives: [{ id: 'F', diskUid: 'uid-custom-f', root: fakeDrive, label: '主盘F', role: 'primary' }],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: [] },
+      categories: [
+        { id: 'gallery', title: '画廊', sources: [{ drive: 'f', path: '6.画廊', strategy: 'tree' }] },
+        { id: 'literature', title: '文学', sources: [{ drive: 'f', path: '5.文学', strategy: 'tree' }] }
+      ]
+    };
+
+    // 验证共享大小写不敏感 helper
+    assert.equal(resolveSourceDiskUid({ drive: 'f', path: '6.画廊' }, cfg), 'uid-custom-f');
+    const resolvedGal = resolveWorkbenchSourceRoot({ drive: 'f', path: '6.画廊' }, cfg, new Map([['uid-custom-f', fakeDrive]]));
+    assert.ok(resolvedGal && resolvedGal.diskUid === 'uid-custom-f');
+    const untiedFallback = buildWorkbenchFallbackMountMap({ ...cfg, libraryId: '' }, null);
+    assert.equal(untiedFallback.get('uid-custom-f'), fakeDrive);
+
+    const galleryIdxFile = path.join(portalRoot, 'data', 'gallery-index.json');
+    const booksIdxFile = path.join(portalRoot, 'data', 'books-index.json');
+    const mountsOnline = new Map([['uid-custom-f', fakeDrive]]);
+    const mountsOffline = new Map();
+
+    // 1) 截断坏 JSON：全盘在线（普通扫描 & forceReprobe）均自愈覆盖重建
+    const brokenJson = '{"schemaVersion":"broken';
+    for (const forceReprobe of [false, true]) {
+      fs.writeFileSync(galleryIdxFile, brokenJson, 'utf8');
+      fs.writeFileSync(booksIdxFile, brokenJson, 'utf8');
+      const gRes = await scanGalleryIndex({ config: cfg, portalRoot, mounts: mountsOnline, forceReprobe, writeToDisk: true });
+      const bRes = await scanBooksIndex({ config: cfg, portalRoot, mounts: mountsOnline, forceReprobe, writeToDisk: true });
+      assert.equal(gRes.assets.length, 1);
+      assert.equal(gRes.assets[0].diskUid, 'uid-custom-f');
+      assert.equal(bRes.books.length, 1);
+      assert.equal(bRes.books[0].diskUid, 'uid-custom-f');
+      assert.equal(JSON.parse(fs.readFileSync(galleryIdxFile, 'utf8')).assets.length, 1);
+      assert.equal(JSON.parse(fs.readFileSync(booksIdxFile, 'utf8')).books.length, 1);
+    }
+
+    // 2) 旧 schema 版本：全盘在线同样自愈覆盖重建
+    const legacySchemaJson = JSON.stringify({ schemaVersion: '0.9-legacy', assets: [], books: [] });
+    fs.writeFileSync(galleryIdxFile, legacySchemaJson, 'utf8');
+    fs.writeFileSync(booksIdxFile, legacySchemaJson, 'utf8');
+    const gLegacyHealed = await scanGalleryIndex({ config: cfg, portalRoot, mounts: mountsOnline, forceReprobe: true, writeToDisk: true });
+    const bLegacyHealed = await scanBooksIndex({ config: cfg, portalRoot, mounts: mountsOnline, forceReprobe: true, writeToDisk: true });
+    assert.equal(gLegacyHealed.assets.length, 1);
+    assert.equal(bLegacyHealed.books.length, 1);
+
+    // 3) 断盘（scan.partial === true）遇损坏索引必须抛错且原封不动保留坏原件字节
+    fs.writeFileSync(galleryIdxFile, brokenJson, 'utf8');
+    fs.writeFileSync(booksIdxFile, brokenJson, 'utf8');
+    await assert.rejects(() => scanGalleryIndex({ config: cfg, portalRoot, mounts: mountsOffline, writeToDisk: true }));
+    await assert.rejects(() => scanBooksIndex({ config: cfg, portalRoot, mounts: mountsOffline, writeToDisk: true }));
+    assert.equal(fs.readFileSync(galleryIdxFile, 'utf8'), brokenJson, '断盘时不得覆盖损坏的 gallery-index.json 原件');
+    assert.equal(fs.readFileSync(booksIdxFile, 'utf8'), brokenJson, '断盘时不得覆盖损坏的 books-index.json 原件');
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('W5 NEW-02 & NEW-19: 上锁态 /api/gallery/mark 403、/api/gallery/tags/batch 零回显零写库、混合画集投影与限制级 no-store 零缩略图写盘', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-w5-gal-sec-'));
+  const diskRoot = path.join(tmpBase, 'drive-f');
+  const portalRoot = path.join(tmpBase, 'portal');
+  let srv = null;
+  try {
+    const pubImg = path.join(diskRoot, '6.画廊', '2.作品集', '混合画师', '日常', 'pub1.png');
+    const matImg = path.join(diskRoot, '6.画廊', '2.作品集', '混合画师', '福利向', 'secret1.png');
+    const pureMatImg = path.join(diskRoot, '6.画廊', '2.作品集', '纯限制画师', '福利向', 'only_secret.png');
+    const largeMatImg = path.join(diskRoot, '6.画廊', '1.壁纸与同人图', '福利向', 'big_secret.png');
+    const weRoot = path.join(diskRoot, '6.画廊', '3.壁纸库', '3.动态壁纸_WallpaperEngine');
+    const matWeDir = path.join(weRoot, 'SecretWeb_998877');
+    fs.mkdirSync(path.dirname(pubImg), { recursive: true });
+    fs.mkdirSync(path.dirname(matImg), { recursive: true });
+    fs.mkdirSync(path.dirname(pureMatImg), { recursive: true });
+    fs.mkdirSync(path.dirname(largeMatImg), { recursive: true });
+    fs.mkdirSync(matWeDir, { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+
+    const smallPng = makePngBuffer(800, 600);
+    // 构造 >170KB 的大 PNG 确保正常图片会进入缩略图生成路径，用来实证限制级图片零落盘 data/gallery-thumbs/
+    const largePng = Buffer.concat([makePngBuffer(1920, 1080), Buffer.alloc(180 * 1024, 0x41)]);
+    fs.writeFileSync(pubImg, smallPng);
+    fs.writeFileSync(matImg, smallPng);
+    fs.writeFileSync(pureMatImg, smallPng);
+    fs.writeFileSync(largeMatImg, largePng);
+    fs.writeFileSync(path.join(matWeDir, 'project.json'), JSON.stringify({ title: '限制动态壁纸', type: 'web', file: 'index.html', preview: 'preview.png' }), 'utf8');
+    fs.writeFileSync(path.join(matWeDir, 'preview.png'), largePng);
+    fs.writeFileSync(path.join(matWeDir, 'index.html'), '<!doctype html><html><body>secret-we</body></html>', 'utf8');
+    fs.writeFileSync(path.join(weRoot, 'wallpaper_catalog.json'), JSON.stringify({
+      summary: { total_items: 1, total_bytes: largePng.length + 100 },
+      items: [{
+        workshop_id: '998877',
+        title: '限制动态壁纸',
+        folder_name: 'SecretWeb_998877',
+        display_type: 'web',
+        content_rating: 'Mature',
+        tags: ['Anime'],
+        playlists: [],
+        entry_file: 'index.html',
+        preview_rel: 'preview.png',
+        file_count: 3,
+        total_bytes: largePng.length + 100,
+        latest_mtime: 1720000000,
+        has_executable: false
+      }]
+    }, null, 2), 'utf8');
+
+    const diskUid = 'disk-w5-gal-sec';
+    writeDiskIdentity(diskRoot, createNewDiskIdentity({ diskUid, label: '画廊测试盘', role: 'primary' }));
+    const cfg = {
+      libraryId: 'lib-w5-gal-sec',
+      drives: [{ id: 'F', diskUid, root: diskRoot, label: '画廊测试盘', role: 'primary', volumeSerial: 'W5GAL001' }],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: ['.library-disk.json'] },
+      matureVault: { enabled: true, folderNames: ['R18分级密室'], sources: [] },
+      categories: [
+        { id: 'gallery', order: 1, title: '画廊', sources: [{ drive: 'F', diskUid, path: '6.画廊', strategy: 'tree', minShelfDepth: 1 }] }
+      ]
+    };
+    fs.writeFileSync(path.join(portalRoot, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+    const db = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+    try {
+      db.setMeta('library_id', cfg.libraryId);
+      db.upsertDisk({ diskUid, displayCode: 'F', label: '画廊测试盘', role: 'primary', lastSeenMs: Date.now() });
+      db.replaceDiskItems(diskUid, [{
+        id: 'gal-root',
+        workKey: 'w:gallery:root',
+        categoryId: 'gallery',
+        subCategory: '',
+        folderPath: [],
+        name: '6.画廊',
+        diskUid,
+        relPath: '6.画廊',
+        path: path.join(diskRoot, '6.画廊'),
+        type: 'dir',
+        ext: '',
+        sizeBytes: 100,
+        mtimeMs: Date.now(),
+        pinned: false,
+        sortOrder: 0,
+        meta: {}
+      }]);
+    } finally {
+      db.close();
+    }
+    publish(portalRoot, {
+      templateRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+      mounts: new Map([[diskUid, diskRoot]])
+    });
+
+    srv = createServer({
+      portalRoot,
+      port: 0,
+      host: '127.0.0.1',
+      mountedDrivesProvider: () => [{ root: diskRoot, driveLetter: 'F', volumeLabel: '画廊测试盘', volumeSerial: 'W5GAL001', driveType: 'Removable', ready: true }]
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    const rc = await fetch(`${base}/api/catalog`, {
+      method: 'POST',
+      headers: { 'x-portal-app': 'catalog', origin: base, 'sec-fetch-site': 'same-origin' }
+    });
+    const token = (await rc.json()).session;
+    const hdrs = { 'x-portal-token': token, origin: base, 'sec-fetch-site': 'same-origin' };
+
+    // 设置并解锁分级区，先给限制级资产写入私密笔记与标签，再上锁验证越权零回显
+    const rSetup = await fetch(`${base}/api/vault/setup`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'w5-secret-pass' })
+    });
+    assert.equal(rSetup.status, 200);
+    const vt = (await rSetup.json()).vaultToken;
+    assert.ok(vt);
+    const vaultHdrs = { ...hdrs, 'x-vault-token': vt };
+
+    const rIdxUnlocked = await fetch(`${base}/api/gallery/index?refresh=1`, { headers: vaultHdrs });
+    assert.equal(rIdxUnlocked.status, 200);
+    const jUnlocked = await rIdxUnlocked.json();
+    const pubAsset = jUnlocked.gallery.assets.find((a) => /pub1\.png$/i.test(a.relPath));
+    const matAsset = jUnlocked.gallery.assets.find((a) => /big_secret\.png$/i.test(a.relPath));
+    const pureMatCol = jUnlocked.gallery.artistCollections.find((c) => c.name.includes('纯限制画师'));
+    const matWe = jUnlocked.gallery.wallpaperEngine.items.find((w) => w.mature);
+    assert.ok(pubAsset && matAsset && pureMatCol && matWe);
+
+    // 解锁态给限制级作品写入私密标签与私密笔记
+    const rSeedMat = await fetch(`${base}/api/gallery/mark`, {
+      method: 'POST',
+      headers: { ...vaultHdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ workKey: matAsset.workKey, starred: true, tags: ['绝密标签'], note: '绝密私房笔记' })
+    });
+    assert.equal(rSeedMat.status, 200);
+
+    // 验证 NEW-19：解锁态请求限制级缩略图、原图与网页壁纸均返回 Cache-Control: private, no-store 且零写入 data/gallery-thumbs/
+    const thumbsDir = path.join(portalRoot, 'data', 'gallery-thumbs');
+    const rMatThumb = await fetch(`${base}/api/gallery/thumb?id=${encodeURIComponent(matAsset.id)}`, { headers: vaultHdrs });
+    assert.equal(rMatThumb.status, 200);
+    assert.equal(rMatThumb.headers.get('cache-control'), 'private, no-store');
+    await rMatThumb.arrayBuffer();
+
+    const rMatImg = await fetch(`${base}/api/gallery/image?id=${encodeURIComponent(matAsset.id)}`, { headers: vaultHdrs });
+    assert.equal(rMatImg.status, 200);
+    assert.equal(rMatImg.headers.get('cache-control'), 'private, no-store');
+    await rMatImg.arrayBuffer();
+
+    const rMatWeThumb = await fetch(`${base}/api/gallery/thumb?weId=${encodeURIComponent(matWe.id)}`, { headers: vaultHdrs });
+    assert.equal(rMatWeThumb.status, 200);
+    assert.equal(rMatWeThumb.headers.get('cache-control'), 'private, no-store');
+    await rMatWeThumb.arrayBuffer();
+
+    const rMatWeWeb = await fetch(`${base}/api/gallery/we-web/${encodeURIComponent(token)}/${encodeURIComponent(matWe.id)}/index.html`, {
+      headers: { 'x-vault-token': vt }
+    });
+    assert.equal(rMatWeWeb.status, 200);
+    assert.equal(rMatWeWeb.headers.get('cache-control'), 'private, no-store');
+    await rMatWeWeb.text();
+
+    const thumbFiles = fs.existsSync(thumbsDir) ? fs.readdirSync(thumbsDir) : [];
+    assert.equal(thumbFiles.length, 0, '限制级画廊资产缩略图严禁落盘 data/gallery-thumbs/');
+
+    // 上锁会话
+    const rLock = await fetch(`${base}/api/vault/lock`, { method: 'POST', headers: vaultHdrs });
+    assert.equal(rLock.status, 200);
+
+    // 验证 NEW-19 上锁态混合文件夹画集视图投影：隐藏纯限制画集，重算混合画集且零暴露「福利向」
+    const rIdxLocked = await fetch(`${base}/api/gallery/index`, { headers: hdrs });
+    assert.equal(rIdxLocked.status, 200);
+    const jLocked = await rIdxLocked.json();
+    assert.equal(jLocked.gallery.artistCollections.some((c) => c.name.includes('纯限制画师')), false);
+    const mixedLocked = jLocked.gallery.artistCollections.find((c) => c.name.includes('混合画师'));
+    assert.ok(mixedLocked, '混合画集公开页应保留');
+    assert.equal(mixedLocked.pageCount, 1);
+    assert.equal(mixedLocked.coverAssetId, pubAsset.id);
+    assert.equal(mixedLocked.subFolders.some((sf) => /福利向/.test(sf.name)), false);
+    assert.equal(jLocked.marks[matAsset.workKey], undefined, '上锁态索引不得返回限制级标注');
+
+    // 验证 NEW-02：上锁态 POST /api/gallery/mark 命中限制级资产/画集/壁纸均返回 403 { ok:false, locked:true }，绝不回显私密笔记
+    for (const wk of [matAsset.workKey, pureMatCol.workKey, matWe.workKey]) {
+      const rDen = await fetch(`${base}/api/gallery/mark`, {
+        method: 'POST',
+        headers: { ...hdrs, 'content-type': 'application/json' },
+        body: JSON.stringify({ workKey: wk, tags: ['探测'] })
+      });
+      assert.equal(rDen.status, 403);
+      const jDen = await rDen.json();
+      assert.equal(jDen.ok, false);
+      assert.equal(jDen.locked, true);
+      assert.equal(JSON.stringify(jDen).includes('绝密'), false);
+    }
+
+    // 验证 NEW-02：上锁态 POST /api/gallery/tags/batch（batch 与 import 双模式）对限制级项静默跳过，零写库、零计入 matched、零回显私密标签/笔记
+    const rBatchLocked = await fetch(`${base}/api/gallery/tags/batch`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'batch', items: [matAsset.workKey, pubAsset.workKey], addTags: ['公开标签'] })
+    });
+    assert.equal(rBatchLocked.status, 200);
+    const jBatchLocked = await rBatchLocked.json();
+    assert.equal(jBatchLocked.matched, 1);
+    assert.equal(jBatchLocked.skipped, 1);
+    assert.equal(jBatchLocked.updatedMarks[matAsset.workKey], undefined);
+    assert.ok(jBatchLocked.updatedMarks[pubAsset.workKey]);
+    assert.equal(JSON.stringify(jBatchLocked).includes('绝密'), false);
+
+    const rImportLocked = await fetch(`${base}/api/gallery/tags/batch`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'import',
+        entries: [
+          { workKey: matAsset.workKey, tags: ['篡改导入'], note: '篡改笔记' },
+          { relPath: matAsset.relPath, tags: ['按路径探测'] }
+        ]
+      })
+    });
+    assert.equal(rImportLocked.status, 200);
+    const jImportLocked = await rImportLocked.json();
+    assert.equal(jImportLocked.matched, 0);
+    assert.equal(jImportLocked.skipped, 2);
+    assert.deepEqual(jImportLocked.updatedMarks, {});
+
+    // 核查 DB：限制级原私密标注原封不动未被篡改
+    const checkDb = openLibraryDb(path.join(portalRoot, 'data', 'library.db'), { readonly: true });
+    try {
+      const stored = checkDb.getUserMark(matAsset.workKey);
+      assert.equal(stored.note, '绝密私房笔记');
+      assert.deepEqual(stored.lastPosition?.galleryTags, ['绝密标签']);
+    } finally {
+      checkDb.close();
+    }
+  } finally {
+    if (srv) await new Promise((r) => srv.close(r));
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('W5 NEW-23, NEW-24 & NEW-38: 缺主索引/改策略单刷工作台在线、离线启动热插拔 /api/vault/catalog?refresh=1 与分级裸图漫画 reqState', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-w5-hotplug-'));
+  const diskRoot = path.join(tmpBase, 'drive-f');
+  const portalRoot = path.join(tmpBase, 'portal');
+  let srv = null;
+  try {
+    const pubGal = path.join(diskRoot, '6.画廊', '1.壁纸与同人图', 'online_ok.png');
+    const vaultMangaDir = path.join(diskRoot, '2.漫画', '福利向', '私密裸图漫');
+    const vaultPage0 = path.join(vaultMangaDir, '001.png');
+    fs.mkdirSync(path.dirname(pubGal), { recursive: true });
+    fs.mkdirSync(vaultMangaDir, { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    fs.writeFileSync(pubGal, makePngBuffer(640, 480));
+    fs.writeFileSync(vaultPage0, makePngBuffer(500, 700));
+
+    const diskUid = 'disk-w5-hotplug';
+    writeDiskIdentity(diskRoot, createNewDiskIdentity({ diskUid, label: '热插拔盘', role: 'primary' }));
+    const cfg = {
+      libraryId: 'lib-w5-hotplug',
+      drives: [{ id: 'F', diskUid, root: diskRoot, label: '热插拔盘', role: 'primary', volumeSerial: 'W5HOT001' }],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: ['.library-disk.json'] },
+      matureVault: {
+        enabled: true,
+        folderNames: ['福利向'],
+        sources: [{ drive: 'F', diskUid, path: '2.漫画\\福利向', strategy: 'tree' }]
+      },
+      categories: [
+        { id: 'manga', order: 1, title: '漫画', sources: [{ drive: 'F', diskUid, path: '2.漫画', strategy: 'tree' }] },
+        { id: 'gallery', order: 2, title: '画廊', sources: [{ drive: 'F', diskUid, path: '6.画廊', strategy: 'tree', minShelfDepth: 1 }] }
+      ]
+    };
+    fs.writeFileSync(path.join(portalRoot, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+    const db = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+    try {
+      db.setMeta('library_id', cfg.libraryId);
+      db.upsertDisk({ diskUid, displayCode: 'F', label: '热插拔盘', role: 'primary', lastSeenMs: Date.now() });
+    } finally {
+      db.close();
+    }
+
+    // 1) 故意不生成 library-index.json，并且启动时模拟硬盘处于离线状态
+    let pluggedIn = false;
+    const driveEntry = { root: diskRoot, driveLetter: 'F', volumeLabel: '热插拔盘', volumeSerial: 'W5HOT001', driveType: 'Removable', ready: true };
+    srv = createServer({
+      portalRoot,
+      port: 0,
+      host: '127.0.0.1',
+      mountedDrivesProvider: () => (pluggedIn ? [driveEntry] : [])
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    const token = getOrCreateLocalToken(portalRoot);
+    const hdrs = { 'x-portal-token': token, origin: base, 'sec-fetch-site': 'same-origin' };
+
+    const rSetup = await fetch(`${base}/api/vault/setup`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'hotplug-pass' })
+    });
+    const vt = (await rSetup.json()).vaultToken;
+    const vaultHdrs = { ...hdrs, 'x-vault-token': vt };
+
+    // 离线态 /api/vault/catalog 为 0
+    const rVaultOff = await fetch(`${base}/api/vault/catalog`, { headers: vaultHdrs });
+    assert.equal(rVaultOff.status, 200);
+    assert.equal((await rVaultOff.json()).items.length, 0);
+
+    // 2) 热插拔接入移动硬盘（仍缺 library-index.json！）
+    pluggedIn = true;
+
+    // NEW-24: /api/vault/catalog?refresh=1 强制刷新 liveDisks 并识别热插拔内容
+    const rVaultOn = await fetch(`${base}/api/vault/catalog?refresh=1`, { headers: vaultHdrs });
+    assert.equal(rVaultOn.status, 200);
+    const jVaultOn = await rVaultOn.json();
+    assert.ok(jVaultOn.items.length >= 1, '热插拔后 /api/vault/catalog?refresh=1 应识别私密区作品');
+
+    // NEW-38: 解锁态访问分级裸图漫画目录 /api/manga/toc 与 /api/manga/page（走 reqState 而非 ctx）
+    const rMangaToc = await fetch(`${base}/api/manga/toc`, {
+      method: 'POST',
+      headers: { ...vaultHdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ path: vaultMangaDir })
+    });
+    assert.equal(rMangaToc.status, 200);
+    const jMangaToc = await rMangaToc.json();
+    assert.equal(jMangaToc.ok, true);
+    assert.ok(jMangaToc.volumes.length >= 1 && jMangaToc.volumes[0].kind === 'images');
+
+    const rMangaPage = await fetch(`${base}/api/manga/page?path=${encodeURIComponent(vaultMangaDir)}&page=0`, {
+      headers: vaultHdrs
+    });
+    assert.equal(rMangaPage.status, 200, '裸图分级漫画读页传入 reqState 必须返回 200 而非 403');
+    const pageBuf = Buffer.from(await rMangaPage.arrayBuffer());
+    assert.equal(pageBuf[0], 0x89);
+
+    // NEW-23a: 缺 library-index.json 时单刷画廊仍识别在线盘，不再假离线返回 0
+    const rGalMissingIdx = await fetch(`${base}/api/gallery/index?refresh=1`, { headers: hdrs });
+    assert.equal(rGalMissingIdx.status, 200);
+    const jGalMissingIdx = await rGalMissingIdx.json();
+    assert.equal(jGalMissingIdx.gallery.assets.length, 1, '缺主索引时单刷画廊必须识别在线盘');
+
+    // NEW-23b: 存在旧策略不匹配的 library-index.json 时，单刷画廊仍识别在线盘
+    fs.writeFileSync(path.join(portalRoot, 'data', 'library-index.json'), JSON.stringify({
+      generatedAtLocal: '2026-01-01',
+      policy: 'outdated-policy-hash',
+      drives: [],
+      items: []
+    }), 'utf8');
+    const rGalStalePolicy = await fetch(`${base}/api/gallery/index?refresh=1`, { headers: hdrs });
+    assert.equal(rGalStalePolicy.status, 200);
+    const jGalStalePolicy = await rGalStalePolicy.json();
+    assert.equal(jGalStalePolicy.gallery.assets.length, 1, '主索引策略失效时单刷画廊仍须正常在线');
+  } finally {
+    if (srv) await new Promise((r) => srv.close(r));
     try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
   }
 });

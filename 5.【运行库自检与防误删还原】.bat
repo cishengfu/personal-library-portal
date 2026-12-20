@@ -1,47 +1,48 @@
 @echo off
-chcp 65001 >nul
 setlocal
+set "PORTAL_PREFIX=%~dp0"
+set "PORTAL_DIR=%PORTAL_PREFIX%"
+if not "%PORTAL_DIR:~-2%"==":\" if "%PORTAL_DIR:~-1%"=="\" set "PORTAL_DIR=%PORTAL_DIR:~0,-1%"
+set "NODE_BIN="
+set "RC=1"
+set "RUNTIME_TOOL=%PORTAL_PREFIX%scripts\restore-runtime.mjs"
+set "POWERSHELL=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 
-set "PORTAL_DIR=%~dp0"
-if "%PORTAL_DIR:~-1%"=="\" set "PORTAL_DIR=%PORTAL_DIR:~0,-1%"
+if not exist "%RUNTIME_TOOL%" goto :no_node
 
-set "NODE_BIN=%PORTAL_DIR%\runtime\node\node.exe"
-if not exist "%NODE_BIN%" (
-  where node >nul 2>&1
-  if not errorlevel 1 (
-    set "NODE_BIN=node"
-  )
-)
+if not exist "%PORTAL_PREFIX%runtime\node\node.exe" goto :try_sys_node
+"%POWERSHELL%" -NoProfile -NonInteractive -Command "try { $ErrorActionPreference='Stop'; $r=Join-Path $env:PORTAL_DIR 'runtime'; $m=Get-Content -LiteralPath (Join-Path $r 'manifest.json') -Encoding UTF8 -Raw | ConvertFrom-Json; $n=$m.components | Where-Object { $_.id -eq 'node' } | Select-Object -First 1; if (-not $n -or -not $n.keyExeSha256) { exit 1 }; if ((Get-FileHash -LiteralPath (Join-Path $r 'node\node.exe') -Algorithm SHA256).Hash -ne $n.keyExeSha256.ToUpperInvariant()) { exit 1 } } catch { exit 1 }" >nul 2>&1
+if not errorlevel 1 set "NODE_BIN=%PORTAL_PREFIX%runtime\node\node.exe"
+if defined NODE_BIN goto :check
 
-if not exist "%NODE_BIN%" if /i not "%NODE_BIN%"=="node" (
-  echo [提醒] 检测到便携版 node.exe 缺失，正在尝试使用盘内 7z 从冷备压缩包先行恢复 Node.js...
-  if exist "%PORTAL_DIR%\runtime\7z\7z.exe" if exist "%PORTAL_DIR%\runtime\_archives\node.7z" (
-    "%PORTAL_DIR%\runtime\7z\7z.exe" x -y "-o%PORTAL_DIR%\runtime\node" "%PORTAL_DIR%\runtime\_archives\node.7z" >nul
-  )
-  if exist "%PORTAL_DIR%\runtime\node\node.exe" set "NODE_BIN=%PORTAL_DIR%\runtime\node\node.exe"
-)
+:try_sys_node
+where.exe node.exe >nul 2>&1
+if errorlevel 1 goto :try_bootstrap
+node.exe -e "process.exit(Number(process.versions.node.split('.')[0])>=18?0:1)" >nul 2>&1
+if not errorlevel 1 set "NODE_BIN=node.exe"
+if defined NODE_BIN goto :check
 
-if not defined NODE_BIN (
-  echo [错误] 缺少 Node.js 且无法自动还原，请手动解压 runtime\_archives\node.7z 到 runtime\node\ 后重试。
-  pause
-  exit /b 1
-)
+:try_bootstrap
+"%POWERSHELL%" -NoProfile -NonInteractive -Command "$tmp=$null; try { $ErrorActionPreference='Stop'; $r=Join-Path $env:PORTAL_DIR 'runtime'; $m=Get-Content -LiteralPath (Join-Path $r 'manifest.json') -Encoding UTF8 -Raw | ConvertFrom-Json; $n=$m.components | Where-Object { $_.id -eq 'node' } | Select-Object -First 1; if (-not $n -or -not $n.keyExeSha256 -or -not $n.archiveRelPath -or -not $n.archiveSha256) { exit 1 }; $arcDir=[IO.Path]::GetFullPath((Join-Path $r '_archives')); $arc=[IO.Path]::GetFullPath((Join-Path $env:PORTAL_DIR $n.archiveRelPath)); if (-not [IO.Path]::GetDirectoryName($arc).Equals($arcDir,[StringComparison]::OrdinalIgnoreCase)) { exit 1 }; if ((Get-FileHash -LiteralPath $arc -Algorithm SHA256).Hash -ne $n.archiveSha256.ToUpperInvariant()) { exit 1 }; if ($n.archiveParts) { foreach ($p in $n.archiveParts) { $pa=[IO.Path]::GetFullPath((Join-Path $env:PORTAL_DIR $p.rel)); if (-not [IO.Path]::GetDirectoryName($pa).Equals($arcDir,[StringComparison]::OrdinalIgnoreCase)) { exit 1 }; if ((Get-FileHash -LiteralPath $pa -Algorithm SHA256).Hash -ne $p.sha256.ToUpperInvariant()) { exit 1 } } }; $tmp=Join-Path $env:TEMP ('plp-node-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $tmp | Out-Null; $isZip=[IO.Path]::GetExtension($arc).Equals('.zip',[StringComparison]::OrdinalIgnoreCase); $tool=Join-Path $r '7z\7z.exe'; $z=$m.components | Where-Object { $_.id -eq '7z' } | Select-Object -First 1; $use7z=$false; if ($z -and $z.keyExeSha256 -and (Test-Path -LiteralPath $tool) -and ((Get-FileHash -LiteralPath $tool -Algorithm SHA256).Hash -eq $z.keyExeSha256.ToUpperInvariant())) { $dll=$z.extraExes | Where-Object { $_.rel -ieq 'runtime\7z\7z.dll' } | Select-Object -First 1; if (-not $dll -or ((Test-Path -LiteralPath (Join-Path $r '7z\7z.dll')) -and ((Get-FileHash -LiteralPath (Join-Path $r '7z\7z.dll') -Algorithm SHA256).Hash -eq $dll.sha256.ToUpperInvariant()))) { $use7z=$true } }; if ($use7z) { & $tool e -y ('-o' + $tmp) $arc node.exe -r | Out-Null; if ($LASTEXITCODE -ne 0) { exit 1 } } elseif ($isZip) { Expand-Archive -LiteralPath $arc -DestinationPath $tmp -Force } else { exit 1 }; $nodeItem=Get-ChildItem -LiteralPath $tmp -Filter 'node.exe' -File -Recurse | Select-Object -First 1; if (-not $nodeItem) { exit 1 }; if ((Get-FileHash -LiteralPath $nodeItem.FullName -Algorithm SHA256).Hash -ne $n.keyExeSha256.ToUpperInvariant()) { exit 1 }; & $nodeItem.FullName $env:RUNTIME_TOOL --root ($env:PORTAL_PREFIX + '.') --restore --only node; if ($LASTEXITCODE -ne 0) { exit 1 } } catch { exit 1 } finally { if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }" 2>nul
+if errorlevel 1 goto :no_node
+if not exist "%PORTAL_PREFIX%runtime\node\node.exe" goto :no_node
+set "NODE_BIN=%PORTAL_PREFIX%runtime\node\node.exe"
 
-echo ====================================================
-echo   个人图书馆 · 便携运行库体检与防误删还原工具
-echo ====================================================
-"%NODE_BIN%" "%PORTAL_DIR%\scripts\restore-runtime.mjs" --root "%PORTAL_DIR%" --check
-if errorlevel 1 (
-  echo.
-  echo [发现组件缺失或校验不一致] 正在从 runtime\_archives\ 自动解压还原...
-  "%NODE_BIN%" "%PORTAL_DIR%\scripts\restore-runtime.mjs" --root "%PORTAL_DIR%" --restore
-  echo.
-  echo [还原后复检结果]
-  "%NODE_BIN%" "%PORTAL_DIR%\scripts\restore-runtime.mjs" --root "%PORTAL_DIR%" --check
-) else (
-  echo.
-  echo [全部通过] 全部 9 项便携运行库、双浏览器与根目录启动器完好无损！
-)
-echo.
-pause
-exit /b 0
+:check
+"%NODE_BIN%" "%RUNTIME_TOOL%" --root "%PORTAL_PREFIX%." --check
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="2" goto :finish
+"%NODE_BIN%" "%RUNTIME_TOOL%" --root "%PORTAL_PREFIX%." --restore
+set "RESTORE_RC=%ERRORLEVEL%"
+"%NODE_BIN%" "%RUNTIME_TOOL%" --root "%PORTAL_PREFIX%." --check
+set "RC=%ERRORLEVEL%"
+if not "%RESTORE_RC%"=="0" set "RC=%RESTORE_RC%"
+goto :finish
+
+:no_node
+echo [ERROR] Verified Node.js 18+ is unavailable. Please restore runtime\node and runtime\manifest.json.
+set "RC=1"
+
+:finish
+if not defined PORTAL_NO_PAUSE pause
+exit /b %RC%

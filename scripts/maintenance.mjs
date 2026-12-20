@@ -7,18 +7,30 @@ import { scanGalleryIndex } from './gallery.mjs';
 import { scanPhotosIndex } from './photos.mjs';
 import { scanMusicIndex } from './music.mjs';
 import { scanBooksIndex } from './books.mjs';
-import { readJson, publish } from './projection.mjs';
-import { lockHomes } from './guard.mjs';
+import { readJson, publishDetailed } from './projection.mjs';
+import { lockHomes, newRefreshStages, workbenchStage, finishRefresh } from './guard.mjs';
 import { syncIfPrimaryOnline } from './sync-home.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * 提炼简短脱敏中文阶段错误（剥离多级本机盘符/UNC 绝对路径与换行，保留核心中文说明，绝不吞错）。
+ */
+export function sanitizeStageError(err, fallback = '读写或校验失败') {
+  const raw = String(err?.message || err || '').replace(/[\r\n]+/g, ' ').trim();
+  if (!raw) return fallback;
+  const cleaned = raw
+    .replace(/[A-Za-z]:\\(?:[^\\/:*?"<>|\s]+\\)+([^\\/:*?"<>|\s]+)/g, '…\\$1')
+    .replace(/\\\\[^\\/\s]+\\[^\\/\s]+(?:\\[^\\/:*?"<>|\s]+)*/g, '…');
+  return cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned;
+}
+
 function tryBindPort(port) {
   return new Promise((resolve, reject) => {
     const server = net.createServer((s) => s.destroy());
     server.once('error', (err) => {
-      try { server.close(); } catch {}
+      try { server.close(); } catch (closeErr) { void closeErr; }
       reject(err);
     });
     server.listen(port, '127.0.0.1', () => resolve(server));
@@ -130,6 +142,155 @@ export async function acquireMaintenancePort(port, {
   );
 }
 
+// 主扫描返回的离线项也带有上一次的 root，只能用 ready 明确为真的条目。
+export async function refreshWorkbenches(portalRoot, scan, fullMode = false, {quiet=false}={}) {
+  const readCurrentConfig=()=>readJson(path.join(portalRoot,'config.json'));
+  const config=readCurrentConfig();
+  const mounts=new Map();
+  for (const d of scan?.indexPayload?.drives || []) {
+    if (d?.ready === true && d.diskUid && d.root) mounts.set(d.diskUid,d.root);
+  }
+  const options = { config, portalRoot, mounts, forceReprobe: fullMode, writeToDisk: true, readCurrentConfig };
+  const stages={};
+  for (const [key,label,run] of [
+    ['gallery','画廊',scanGalleryIndex],['photos','照片',scanPhotosIndex],
+    ['music','音乐',scanMusicIndex],['books','文学',scanBooksIndex]
+  ]) {
+    try {
+      stages[key]=workbenchStage(key,await run(options));
+    } catch (err) {
+      const error = sanitizeStageError(err, `${label}索引刷新失败`);
+      stages[key]={status:'failed',error};
+    }
+    if (!quiet) {
+      const s=stages[key];
+      if (s.status==='success') console.log(label+'索引已刷新，共 '+s.count+' 项');
+      else if (s.status==='failed') console.warn(`${label}索引刷新失败：${s.error || '请检查读写状态'}`);
+      else console.warn(label+'部分来源离线，待重新连接后刷新');
+    }
+  }
+  return stages;
+}
+
+/**
+ * 执行完整 7 阶段（scan / publish / gallery / photos / music / books / sync）离线维护刷新，
+ * 返回结构化结果与建议退出码（0 正常或非严格延期；2 存在硬故障或 --strict 下延期）。
+ */
+export async function runMaintenanceRefresh(local, {
+  fullMode = false,
+  strict = false,
+  quiet = false,
+  mountedDrives = null
+} = {}) {
+  const cfgPath = path.join(local, 'config.json');
+  const cfg = readJson(cfgPath);
+
+  const runOnePass = async () => {
+    const stages = newRefreshStages();
+    let scanned;
+    try {
+      scanned = await runScan({
+        portalRoot: local,
+        fullMode,
+        mountedDrives,
+        quiet,
+        autoIssueIdentity: false,
+        deferPublication: true
+      });
+      stages.scan = { status: 'success', count: scanned.indexPayload.items.length };
+    } catch (scanErr) {
+      stages.scan = { status: 'failed', error: sanitizeStageError(scanErr, '主目录扫描失败') };
+      throw Object.assign(new Error(`主目录扫描失败：${stages.scan.error}`), { stages });
+    }
+
+    const unlock = lockHomes([local]);
+    try {
+      const pubRes = publishDetailed(local, { mirror: true });
+      const failedMirrors = (pubRes.mirrorResults || []).filter((m) => !m.ok);
+      if (failedMirrors.length > 0) {
+        const mirrorWarnings = failedMirrors.map((m) => ({
+          path: m.path,
+          error: sanitizeStageError(m.error, '离线镜像写入失败')
+        }));
+        stages.publish = { status: 'deferred', published: Boolean(pubRes.published), mirrorWarnings };
+        if (!quiet) {
+          console.warn(`主馆快照已安全发布，但 ${failedMirrors.length} 个外部镜像写入失败：${mirrorWarnings.map((w) => w.error).join('；')}`);
+        }
+      } else {
+        stages.publish = { status: 'success', published: Boolean(pubRes.published) };
+      }
+    } catch (pubErr) {
+      stages.publish = { status: 'failed', error: sanitizeStageError(pubErr, '快照发布失败') };
+      throw Object.assign(new Error(`快照发布失败：${stages.publish.error}`), { stages });
+    } finally {
+      unlock();
+    }
+
+    Object.assign(stages, await refreshWorkbenches(local, scanned, fullMode, { quiet }));
+    if (!quiet) console.log('本机已刷新 ' + scanned.indexPayload.items.length + ' 项');
+
+    let syncResult;
+    try {
+      syncResult = await syncIfPrimaryOnline({ localHomeDir: local, mountedDrives, quiet });
+    } catch (syncErr) {
+      syncResult = {
+        primaryOnline: true,
+        error: sanitizeStageError(syncErr, '主盘同步失败')
+      };
+    }
+    return { scanned, stages, syncResult };
+  };
+
+  let pass = await runOnePass();
+  if (
+    !pass.syncResult?.error &&
+    pass.syncResult?.primaryOnline &&
+    pass.syncResult?.configSyncDir === 'peer-to-local' &&
+    pass.syncResult?.rescanRequiredDisks?.length > 0
+  ) {
+    if (!quiet) console.log('主盘配置策略已更新，正在按最新策略自动补扫在线硬盘...');
+    const followPass = await runOnePass();
+    if (!quiet) console.log('按新策略补扫完成：' + followPass.scanned.indexPayload.items.length + ' 项');
+    pass = followPass;
+  }
+
+  const latestCfg = readJson(cfgPath);
+  const summary = finishRefresh(pass.stages, pass.syncResult, Boolean(latestCfg.libraryId || cfg.libraryId));
+  const exitCode = (!summary.ok || (strict && summary.outcome === 'deferred')) ? 2 : 0;
+
+  if (!quiet) {
+    if (pass.stages.sync.status === 'failed') {
+      const detail = pass.stages.sync.error
+        || (pass.stages.sync.failedSkipped?.length
+          ? `工作台同步异常：${pass.stages.sync.failedSkipped.map((k) => `${k}(${pass.stages.sync.skippedReasons?.[k] || 'failed'})`).join('、')}`
+          : '请检查主盘和工作台状态');
+      console.warn(`部分同步未完成：${detail}`);
+    } else if (pass.stages.sync.status === 'deferred') {
+      const reasons = [];
+      if (pass.syncResult?.mirrorError) reasons.push(`外部镜像待补发（${pass.syncResult.mirrorError}）`);
+      if (pass.syncResult?.bookMetadataWarning) reasons.push(pass.syncResult.bookMetadataWarning);
+      if (pass.stages.sync.skipped?.length) reasons.push(`部分工作台来源离线或待重扫（${pass.stages.sync.skipped.join('、')}）`);
+      console.warn(reasons.length > 0 ? `主盘同步待完成（已保留本机版本）：${reasons.join('；')}` : '主盘同步待完成，已保留本机版本。');
+    } else if (pass.stages.sync.status === 'success') {
+      console.log('主盘已同步');
+    }
+    if (pass.syncResult?.programDifference?.different) {
+      console.warn(`程序版本差异提醒：${pass.syncResult.programDifference.summary}`);
+    }
+    if (pass.syncResult?.rescanRequiredDisks?.length > 0) {
+      const names = pass.syncResult.rescanRequiredDisks.map((d) => `${d.label || d.diskUid}(${d.reason})`).join('、');
+      console.log('以下硬盘策略已过期，待对应硬盘连接后请再次刷新：' + names);
+    }
+  }
+
+  return {
+    ...summary,
+    syncResult: pass.syncResult,
+    scanned: pass.scanned,
+    exitCode
+  };
+}
+
 async function main() {
   const local = path.resolve(path.dirname(__filename), '..');
   const cfgPath = path.join(local, 'config.json');
@@ -148,102 +309,11 @@ async function main() {
   try {
     reservation = await acquireMaintenancePort(port);
     const fullMode = process.argv.includes('--full');
-    const scanned = await runScan({ portalRoot: local, fullMode, autoIssueIdentity: false });
-    const unlock = lockHomes([local]);
-    try { publish(local, { mirror: true }); } finally { unlock(); }
-    try {
-      const gIdx = await scanGalleryIndex({
-        config: readJson(path.join(local, 'config.json')),
-        portalRoot: local,
-        previousIndex: fullMode ? null : undefined,
-        writeToDisk: true
-      });
-      console.log('画廊索引已同步刷新：' + gIdx.assets.length + ' 张单图，' + gIdx.artistCollections.length + ' 部作品集');
-    } catch (gErr) {
-      console.warn('画廊索引同步刷新跳过：' + (gErr?.message || gErr));
-    }
-    try {
-      const pIdx = await scanPhotosIndex({
-        config: readJson(path.join(local, 'config.json')),
-        portalRoot: local,
-        previousIndex: fullMode ? null : undefined,
-        writeToDisk: true
-      });
-      console.log('照片索引已同步刷新：' + pIdx.items.length + ' 项');
-    } catch (pErr) {
-      console.warn('照片索引同步刷新跳过：' + (pErr?.message || pErr));
-    }
-    try {
-      const mIdx = await scanMusicIndex({
-        config: readJson(path.join(local, 'config.json')),
-        portalRoot: local,
-        previousIndex: fullMode ? null : undefined,
-        writeToDisk: true
-      });
-      console.log('音乐索引已同步刷新：' + mIdx.tracks.length + ' 首曲目，' + mIdx.albums.length + ' 张专辑');
-    } catch (mErr) {
-      console.warn('音乐索引同步刷新跳过：' + (mErr?.message || mErr));
-    }
-    try {
-      const bIdx = await scanBooksIndex({
-        config: readJson(path.join(local, 'config.json')),
-        portalRoot: local,
-        previousIndex: fullMode ? null : undefined,
-        writeToDisk: true
-      });
-      console.log('文学索引已同步刷新：' + bIdx.books.length + ' 部书籍');
-    } catch (bErr) {
-      console.warn('文学索引同步刷新跳过：' + (bErr?.message || bErr));
-    }
-    console.log('本机已刷新 ' + scanned.indexPayload.items.length + ' 项');
-    let r = await syncIfPrimaryOnline({ localHomeDir: local });
-    if (r.primaryOnline && r.configSyncDir === 'peer-to-local' && r.rescanRequiredDisks?.length > 0) {
-      console.log('主盘配置策略已更新，正在按最新策略自动补扫在线硬盘...');
-      const rescan2 = await runScan({ portalRoot: local, fullMode, autoIssueIdentity: false });
-      const unlock2 = lockHomes([local]);
-      try { publish(local, { mirror: true }); } finally { unlock2(); }
-      try {
-        await scanGalleryIndex({
-          config: readJson(path.join(local, 'config.json')),
-          portalRoot: local,
-          previousIndex: fullMode ? null : undefined,
-          writeToDisk: true
-        });
-      } catch {}
-      try {
-        await scanPhotosIndex({
-          config: readJson(path.join(local, 'config.json')),
-          portalRoot: local,
-          previousIndex: fullMode ? null : undefined,
-          writeToDisk: true
-        });
-      } catch {}
-      try {
-        await scanMusicIndex({
-          config: readJson(path.join(local, 'config.json')),
-          portalRoot: local,
-          previousIndex: fullMode ? null : undefined,
-          writeToDisk: true
-        });
-      } catch {}
-      try {
-        await scanBooksIndex({
-          config: readJson(path.join(local, 'config.json')),
-          portalRoot: local,
-          previousIndex: fullMode ? null : undefined,
-          writeToDisk: true
-        });
-      } catch {}
-      console.log('按新策略补扫完成：' + rescan2.indexPayload.items.length + ' 项');
-      r = await syncIfPrimaryOnline({ localHomeDir: local });
-    }
-    console.log(r.dbRes?.backedUp ? '主盘已同步' : '主盘未连接或未获批准，已保留本机版本');
-    if (r.rescanRequiredDisks?.length > 0) {
-      const names = r.rescanRequiredDisks.map((d) => `${d.label || d.diskUid}(${d.reason})`).join('、');
-      console.log('以下硬盘策略已过期，待对应硬盘连接后请再次刷新：' + names);
-    }
+    const strict = process.argv.includes('--strict');
+    const result = await runMaintenanceRefresh(local, { fullMode, strict, quiet: false });
+    if (result.exitCode) process.exitCode = result.exitCode;
   } catch (e) {
-    console.error(e.message || '刷新失败');
+    console.error(sanitizeStageError(e, '刷新失败'));
     process.exitCode = 1;
   } finally {
     if (reservation && reservation.listening) reservation.close();

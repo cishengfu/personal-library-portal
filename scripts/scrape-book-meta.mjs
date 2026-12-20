@@ -13,17 +13,21 @@
  * 用法（Windows 走系统代理连 Bangumi/维基请先设环境变量）：
  *   $env:NODE_USE_ENV_PROXY="1"; $env:HTTPS_PROXY="http://127.0.0.1:17890"
  *   node scripts/scrape-book-meta.mjs [--shelf=webnovel|lightnovel|world] [--limit=N] [--force] [--dry-run]
+ *   node scripts/scrape-book-meta.mjs --check-backup  （只读检查，不联网）
+ *   node scripts/scrape-book-meta.mjs --restore-backup  （仅恢复缺失或损坏的资料，损坏原件另存）
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { discoverWorkbenchMounts } from './gallery.mjs';
 import {
   normalizeBookGenres,
   readBookMetadataStore,
+  recoverBookMetadata,
   saveBookCoverToCache,
   scanBooksIndex,
-  writeBookMetadataStore
+  writeBookMetadataEntry
 } from './books.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -621,11 +625,24 @@ async function main() {
   const force = args.includes('--force');
   const dryRun = args.includes('--dry-run');
 
-  const cfg = JSON.parse(fs.readFileSync(path.join(PORTAL_ROOT, 'config.json'), 'utf8'));
-  const idx = await scanBooksIndex({ config: cfg, portalRoot: PORTAL_ROOT, writeToDisk: false });
+  const cfg = JSON.parse(fs.readFileSync(path.join(PORTAL_ROOT, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
+  if (args.includes('--check-backup') || args.includes('--restore-backup')) {
+    if (args.length !== 1) throw new Error('请单独运行备份检查或恢复命令。');
+    const info = recoverBookMetadata(PORTAL_ROOT, cfg, { restore: args[0] === '--restore-backup' });
+    const state = { healthy: '完整', invalid: '损坏', missing: '缺失' }[info.state];
+    console.log('现有资料' + state + '，备份校验通过。备份版本时间 ' + info.updatedAtMs);
+    if (info.restored) console.log('已恢复备份，请刷新文学书架。');
+    return;
+  }
   const store = readBookMetadataStore(PORTAL_ROOT, cfg);
+  // 两次扫描可能间隔很久，各自重新确认挂载。备份命令不会走到这里。
+  const scanCurrent = writeToDisk => scanBooksIndex({
+    config: cfg, portalRoot: PORTAL_ROOT, writeToDisk,
+    mounts: discoverWorkbenchMounts(cfg)
+  });
+  const idx = await scanCurrent(false);
 
-  let targets = idx.books.filter((b) => ['webnovel', 'lightnovel', 'world'].includes(b.shelf));
+  let targets = idx.books.filter((b) => !b.offline && ['webnovel', 'lightnovel', 'world'].includes(b.shelf));
   if (shelfArg) targets = targets.filter((b) => b.shelf === shelfArg);
 
   // 过滤出需要补刮的书籍（缺封面 或 缺简介，且未被用户手工锁定）
@@ -642,7 +659,7 @@ async function main() {
 
   console.log(`[scrape-book-meta] 目标待补刮书目：${targets.length} 册 (shelf=${shelfArg || 'all'}, force=${force}, dryRun=${dryRun})`);
   if (targets.length === 0) {
-    console.log('[scrape-book-meta] 全部主书架书目已有封面与简介，无需补刮。');
+    console.log('[scrape-book-meta] 当前没有需要补资料的在线书籍。');
     return;
   }
 
@@ -652,48 +669,61 @@ async function main() {
   let processed = 0;
   const startedAt = Date.now();
 
-  // 按并发 3 限速推进，每 12 本自动持久化一次断点
+  // 网络请求并发 3。每一册单独提交，不在网络请求期间持有资料锁。
   const CONCURRENCY = 3;
   let cursor = 0;
+  let writeFailure;
+
+  async function writeScrapedEntryWithRetry(workKey, patchFactory, options, maxRetries = 3) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return writeBookMetadataEntry(PORTAL_ROOT, workKey, patchFactory, options);
+      } catch (err) {
+        if (err?.code === 'BOOK_METADATA_LOCKED' && attempt < maxRetries) {
+          await sleep(250 * (attempt + 1));
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
 
   async function worker() {
-    while (true) {
+    while (!writeFailure) {
       const idxNow = cursor++;
       if (idxNow >= targets.length) break;
       const bk = targets[idxNow];
       try {
         const res = await scrapeSingleBook(bk);
-        processed++;
+        if (writeFailure) return;
         if (res && (res.coverBuf || res.description || res.author || res.genres?.length)) {
           const prev = store.entries[bk.workKey] || {};
-          const next = { ...prev };
-          if (res.coverBuf && !bk.hasCover) {
-            if (!dryRun) {
-              const saved = saveBookCoverToCache(PORTAL_ROOT, res.coverBuf, cfg);
-              next.coverHash = saved.hash;
-              next.coverExt = saved.ext;
-            }
-            next.coverSource = res.coverSourceUsed;
-            next.coverUrl = res.coverUrlUsed;
-            hitCover++;
-          }
-          if (res.description && (!next.description || res.description.length > next.description.length)) {
-            next.description = res.description.slice(0, 1800);
-            hitDesc++;
-          }
-          if (res.genres?.length) {
-            next.genres = normalizeBookGenres([...(res.genres || []), ...(next.genres || [])]);
-          }
-          if (!bk.author && res.author) {
-            next.author = res.author;
-          }
-          if (res.sourceSiteUrl) next.sourceSiteUrl = res.sourceSiteUrl;
-          next.confidence = res.confidence;
-          next.updatedAtMs = Date.now();
-
+          const addCover = Boolean(res.coverBuf && !bk.hasCover);
+          const addDesc = Boolean(res.description && (!prev.description || res.description.length > prev.description.length));
           if (!dryRun) {
-            store.entries[bk.workKey] = next;
+            const saved = await writeScrapedEntryWithRetry(bk.workKey, () => {
+              const patch = {};
+              if (addCover) {
+                const cover = saveBookCoverToCache(PORTAL_ROOT, res.coverBuf, cfg);
+                patch.coverHash = cover.hash;
+                patch.coverExt = cover.ext;
+                patch.coverSource = res.coverSourceUsed;
+                patch.coverUrl = res.coverUrlUsed;
+              }
+              if (addDesc) patch.description = res.description.slice(0, 1800);
+              if (res.genres?.length) patch.genres = normalizeBookGenres([...res.genres, ...(prev.genres || [])]);
+              if (!bk.author && res.author) patch.author = res.author;
+              if (res.sourceSiteUrl) patch.sourceSiteUrl = res.sourceSiteUrl;
+              patch.confidence = res.confidence;
+              return patch;
+            }, { config: cfg, scrapedFrom: store });
+            if (!saved) {
+              unmatched.push({ shelf: bk.shelf, title: bk.title, reason: '资料已变更，保留当前版本' });
+              continue;
+            }
           }
+          if (addCover) hitCover++;
+          if (addDesc) hitDesc++;
 
           if (!bk.hasCover && !res.coverBuf) {
             unmatched.push({ shelf: bk.shelf, sourceSite: bk.sourceSite, title: bk.title, author: bk.author, reason: '有简介但缺封面', source: res.source });
@@ -702,23 +732,27 @@ async function main() {
           unmatched.push({ shelf: bk.shelf, sourceSite: bk.sourceSite, title: bk.title, author: bk.author, reason: '未匹配到高置信源' });
         }
 
+      } catch (err) {
+        if (String(err.code || '').startsWith('BOOK_METADATA_')) {
+          writeFailure = err;
+          return;
+        }
+        unmatched.push({ shelf: bk.shelf, sourceSite: bk.sourceSite, title: bk.title, author: bk.author, reason: `异常: ${err.message}` });
+      } finally {
+        processed++;
         if (processed % 12 === 0 || processed === targets.length) {
-          if (!dryRun) writeBookMetadataStore(PORTAL_ROOT, store, cfg);
           const sec = ((Date.now() - startedAt) / 1000).toFixed(1);
           console.log(`[进度 ${processed}/${targets.length}] 新封面:${hitCover} | 新简介:${hitDesc} | 未齐:${unmatched.length} | 耗时:${sec}s`);
         }
-      } catch (err) {
-        processed++;
-        unmatched.push({ shelf: bk.shelf, sourceSite: bk.sourceSite, title: bk.title, author: bk.author, reason: `异常: ${err.message}` });
+        if (!writeFailure) await sleep(180);
       }
-      await sleep(180);
     }
   }
 
   await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
+  if (writeFailure) throw writeFailure;
 
   if (!dryRun) {
-    writeBookMetadataStore(PORTAL_ROOT, store, cfg);
     const reportPath = path.join(PORTAL_ROOT, 'docs', 'v26-scrape-report.json');
     fs.mkdirSync(path.dirname(reportPath), { recursive: true });
     fs.writeFileSync(reportPath, JSON.stringify({
@@ -730,7 +764,7 @@ async function main() {
       unmatched
     }, null, 2), 'utf8');
 
-    const rebuilt = await scanBooksIndex({ config: cfg, portalRoot: PORTAL_ROOT, writeToDisk: true });
+    const rebuilt = await scanCurrent(true);
     const mainBooks = rebuilt.books.filter((b) => ['webnovel', 'lightnovel', 'world'].includes(b.shelf));
     const withCover = mainBooks.filter((b) => b.hasCover).length;
     const withDesc = mainBooks.filter((b) => b.description && b.description.length >= 10).length;

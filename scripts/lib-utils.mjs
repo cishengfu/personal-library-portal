@@ -124,8 +124,23 @@ export function safeJsonForScript(obj) {
     .replace(/\u2029/g, '\\u2029');
 }
 
+const sleepSyncWaitBuf = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+
+function sleepSyncBrief(ms) {
+  if (!(ms > 0)) return;
+  if (sleepSyncWaitBuf) {
+    try {
+      Atomics.wait(sleepSyncWaitBuf, 0, 0, ms);
+      return;
+    } catch {}
+  }
+  const end = Date.now() + ms;
+  while (Date.now() < end) { /* brief spin */ }
+}
+
 /**
  * 同目录临时文件原子替换落盘，异常中断绝不破坏或截断原有目标文件
+ * - Windows 偶发杀软/索引器瞬时占锁导致 rename EPERM/EBUSY/EACCES 时执行 40ms/80ms/120ms 退避重试
  */
 export function writeFileAtomic(filePath, content, encoding = 'utf8') {
   const dir = path.dirname(filePath);
@@ -135,15 +150,17 @@ export function writeFileAtomic(filePath, content, encoding = 'utf8') {
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
   try {
     fs.writeFileSync(tmpPath, content, encoding);
-    try {
-      fs.renameSync(tmpPath, filePath);
-    } catch (err) {
-      // Windows 偶发杀软/索引器瞬时占锁导致 rename EPERM/EBUSY/EACCES，短暂退避一次
-      if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
-        const start = Date.now();
-        while (Date.now() - start < 40) { /* brief spin */ }
+    const retryDelays = [40, 80, 120];
+    for (let attempt = 0; ; attempt++) {
+      try {
         fs.renameSync(tmpPath, filePath);
-      } else {
+        break;
+      } catch (err) {
+        const retryable = err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES');
+        if (retryable && attempt < retryDelays.length) {
+          sleepSyncBrief(retryDelays[attempt]);
+          continue;
+        }
         throw err;
       }
     }
@@ -551,4 +568,113 @@ export function resolveDesktopIniDisplayName(dirPath, rawName) {
     // 忽略读取失败
   }
   return result;
+}
+
+const LEGACY_PUB_ORPHAN_RE = /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(next|previous)$/i;
+const CORE_TMP_ORPHAN_PREFIXES = [
+  'library-index.json.',
+  'manga-intros.json.',
+  'published.json.',
+  '3.个人图书馆（纯离线备用版）.html.',
+  '4.全馆目录清单.md.'
+];
+const ATOMIC_TMP_SUFFIX_RE = /\.\d+\.\d+\.[0-9a-f]{6}\.tmp$/i;
+
+/**
+ * 启动或发布后安全清扫主馆根与 data/ 下遗留的旧版 .next/.previous 及陈旧 .tmp 孤儿文件。
+ * 严格仅删除普通文件（跳过符号链接与目录），全程 best-effort 绝不抛出影响主流程。
+ */
+export function cleanupStalePublicationArtifacts(root, { maxTmpAgeMs = 60_000 } = {}) {
+  if (!root) return { removed: 0 };
+  const absRoot = path.resolve(root);
+  const dirs = [absRoot, path.join(absRoot, 'data')];
+  const now = Date.now();
+  let removed = 0;
+
+  for (const dir of dirs) {
+    let entries;
+    try {
+      if (!fs.existsSync(dir)) continue;
+      entries = fs.readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      const isLegacyOrphan = LEGACY_PUB_ORPHAN_RE.test(name);
+      const isCoreTmp = !isLegacyOrphan &&
+        ATOMIC_TMP_SUFFIX_RE.test(name) &&
+        CORE_TMP_ORPHAN_PREFIXES.some((p) => name.startsWith(p));
+      if (!isLegacyOrphan && !isCoreTmp) continue;
+
+      const fullPath = path.join(dir, name);
+      try {
+        const st = fs.lstatSync(fullPath);
+        if (st.isSymbolicLink() || !st.isFile()) continue;
+        if (isCoreTmp && maxTmpAgeMs > 0 && (now - Number(st.mtimeMs || 0)) < maxTmpAgeMs) {
+          continue;
+        }
+        fs.unlinkSync(fullPath);
+        removed++;
+      } catch {
+        // 清理失败静默跳过，绝不阻断主流程或覆盖原始错误
+      }
+    }
+  }
+  return { removed };
+}
+
+/**
+ * 向后兼容轻量导出（旧版 .publication-pending.json 503 阻塞锁已拆除，保留导出防下游 import 断裂）
+ */
+export function assertNoPendingPublication() {
+  return true;
+}
+
+/**
+ * 轻量原子发布提交器：
+ * - 前置校验全部目标路径（防重复、防覆盖门户模板、防软链/目录），校验失败零磁盘写入
+ * - 逐一使用带 Windows 退避重试的 writeFileAtomic 原子切换（零 .previous 全量复制、零落盘后重读重哈希）
+ * - 调用方将 data/published.json 排在末步作为唯一提交完成标志；任意步骤失败直接透传原错（绝不吞错）
+ * - 全部落盘成功后 best-effort 清理旧版残留 .publication-pending.json 与孤儿临时文件，清理失败绝不回滚已提交新版
+ */
+export function commitPublication(root, outputs, { cleanupOrphans = true } = {}) {
+  const absRoot = path.resolve(root);
+  const key = (file) => path.resolve(file).toLowerCase();
+  const protectedTplHtml = key(path.join(absRoot, 'template', 'portal.html'));
+  const protectedPdfViewer = key(path.join(absRoot, 'template', 'pdf-viewer.html'));
+  const seen = new Set();
+
+  const entries = (outputs || []).map(([file, content]) => {
+    const absFile = path.resolve(file);
+    const id = key(absFile);
+    if (seen.has(id) || id === protectedTplHtml || id === protectedPdfViewer) {
+      throw new Error('发布路径冲突。');
+    }
+    seen.add(id);
+    const st = fs.lstatSync(absFile, { throwIfNoEntry: false });
+    if (st && (st.isSymbolicLink() || !st.isFile())) {
+      throw new Error('发布目标不是普通文件。');
+    }
+    return { file: absFile, content };
+  });
+
+  for (const e of entries) {
+    const enc = typeof e.content === 'string' ? 'utf8' : null;
+    writeFileAtomic(e.file, e.content, enc);
+  }
+
+  // 主馆产物已原子提交完成，以下清理严格置于主流程之外、绝不触发回滚或掩盖异常
+  const legacyPending = path.join(absRoot, 'data', '.publication-pending.json');
+  try {
+    const st = fs.lstatSync(legacyPending, { throwIfNoEntry: false });
+    if (st && st.isFile() && !st.isSymbolicLink()) {
+      fs.unlinkSync(legacyPending);
+    }
+  } catch {
+    // 忽略旧残留标记清理失败，严禁回滚已提交的新版文件
+  }
+
+  if (cleanupOrphans) {
+    cleanupStalePublicationArtifacts(absRoot);
+  }
 }
