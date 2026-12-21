@@ -2,9 +2,9 @@
 
 > **零第三方 npm 依赖、严格只读原档、支持离线单文件灾备与全便携随身运行的本地全媒体个人图书馆门户**
 >
-> *Zero-dependency, read-only local multimedia library portal for Windows — featuring curated bookshelves, four dedicated media studios, offline single-file HTML snapshots, and optional portable runtime support.*
+> *Zero-dependency, read-only local multimedia library portal for Windows — featuring curated bookshelves, five dedicated media studios, offline single-file HTML snapshots, and optional portable runtime support.*
 
-[![Version](https://img.shields.io/badge/version-3.0.2-8E3A2B?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-3.2.0-8E3A2B?style=flat-square)](#)
 [![Runtime](https://img.shields.io/badge/Node.js-22.5%2B%20%7C%2024%20LTS-339933?style=flat-square)](https://nodejs.org/)
 [![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-2B6251?style=flat-square)](#设计哲学与架构铁律)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square)](#快速开始)
@@ -49,7 +49,7 @@
 
 - **4 层策展书房首页**：
   1. **继续阅读 / 听歌 Hero**：自动聚合当前正在播放的音轨与最近在看/打开的非分级条目，无历史时自动退化为书房概览与工作台快启区；空库新用户则呈现 3 步配置引导卡。
-  2. **精选馆藏橱窗**：1 行紧凑 KPI 速览条 + 可横向平滑滚动的视觉书架（星标作品、漫画封面与四大工作台直达入口）。
+  2. **精选馆藏橱窗**：1 行紧凑 KPI 速览条 + 可横向平滑滚动的视觉书架（星标作品、漫画封面与五大工作台直达入口）。
   3. **多门类书架视觉网格**：清晰区分专业工作台、封面墙与树状档案，展示条目计数与容量占比微轨。
   4. **紧凑存储盘在线状态条**：沉淀在首页底部，实时展示各馆藏盘在线/离线状态、容量进度条、离线盘显隐切换与「纳管新盘」入口。
 - **双态可折叠侧栏**：支持 `248px` 展开态与 `64px` 图标轨折叠态自由切换（顶栏按钮或快捷键 `[`，自动持久化且首屏零闪烁）；按媒介逻辑分组，窄屏自动切为侧滑抽屉。
@@ -58,7 +58,7 @@
   - 支持三态交互：空输入快速接续、关键词全馆高亮检索、`>` 命令模式一键切换色板/版宽/字形/折叠侧栏/刷新索引/纳管新盘；
   - 全站弹窗与阅读器统一接入 `overlayHistoryStack`，支持 `Esc` 与鼠标侧键逐层返回。
 
-### 2. 四大专业工作台与漫画/画册阅读器
+### 2. 五大专业工作台与漫画/画册阅读器
 
 音乐实体画册独立记忆六项设置。首次打开默认右开双页、封面单页、保留跨页宽图、适应高度、自动隐栏。缺少某一项时使用画册默认值，已保存的画册设置继续生效。
 
@@ -68,6 +68,7 @@
 | **漫画封面墙与实体画册 RTL 阅读器**<br>*(Manga & Booklet Reader)* | 原画封面墙、简介展示、进度微轨与快捷阅读直达；内置零落盘流式阅读器（支持 `.zip` / `.cbz` / 散图 / 离线 PDF.js 分片渲染、ZIP64 与防压缩炸弹熔断）；单页 / 双页 / 宽图自动拆单页、悬浮自动隐栏 HUD（`H` 键或边缘热区唤出，栏常驻偏好持久化）、**日漫右开 RTL 进度条同步从右向左推进**；实体专辑画册采用独立偏好记忆（首次默认双页展开且不劈跨页宽图，不污染漫画偏好），支持随时切换外部 `NeeView`。 |
 | **音乐工作台、悬浮 Dock 与双语歌词**<br>*(Music Studio)* | 1:1 唱片封套配纯 CSS 黑胶露边动效；纯 Node.js 解析 FLAC / MP3 / OGG / WAV / ALAC 等元数据、Hi-Res 规格徽标与去重封面缓存；HTTP 206 Range 无损网页直听、桌面居中悬浮磨砂圆角音频 Dock、沉浸式双语 `.lrc` 羽化歌词舞台、曲目星标/评分/标签；原生支持实体专辑 `_附带资料\` 规范（扫描画册网页直看含 `.tif`/`.tiff` 自动转码高清缓存、附赠 DVD/蓝光 `.iso` 自动识别盘型并免弹窗直调 `mpv.net`、附带说明文档弹窗渲染）。 |
 | **画廊（含动态壁纸）与照片时间卷**<br>*(Gallery & Photos Studio)* | **画廊**：2 层紧凑筛选顶栏 + **网格 / 多列平衡零重排瀑布流**无缝切换 + 底部哨兵静默滚动增量加载 + 视觉艺术与动态壁纸二级筛条外露 + 折叠高级筛选抽屉与可逐项清除的激活筛选芯片 + ZIP 与文件夹双形态设定集多层章节预览 + Wallpaper Engine 动态壁纸展区（实景视频 206 流与隔离 Web 沙盒试玩）。<br>**照片**：相纸装帧相册墙、时代卷分组与时间流平铺、纯 Node.js EXIF（拍摄时间/相机型号/方向）解析、RAW（NEF / DNG 等）内嵌高清 JPEG 提取、`ffmpeg` 实拍视频抽帧、桌面宽屏右侧 Immich 风格极细刻度时间卷/年份快速导航轨与暗房磨砂灯箱。 |
+| **影视工作台与私人影视厅**<br>*(Videos Studio)* | **双画幅高清封面墙**：按 2:3 竖版海报（电影/剧集/动漫）与 16:9 横版封面（演出/技术/收藏视频）分画幅展示，支持 3 级 UP 主/合集树筛选、静默增量加载、离线拔盘封面/氛围图/头像全亮图；支持通过 `config.video.metadataRelDir` 将封面、演员/声优头像与元数据外置至移动主盘并自动双向同步至本机镜像，主索引稀疏防膨胀确保离线快照稳控 `<12 MiB`。<br>**私人影视厅三层详情抽屉**：宽屏 `fanart` 氛围头图（海报高斯模糊柔光兜底）与斜体 `tagline`、自动 `ffprobe` 硬件规格徽章（`4K UHD` / `HEVC` / `HDR10` / `杜比视界` / `TrueHD Atmos 7.1` / `BDMV 原盘` / `60fps` / `外挂 ASS` / `含弹幕`）、精炼中文类型与多源评分（标出处与人数）、白名单原站外链、紧凑追番进度/收藏/评分与空白观后感默认折叠、电影/动漫/B 站分区专属信息、横滑演职员/声优头像条（点击全馆反查筛选）、分集版本与外挂字幕语言标签、底部纯本地相似推荐无缝切换；内置 HTTP 206 页内轻预览灯箱、`mpv.net` 信任链直播与网页换封/智能抽帧。 |
 
 ### 3. 外观系统、容错体验与分级私密区
 
@@ -133,6 +134,7 @@
 | 场景 | 命令 |
 |---|---|
 | 增量刷新目录、专项索引与离线快照 | `node scripts/maintenance.mjs`（全量重扫加 `--full`） |
+| 影视元数据、氛围图、演职员头像与 `ffprobe` 规格增量富化 | `node scripts/scrape-video-meta.mjs --enrich`（支持 `--enrich-nfo` / `--enrich-bangumi` / `--enrich-avatars` / `--enrich-bili` / `--enrich-ffprobe` 分通道按指纹断点续跑） |
 | 仅重编纯离线单文件 HTML 快照 | `node scripts/build-portal.mjs` |
 | 异机零留痕全便携启动（关窗自动退出） | `node scripts/server.mjs --open --auto-exit --portable-home --portable-browser` |
 | 命令行常规启动（优先盘内便携 Node） | `scripts\launch.bat` |
@@ -165,7 +167,7 @@
 - **双便携浏览器三级故障转移**：当以 `--portable-browser` 启动时，门户按 `runtime\browsers\primary\chrome.exe`（App 独立窗口 + 盘内 Profile）→ `runtime\browsers\backup\chrome.exe` → 系统默认浏览器的顺序自动回退；亦可通过 `--backup-browser` 或 `--system-browser` 手动指定。
 - **相对路径去盘符硬编码**：`config.json` 中的 `players.*.candidates` 支持直接填写 `runtime\mpvnet\mpvnet.exe` 等相对路径，门户会根据当前运行根目录与在线主盘位置自动解析并优先调度盘内便携版。
 
-应用版本为 3.0.2，健康检查的兼容协议版本仍为 2.1.0。新版便携启动会等待页面建立会话，启动失败或等待超时会尝试下一项。
+应用版本为 3.2.0，健康检查的兼容协议版本仍为 2.1.0。新版便携启动会等待页面建立会话，启动失败或等待超时会尝试下一项。
 
 ### 2. 运行库完整性校验与防杀毒误删自愈
 
@@ -217,7 +219,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-launchers.ps1
 
 ## 自动化测试
 
-项目全部自动化测试基于 Node.js 原生 `node:test` 运行，零第三方测试框架依赖。在仓库根目录执行以下命令即可运行全部 7 套脱敏自动化测试套件：
+项目全部自动化测试基于 Node.js 原生 `node:test` 运行，零第三方测试框架依赖。在仓库根目录执行以下命令即可运行全部 9 套脱敏自动化测试套件：
 
 ```powershell
 node --test `
@@ -227,6 +229,8 @@ node --test `
   scripts/music.test.mjs `
   scripts/gallery.test.mjs `
   scripts/photos.test.mjs `
+  scripts/videos.test.mjs `
+  scripts/scrape-video-meta.test.mjs `
   scripts/runtime.test.mjs
 ```
 
@@ -248,7 +252,7 @@ personal-library-portal/
 │  ├─ portable-seal.ico                 # 全便携模式多尺寸像素传送门图标
 │  └─ refresh-seal.ico                  # 一键刷新多尺寸像素末影箱图标
 ├─ template/
-│  ├─ portal.html                       # 门户单页应用模板（4 层首页、双态侧栏、Ctrl+K、四大工作台、阅读器）
+│  ├─ portal.html                       # 门户单页应用模板（4 层首页、双态侧栏、Ctrl+K、五大工作台、阅读器与私人影视厅）
 │  └─ pdf-viewer.html                   # 独立离线 PDF 分片阅览器模板
 ├─ vendor/
 │  └─ pdfjs/                            # 本地离线部署的 Mozilla PDF.js 引擎与 CJK 字体映射
@@ -267,17 +271,19 @@ personal-library-portal/
    ├─ music.mjs                         # 音乐工作台、无损元数据、双语歌词与实体附带资料引擎
    ├─ gallery.mjs                       # 画廊、ZIP 抽页与动态壁纸索引引擎
    ├─ photos.mjs                        # 照片工作台、EXIF/RAW 提取与视频抽帧引擎
+   ├─ videos.mjs                        # 影视工作台、NFO/ffprobe 硬件规格解析、外置仓储与本地推荐引擎
    ├─ zip-reader.mjs                    # 零落盘 ZIP/ZIP64 解析与防炸弹引擎
    ├─ lib-utils.mjs                     # Win32 自然序、原子写入、隐私路径与编码探测公共原语
    ├─ runtime-paths.mjs                 # 相对路径动态解析与双便携浏览器调度
    ├─ restore-runtime.mjs               # 便携运行库 SHA-256 清单生成、体检与解压还原
    ├─ we-capture.mjs                    # Wallpaper Engine 纯 ASCII 桥接与实景预览录制
    ├─ scrape-book-meta.mjs              # 文学外置书封与简介刮削命令行工具
+   ├─ scrape-video-meta.mjs             # 影视封面、氛围图、演职员头像与四通道增量富化工具
    ├─ win-helper.ps1                    # 常驻 Win32 资源管理器精准定位与窗口置前护航
    ├─ portal-launcher.cs                # 无箭头原生启动壳 C# 源码
    ├─ build-launchers.ps1               # 调用系统 csc.exe 编译三枚原生启动壳
    ├─ launch.bat / launch-silent.vbs / refresh.bat  # Windows 启动与刷新脚本
-   └─ *.test.mjs                        # 7 套原生 node:test 自动化测试套件
+   └─ *.test.mjs                        # 9 套原生 node:test 自动化测试套件
 ```
 
 ---

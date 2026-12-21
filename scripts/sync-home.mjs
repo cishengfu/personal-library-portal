@@ -39,6 +39,12 @@ import { publish, publishDetailed, readJson, findPolicyOutdatedDisks } from './p
 import { checkPortalTemplateFile } from './build-portal.mjs';
 import { normalizeMatureVaultConfig, resolveSourceDiskUid } from './vault.mjs';
 import {BOOKS_INDEX_SCHEMA,resolveBookMetaStoragePaths, syncBookMetadataFiles as syncBookMetadataBidirectional} from './books.mjs';
+import {
+  VIDEOS_INDEX_SCHEMA,
+  MAX_VIDEO_COVER_UPLOAD_BYTES,
+  resolveVideoMetaStoragePaths,
+  syncVideoMetadataFiles as syncVideoMetadataBidirectional
+} from './videos.mjs';
 import { GALLERY_INDEX_SCHEMA } from './gallery.mjs';
 import { PHOTOS_INDEX_SCHEMA } from './photos.mjs';
 import { MUSIC_INDEX_SCHEMA } from './music.mjs';
@@ -61,7 +67,8 @@ export const WORKBENCH_INDEX_SPECS = Object.freeze([
   Object.freeze({ file: 'gallery-index.json', key: 'gallery', arrayField: 'assets', schema: GALLERY_INDEX_SCHEMA, total: 'totalAssets' }),
   Object.freeze({ file: 'photos-index.json', key: 'photos', arrayField: 'items', schema: PHOTOS_INDEX_SCHEMA, total: 'totalItems' }),
   Object.freeze({ file: 'music-index.json', key: 'music', arrayField: 'tracks', schema: MUSIC_INDEX_SCHEMA, total: 'totalTracks' }),
-  Object.freeze({ file: 'books-index.json', key: 'books', arrayField: 'books', schema: BOOKS_INDEX_SCHEMA, total: 'totalBooks' })
+  Object.freeze({ file: 'books-index.json', key: 'books', arrayField: 'books', schema: BOOKS_INDEX_SCHEMA, total: 'totalBooks' }),
+  Object.freeze({ file: 'videos-index.json', key: 'videos', arrayField: 'works', schema: VIDEOS_INDEX_SCHEMA, total: 'totalWorks' })
 ]);
 
 function sameDirPath(a, b) {
@@ -198,7 +205,66 @@ export function syncBookCoversBidirectional(dirA, dirB) {
   return { aToB: copy(dirA, dirB), bToA: copy(dirB, dirA) };
 }
 
-export { syncBookMetadataBidirectional };
+export { syncBookMetadataBidirectional, syncVideoMetadataBidirectional };
+
+/**
+ * 双向增量同步影视封面缓存目录（data/video-covers/）：
+ * - 严格文件名白名单 /^[a-f0-9]{12,40}\.(jpg|jpeg|png|webp)$/i
+ * - 防软链、防目录联接与路径穿越，单张上限 10 MB，内容哈希变更才原子落盘
+ */
+export function syncVideoCoversBidirectional(dirA, dirB) {
+  const SAFE_VIDEO_COVER_NAME = /^[a-f0-9]{12,40}\.(jpg|jpeg|png|webp)$/i;
+  const copy = (src, dst) => {
+    if (!src || !dst || sameDirPath(src, dst)) return 0;
+    const absSrc = path.resolve(src);
+    const absDst = path.resolve(dst);
+    const srcDirSt = fs.lstatSync(absSrc, { throwIfNoEntry: false });
+    if (!srcDirSt || srcDirSt.isSymbolicLink() || !srcDirSt.isDirectory()) return 0;
+    const validEntries = fs.readdirSync(absSrc, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && !entry.isSymbolicLink() && SAFE_VIDEO_COVER_NAME.test(entry.name));
+    if (validEntries.length === 0) return 0;
+    const dstDirSt = fs.lstatSync(absDst, { throwIfNoEntry: false });
+    if (dstDirSt && (dstDirSt.isSymbolicLink() || !dstDirSt.isDirectory())) {
+      throw new Error('影视封面缓存目录为符号链接或非目录，已拒绝同步');
+    }
+    fs.mkdirSync(absDst, { recursive: true });
+    let realSrcDir;
+    let realDstDir;
+    try {
+      realSrcDir = fs.realpathSync.native(absSrc);
+      realDstDir = fs.realpathSync.native(absDst);
+    } catch {
+      return 0;
+    }
+    let count = 0;
+    for (const entry of validEntries) {
+      const from = path.resolve(absSrc, entry.name);
+      const to = path.resolve(absDst, entry.name);
+      if (!isPathWithinRoot(from, absSrc) || !isPathWithinRoot(to, absDst)) continue;
+      const fromSt = fs.lstatSync(from, { throwIfNoEntry: false });
+      if (!fromSt || fromSt.isSymbolicLink() || !fromSt.isFile() || fromSt.size <= 0 || fromSt.size > MAX_VIDEO_COVER_UPLOAD_BYTES) {
+        continue;
+      }
+      try {
+        if (!isPathWithinRoot(fs.realpathSync.native(from), realSrcDir)) continue;
+      } catch {
+        continue;
+      }
+      const toSt = fs.lstatSync(to, { throwIfNoEntry: false });
+      if (toSt) {
+        if (toSt.isSymbolicLink() || !toSt.isFile()) continue;
+        try {
+          if (!isPathWithinRoot(fs.realpathSync.native(to), realDstDir)) continue;
+        } catch {
+          continue;
+        }
+      }
+      if (copyFileAtomicIfChanged(from, to)) count++;
+    }
+    return count;
+  };
+  return { aToB: copy(dirA, dirB), bToA: copy(dirB, dirA) };
+}
 
 function extractWorkbenchTimestampMs(parsed, lstat) {
   let timestampMs = 0;
@@ -273,7 +339,7 @@ function inspectWorkbenchIndexFile(filePath, spec, config) {
   const roots = parsed.scanCoverage?.sources.map(s => [s.diskUid,s.root]);
   const legacyOffline = coverage === 'legacy' && rows.some(r => r.offline);
   const configured = config?.categories?.some(c =>
-    c.id === (spec.key === 'books' ? 'literature' : spec.key) && c.sources?.length);
+    c.id === (spec.key === 'books' ? 'literature' : (spec.key === 'videos' ? 'video' : spec.key)) && c.sources?.length);
   return {
     buf, coverage, policy, roots, count:rows.length, legacyOffline, configured,
     exists: true,
@@ -491,6 +557,25 @@ export function deployCodeToLocalHome({
   } catch (metaErr) {
     bookMetadataWarning = `书籍元数据同步已跳过（请检查 book-metadata.json 完整性）：${metaErr?.message || String(metaErr)}`;
   }
+  const srcVideoMeta = resolveVideoMetaStoragePaths(sourcePortalDir, cfg);
+  const dstVideoMeta = resolveVideoMetaStoragePaths(localHomeDir, cfg);
+  const videoCoversSynced = syncVideoCoversBidirectional(
+    srcVideoMeta.coversDir,
+    dstVideoMeta.coversDir
+  );
+  const videoAvatarsSynced = syncVideoCoversBidirectional(
+    srcVideoMeta.avatarsDir,
+    dstVideoMeta.avatarsDir
+  );
+  let videoMetadataWarning = '';
+  try {
+    syncVideoMetadataBidirectional(
+      srcVideoMeta.metadataFile,
+      dstVideoMeta.metadataFile
+    );
+  } catch (metaErr) {
+    videoMetadataWarning = `影视元数据同步已跳过（请检查 video-metadata.json 完整性）：${metaErr?.message || String(metaErr)}`;
+  }
   const workbenchIndexesSynced = syncWorkbenchIndexesBidirectional(
     srcDataDir,
     dstDataDir,
@@ -504,8 +589,11 @@ export function deployCodeToLocalHome({
     copiedFiles,
     writtenBackFiles,
     thumbsSynced,
+    videoCoversSynced,
+    videoAvatarsSynced,
     workbenchIndexesSynced,
-    ...(bookMetadataWarning ? { bookMetadataWarning } : {})
+    ...(bookMetadataWarning ? { bookMetadataWarning } : {}),
+    ...(videoMetadataWarning ? { videoMetadataWarning } : {})
   };
 }
 
@@ -1077,7 +1165,10 @@ export async function syncAndDeploy({sourcePortalDir=DEFAULT_PORTAL_ROOT,localHo
         writeFileAtomic(localCfgPath,expectedLocal,'utf8');
       }
       let thumbsSynced={aToB:0,bToA:0};
+      let videoCoversSynced={aToB:0,bToA:0};
+      let videoAvatarsSynced={aToB:0,bToA:0};
       let bookMetadataWarning='';
+      let videoMetadataWarning='';
       if(writeBackToPrimary){
         thumbsSynced=syncThumbsBidirectional(path.join(source,'data/thumbs'),path.join(local,'data/thumbs'));
         const peerMetaCfg=candidatePeer||peerCfg||effectiveCfg;
@@ -1089,6 +1180,16 @@ export async function syncAndDeploy({sourcePortalDir=DEFAULT_PORTAL_ROOT,localHo
         } catch (metaErr) {
           bookMetadataWarning = `书籍元数据同步已跳过（请检查 book-metadata.json 完整性）：${metaErr?.message || String(metaErr)}`;
           if (!quiet) console.warn(`[同步告警] ${bookMetadataWarning}`);
+        }
+        const peerVideoMeta=resolveVideoMetaStoragePaths(source,peerMetaCfg);
+        const localVideoMeta=resolveVideoMetaStoragePaths(local,effectiveCfg);
+        videoCoversSynced=syncVideoCoversBidirectional(peerVideoMeta.coversDir,localVideoMeta.coversDir);
+        videoAvatarsSynced=syncVideoCoversBidirectional(peerVideoMeta.avatarsDir,localVideoMeta.avatarsDir);
+        try {
+          syncVideoMetadataBidirectional(peerVideoMeta.metadataFile,localVideoMeta.metadataFile);
+        } catch (metaErr) {
+          videoMetadataWarning = `影视元数据同步已跳过（请检查 video-metadata.json 完整性）：${metaErr?.message || String(metaErr)}`;
+          if (!quiet) console.warn(`[同步告警] ${videoMetadataWarning}`);
         }
       }
       const workbenchIndexesSynced=syncWorkbenchIndexesBidirectional(
@@ -1195,11 +1296,12 @@ export async function syncAndDeploy({sourcePortalDir=DEFAULT_PORTAL_ROOT,localHo
         mirrorResults,
         ...(mirrorWarnings.length>0?{mirrorWarnings,mirrorError}:{}),
         ...(bookMetadataWarning?{bookMetadataWarning}:{}),
+        ...(videoMetadataWarning?{videoMetadataWarning}:{}),
         rescanRequiredDisks,
         localHomeDir:local,
         sourcePortalDir:source,
         workbenchIndexesSynced,
-        deployRes:{thumbsSynced,workbenchIndexesSynced}
+        deployRes:{thumbsSynced,videoCoversSynced,videoAvatarsSynced,workbenchIndexesSynced}
       };
     }catch(postErr){
       markPendingSync(localDbFile);

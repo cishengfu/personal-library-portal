@@ -157,6 +157,39 @@ import {
   writeBookMetadataEntry
 } from './books.mjs';
 import {
+  VIDEOS_INDEX_SCHEMA,
+  VIDEO_FILE_EXTS,
+  VIDEO_DISC_EXTS,
+  VIDEO_MIME_MAP,
+  VIDEO_SUBTITLE_EXTS,
+  VIDEO_DANMAKU_EXTS,
+  VIDEO_COVER_IMAGE_EXTS,
+  VIDEO_COVER_MIME_MAP,
+  MAX_VIDEO_COVER_UPLOAD_BYTES,
+  MAX_VIDEO_AVATAR_UPLOAD_BYTES,
+  isVideoWorkKey,
+  buildVideosLookup,
+  scanVideosIndex,
+  inspectVideoWorkDetail,
+  getVideoWorkDetail,
+  resolveVideoMetaStoragePaths,
+  readVideoMetadataStore,
+  writeVideoMetadataEntry,
+  mergeVideoExternalMetadata,
+  detectVideoCoverFormat,
+  saveVideoCoverToCache,
+  resolveSafeVideoCoverFile,
+  resolveSafeVideoAvatarFile,
+  resolveVideoWorkDiskPath,
+  isRelPathWithinWork,
+  resolveFfmpegExe as resolveVideoFfmpegExe,
+  extractVideoFrameCover,
+  extractVideoMarkView,
+  isEffectiveVideoMark,
+  normalizeVideoGenres,
+  normalizeVideoStringList
+} from './videos.mjs';
+import {
   buildPortableBrowserArgs,
   expandPlayerCandidatePaths,
   resolvePortableBrowsers,
@@ -246,9 +279,10 @@ async function fetchSafeRemoteImageBuffer(rawUrl, maxBytes = MAX_BOOK_COVER_UPLO
     if (!res.ok) {
       throw Object.assign(new Error(`远程图片下载失败（HTTP ${res.status}）`), { statusCode: 400 });
     }
+    const maxMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
     const contentLen = Number(res.headers.get('content-length') || 0);
     if (contentLen > maxBytes) {
-      throw Object.assign(new Error('远程图片超过 8 MB 体积上限'), { statusCode: 400 });
+      throw Object.assign(new Error(`远程图片超过 ${maxMb} MB 体积上限`), { statusCode: 413 });
     }
     const reader = res.body?.getReader();
     if (!reader) throw Object.assign(new Error('无法读取远程图片流'), { statusCode: 400 });
@@ -260,7 +294,7 @@ async function fetchSafeRemoteImageBuffer(rawUrl, maxBytes = MAX_BOOK_COVER_UPLO
       total += value.byteLength;
       if (total > maxBytes) {
         try { await reader.cancel(); } catch {}
-        throw Object.assign(new Error('远程图片超过 8 MB 体积上限'), { statusCode: 400 });
+        throw Object.assign(new Error(`远程图片超过 ${maxMb} MB 体积上限`), { statusCode: 413 });
       }
       chunks.push(Buffer.from(value));
     }
@@ -1350,7 +1384,7 @@ function readJsonBody(req, maxBytes = 64 * 1024) {
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > maxBytes) {
-        reject(new Error('请求体过大'));
+        reject(Object.assign(new Error('请求体过大'), { statusCode: 413 }));
         req.destroy();
         return;
       }
@@ -3528,6 +3562,7 @@ function createServerContext(options = {}) {
       : DEFAULT_IDLE_PUBLISH_DEBOUNCE_MS,
     zipMaxPageBytes: Math.max(1024, Number(options.zipMaxPageBytes || DEFAULT_MAX_PAGE_BYTES)),
     launchPlayerFn: typeof options.launchPlayerFn === 'function' ? options.launchPlayerFn : null,
+    revealFileFn: typeof options.revealFileFn === 'function' ? options.revealFileFn : null,
     launchWallpaperEngineFn: typeof options.launchWallpaperEngineFn === 'function' ? options.launchWallpaperEngineFn : null,
     openWallpaperWindowFn: typeof options.openWallpaperWindowFn === 'function' ? options.openWallpaperWindowFn : null,
     captureWallpaperPreviewFn: typeof options.captureWallpaperPreviewFn === 'function' ? options.captureWallpaperPreviewFn : null,
@@ -3547,6 +3582,10 @@ function createServerContext(options = {}) {
     booksLookup: null,
     booksScanPromise: null,
     booksMatureCache: { data: null, builtAtMs: 0 },
+    videosIndex: null,
+    videosLookup: null,
+    videosScanPromise: null,
+    videosMetaRevision: '',
     programDifference:options.programDifference || null,
     bootCodeFingerprint: computeServerCodeFingerprint(portalRoot),
     codeFingerprintCacheMs: Number.isFinite(Number(options.codeFingerprintCacheMs))
@@ -3863,6 +3902,11 @@ function createServerContext(options = {}) {
       ctx.booksLookup = null;
       ctx.booksMatureCache = { data: null, builtAtMs: 0 };
     }
+    if (pulled.includes('videos')) {
+      ctx.videosIndex = null;
+      ctx.videosLookup = null;
+      ctx.videosMetaRevision = '';
+    }
   };
 
   const executePrimarySync = async ({ publishMode = 'full' } = {}) => {
@@ -4022,6 +4066,7 @@ function createServerContext(options = {}) {
         mirrorWarnings: Array.isArray(res?.mirrorWarnings) ? res.mirrorWarnings : [],
         ...(res?.mirrorError ? { mirrorError: res.mirrorError } : {}),
         ...(res?.bookMetadataWarning ? { bookMetadataWarning: res.bookMetadataWarning } : {}),
+        ...(res?.videoMetadataWarning ? { videoMetadataWarning: res.videoMetadataWarning } : {}),
         programDifference: res?.programDifference || null,
         ...(res?.error ? { error: res.error } : {})
       };
@@ -4063,8 +4108,8 @@ function createServerContext(options = {}) {
       ? { status: 'success', mirrorWarnings: buildMirrorWarnings }
       : { status: 'success' };
     ctx.booksMatureCache={data:null,builtAtMs:0};
-    const wbLabels = { gallery: '画廊', photos: '照片', music: '音乐', books: '文学' };
-    for (const key of ['gallery','photos','music','books']) {
+    const wbLabels = { gallery: '画廊', photos: '照片', music: '音乐', books: '文学', videos: '影视' };
+    for (const key of ['gallery','photos','music','books','videos']) {
       const method='ensure'+key[0].toUpperCase()+key.slice(1)+'Index';
       try {
         const {index}=await ctx[method]({refresh:true,full:fullMode});
@@ -4296,6 +4341,273 @@ function createServerContext(options = {}) {
       fontById: lookup?.fontById || new Map(),
       metadataWarning: index?.metadataWarning || ''
     };
+  };
+
+  /**
+   * 将最新外挂 video-metadata.json 无损融合到内存影视索引（保持 scanCoverage 与离线/路径字段不变）
+   */
+  const applyVideoMetadataOverlay = (indexData, curCfg, { force = false, allowDamagedMetadata = true } = {}) => {
+    if (!indexData || !Array.isArray(indexData.works)) {
+      return { index: indexData, revision: '', metadataWarning: '', changed: false };
+    }
+    let store = null;
+    let metadataWarning = '';
+    try {
+      store = readVideoMetadataStore(portalRoot, curCfg);
+    } catch (err) {
+      if (allowDamagedMetadata && ['VIDEO_METADATA_INVALID', 'VIDEO_METADATA_IO', 'VIDEO_METADATA_MISSING', 'VIDEO_METADATA_VERSION'].includes(err?.code)) {
+        return { index: indexData, revision: ctx.videosMetaRevision || '', metadataWarning: err.message, changed: false };
+      }
+      throw err;
+    }
+    const rev = store?.revision || '';
+    if (!force && rev === ctx.videosMetaRevision && indexData === ctx.videosIndex) {
+      return { index: indexData, revision: rev, metadataWarning: '', changed: false };
+    }
+    const entries = store?.entries || {};
+    const nextWorks = indexData.works.map((w) => {
+      const isOff = Boolean(w.offline);
+      const merged = mergeVideoExternalMetadata(w, entries[w.workKey]);
+      merged.offline = isOff;
+      return merged;
+    });
+    let withCoverCount = 0;
+    const secCoverCounts = new Map();
+    const grpCoverWork = new Map();
+    for (const w of nextWorks) {
+      if (w.hasCover) {
+        withCoverCount++;
+        secCoverCounts.set(w.section, (secCoverCounts.get(w.section) || 0) + 1);
+        if (w.groupPath) {
+          const gk = `${w.section}|${w.groupPath.toLowerCase()}`;
+          if (!grpCoverWork.has(gk)) grpCoverWork.set(gk, w.id);
+        }
+      }
+    }
+    const nextSections = Array.isArray(indexData.sections)
+      ? indexData.sections.map((s) => ({ ...s, withCoverCount: secCoverCounts.get(s.id) || 0 }))
+      : [];
+    const nextGroups = Array.isArray(indexData.groups)
+      ? indexData.groups.map((g) => {
+          const gk = `${g.section}|${String(g.groupPath || '').toLowerCase()}`;
+          return { ...g, coverWorkId: grpCoverWork.get(gk) || '' };
+        })
+      : [];
+    const nextIndex = {
+      ...indexData,
+      stats: {
+        ...(indexData.stats || {}),
+        withCoverCount
+      },
+      sections: nextSections,
+      groups: nextGroups,
+      works: nextWorks
+    };
+    return { index: nextIndex, revision: rev, metadataWarning, changed: true };
+  };
+
+  ctx.ensureVideosIndex = async ({ refresh = false, full = false, allowDamagedMetadata = false } = {}) => {
+    const policyConfig = ctx.readConfigStrict();
+    if (!refresh && ctx.videosIndex && ctx.videosLookup && currentWorkbenchIndex('videos', ctx.videosIndex, policyConfig)) {
+      const overlaid = applyVideoMetadataOverlay(ctx.videosIndex, policyConfig, { force: false, allowDamagedMetadata });
+      if (overlaid.changed) {
+        ctx.videosIndex = overlaid.index;
+        ctx.videosLookup = buildVideosLookup(overlaid.index);
+        ctx.videosMetaRevision = overlaid.revision;
+      }
+      return { index: ctx.videosIndex, lookup: ctx.videosLookup, metadataWarning: overlaid.metadataWarning };
+    }
+    if (!refresh && !ctx.videosIndex) {
+      const diskFile = path.join(portalRoot, 'data', 'videos-index.json');
+      if (fs.existsSync(diskFile)) {
+        try {
+          const cached = JSON.parse(fs.readFileSync(diskFile, 'utf8'));
+          if (cached && cached.schemaVersion === VIDEOS_INDEX_SCHEMA && Array.isArray(cached.works) &&
+              ['complete', 'partial'].includes(checkWorkbenchCoverage('videos', cached, policyConfig))) {
+            const overlaid = applyVideoMetadataOverlay(cached, policyConfig, { force: true, allowDamagedMetadata });
+            ctx.videosIndex = overlaid.index;
+            ctx.videosLookup = buildVideosLookup(overlaid.index);
+            ctx.videosMetaRevision = overlaid.revision;
+            return { index: ctx.videosIndex, lookup: ctx.videosLookup, metadataWarning: overlaid.metadataWarning };
+          }
+        } catch {}
+      }
+    }
+    while (ctx.videosScanPromise) {
+      if (!refresh) {
+        return ctx.videosScanPromise;
+      }
+      try { await ctx.videosScanPromise; } catch {}
+    }
+    const run = (async () => {
+      const curCfg = ctx.readConfigStrict();
+      const mounts = ctx.getGalleryMountMap({ refresh: true });
+      const scanned = await scanVideosIndex({
+        config: curCfg,
+        portalRoot,
+        mounts,
+        previousIndex: ctx.videosIndex,
+        forceReprobe: full,
+        readCurrentConfig: ctx.readConfigStrict,
+        writeToDisk: true
+      });
+      let rev = '';
+      try {
+        rev = readVideoMetadataStore(portalRoot, curCfg)?.revision || '';
+      } catch {}
+      ctx.videosIndex = scanned;
+      ctx.videosLookup = buildVideosLookup(scanned);
+      ctx.videosMetaRevision = rev;
+      if (!ctx.isRescanning && !ctx.closed) ctx.scheduleDebouncedPrimarySync();
+      return { index: ctx.videosIndex, lookup: ctx.videosLookup, metadataWarning: '' };
+    })();
+    ctx.videosScanPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (ctx.videosScanPromise === run) ctx.videosScanPromise = null;
+    }
+  };
+
+  /**
+   * 网页编辑元数据/换封/抽帧写盘后轻量刷新内存索引并原子更新 videos-index.json（毫秒级响应，离线盘同样生效）
+   */
+  ctx.syncVideosIndexAfterMetadataWrite = async (workId) => {
+    const curCfg = ctx.readConfigStrict();
+    if (!ctx.videosIndex || !currentWorkbenchIndex('videos', ctx.videosIndex, curCfg)) {
+      const { lookup } = await ctx.ensureVideosIndex({ refresh: true });
+      return lookup.workById.get(workId) || null;
+    }
+    const overlaid = applyVideoMetadataOverlay(ctx.videosIndex, curCfg, { force: true, allowDamagedMetadata: false });
+    const nextIndex = { ...overlaid.index, generatedAtMs: Date.now() };
+    const cov = checkWorkbenchCoverage('videos', nextIndex, curCfg);
+    if (cov === 'complete' || cov === 'partial') {
+      const outPath = path.join(portalRoot, 'data', 'videos-index.json');
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      writeFileAtomic(outPath, JSON.stringify(nextIndex));
+      ctx.videosIndex = nextIndex;
+      ctx.videosLookup = buildVideosLookup(nextIndex);
+      ctx.videosMetaRevision = overlaid.revision;
+      if (!ctx.isRescanning && !ctx.closed) ctx.scheduleDebouncedPrimarySync();
+      return ctx.videosLookup.workById.get(workId) || null;
+    }
+    const { lookup } = await ctx.ensureVideosIndex({ refresh: true });
+    return lookup.workById.get(workId) || null;
+  };
+
+  /**
+   * 影视工作台五重安全门禁：
+   * 1) 接口前置回环/同源/Token 鉴权（isSensitiveApi / isMediaGetApi）
+   * 2) 作品边界（isRelPathWithinWork）+ 隐私与分级私密区黑名单（workbenchPathFilter / isPrivacyPath / isMatureVaultPath）
+   * 3) 盘在线判定（离线统一返回 409）+ 卷身份证实时复验（verifyCurrent / verifyMount）
+   * 4) 非符号链接 + realpath 穿透边界复核 + resolveVideoWorkDiskPath 交叉校验
+   * 5) Win32 沿父链 Hidden / System 属性复核（check-attr）
+   */
+  ctx.resolveVideoRealFile = async ({ work, targetRelPath = '', allowDir = false, requireWithinWork = true } = {}) => {
+    if (!work || !work.diskUid || !work.relPath) {
+      throw Object.assign(new Error('目标影视条目不在有效索引中'), { statusCode: 403 });
+    }
+    const cleanTargetRel = targetRelPath ? String(targetRelPath).trim() : work.relPath;
+    if (!cleanTargetRel || /[\x00-\x1f]/.test(cleanTargetRel)) {
+      throw Object.assign(new Error('无效的影视目标路径参数'), { statusCode: 400 });
+    }
+    if (requireWithinWork && !isRelPathWithinWork(cleanTargetRel, work.relPath)) {
+      throw Object.assign(new Error('目标路径超出指定影视作品目录范围，拒绝访问'), { statusCode: 403 });
+    }
+
+    const curCfg = ctx.readConfigStrict();
+    const denied = workbenchPathFilter(curCfg);
+    if (denied(work.diskUid, work.relPath) || denied(work.diskUid, cleanTargetRel)) {
+      throw Object.assign(new Error('目标命中隐私保护或分级私密规则，拒绝访问'), { statusCode: 403 });
+    }
+
+    let mounts = ctx.getGalleryMountMap({ refresh: false });
+    if (mounts instanceof Map && !mounts.has(work.diskUid)) {
+      mounts = ctx.getGalleryMountMap({ refresh: true });
+    }
+    if (mounts instanceof Map && !mounts.has(work.diskUid)) {
+      throw Object.assign(new Error('目标硬盘当前离线，请连接对应硬盘后再操作'), { statusCode: 409 });
+    }
+
+    const absPath = resolveGalleryDiskPath(work.diskUid, cleanTargetRel, curCfg, mounts);
+    if (!absPath) {
+      if (work.offline) {
+        throw Object.assign(new Error('目标硬盘当前离线，请连接对应硬盘后再操作'), { statusCode: 409 });
+      }
+      throw Object.assign(new Error('目标路径无效或对应硬盘未连接'), { statusCode: 409 });
+    }
+    if (isPrivacyPath(absPath, ctx.privacyConfig) || isMatureVaultPath(absPath, curCfg, ctx.liveDisks)) {
+      throw Object.assign(new Error('目标命中隐私保护或分级私密规则，拒绝访问'), { statusCode: 403 });
+    }
+
+    const verifiedDiskBefore = ctx.verifyCurrent(absPath, { diskUid: work.diskUid });
+
+    let lstat;
+    try {
+      lstat = await fs.promises.lstat(absPath);
+    } catch {
+      if (work.offline) {
+        throw Object.assign(new Error('目标硬盘当前离线，请连接对应硬盘后再操作'), { statusCode: 409 });
+      }
+      throw Object.assign(new Error('目标影视文件或目录不存在'), { statusCode: 404 });
+    }
+    if (lstat.isSymbolicLink()) {
+      throw Object.assign(new Error('拒绝通过符号链接访问影视文件'), { statusCode: 403 });
+    }
+    if (!allowDir && !lstat.isFile()) {
+      throw Object.assign(new Error('目标不是普通文件，无法直接读取或播放'), { statusCode: 400 });
+    }
+    if (allowDir && !lstat.isFile() && !lstat.isDirectory()) {
+      throw Object.assign(new Error('目标文件类型不受支持'), { statusCode: 400 });
+    }
+
+    let realPath;
+    try {
+      realPath = normalizeLocalWinPath(await fs.promises.realpath(absPath));
+    } catch {
+      throw Object.assign(new Error('无法解析目标影视文件真实路径'), { statusCode: 404 });
+    }
+    const driveRoot = absPath.slice(0, 3);
+    if (
+      !realPath ||
+      realPath.toLowerCase() !== absPath.toLowerCase() ||
+      isPrivacyPath(realPath, ctx.privacyConfig) ||
+      isMatureVaultPath(realPath, curCfg, ctx.liveDisks) ||
+      !isPathWithinRoot(realPath, driveRoot)
+    ) {
+      throw Object.assign(new Error('目标真实路径越界或命中重解析点逃逸拦截'), { statusCode: 403 });
+    }
+
+    // 交叉印证 videos.mjs 的统一路径安全解析器，并当访问作品内部子路径时复核真实目录树归属
+    const checkedByEngine = resolveVideoWorkDiskPath(work.diskUid, cleanTargetRel, { config: curCfg, mounts });
+    if (!checkedByEngine || checkedByEngine.absPath.toLowerCase() !== realPath.toLowerCase()) {
+      throw Object.assign(new Error('目标路径未通过影视引擎安全边界复核'), { statusCode: 403 });
+    }
+    if (requireWithinWork && cleanTargetRel !== work.relPath) {
+      const workResolved = resolveVideoWorkDiskPath(work.diskUid, work.relPath, { config: curCfg, mounts });
+      if (!workResolved || !isPathWithinRoot(realPath, workResolved.absPath)) {
+        throw Object.assign(new Error('目标真实路径超出所属作品目录边界'), { statusCode: 403 });
+      }
+    }
+
+    const verifiedDiskReal = ctx.verifyCurrent(realPath, { diskUid: work.diskUid }) || verifiedDiskBefore;
+    try {
+      const attrRes = await sendRevealCommand({
+        op: 'check-attr',
+        targetPath: realPath,
+        rootPath: resolveCheckAttrRoot(realPath, ctx, verifiedDiskReal, work.diskUid),
+        skipHidden: ctx.skipHidden,
+        skipSystem: ctx.skipSystem
+      }, 3000);
+      if (!attrRes?.exists || attrRes.blocked) {
+        throw Object.assign(new Error('目标包含受保护的隐藏或系统属性，拒绝访问'), { statusCode: 403 });
+      }
+    } catch (attrErr) {
+      if (attrErr && attrErr.statusCode) throw attrErr;
+      throw Object.assign(new Error('无法核验目标系统属性，安全中止访问'), { statusCode: 500 });
+    }
+
+    return { absPath, realPath, stat: lstat, relPath: checkedByEngine.relPath };
   };
 
   /**
@@ -4690,6 +5002,11 @@ export function createServer(options = {}) {
         pathname === '/api/books/open' ||
         pathname === '/api/books/metadata' ||
         pathname === '/api/books/cover/upload' ||
+        pathname === '/api/videos/mark' ||
+        pathname === '/api/videos/open' ||
+        pathname === '/api/videos/metadata' ||
+        pathname === '/api/videos/cover/upload' ||
+        pathname === '/api/videos/cover/extract-frame' ||
         pathname === '/api/system/restart-if-stale' ||
         pathname === '/api/program/sync-overwrite' ||
         pathname === '/api/program/open-dir'
@@ -4713,6 +5030,8 @@ export function createServer(options = {}) {
         pathname === '/api/books/chapter' ||
         pathname === '/api/books/search' ||
         pathname === '/api/books/fonts' ||
+        pathname === '/api/videos/index' ||
+        pathname === '/api/videos/detail' ||
         pathname === '/api/program/difference'
       ));
 
@@ -4748,6 +5067,10 @@ export function createServer(options = {}) {
         pathname === '/api/books/cover' ||
         pathname === '/api/books/epub/asset' ||
         pathname === '/api/books/font' ||
+        pathname === '/api/videos/cover' ||
+        pathname === '/api/videos/avatar' ||
+        pathname === '/api/videos/stream' ||
+        pathname === '/api/videos/subtitle' ||
         pathname.startsWith('/api/thumbs/')
       );
 
@@ -4932,7 +5255,7 @@ export function createServer(options = {}) {
         codeFingerprint: codeStatus.bootFingerprint,
         codeStale: codeStatus.stale,
         programDifference: ctx.programDifference,
-        capabilities: ['open', 'launch', 'browse', 'rescan', 'bootstrap', 'marks', 'disks', 'media', 'manga', 'player', 'thumbs', 'gallery', 'photos', 'music', 'program', ...(hasLocalPdfJsRuntime(portalRoot) ? ['pdfjs'] : [])]
+        capabilities: ['open', 'launch', 'browse', 'rescan', 'bootstrap', 'marks', 'disks', 'media', 'manga', 'player', 'thumbs', 'gallery', 'photos', 'music', 'books', 'videos', 'program', ...(hasLocalPdfJsRuntime(portalRoot) ? ['pdfjs'] : [])]
       }, true);
       return;
     }
@@ -5084,7 +5407,7 @@ export function createServer(options = {}) {
             enabled: normalizeMatureVaultConfig(ctx.readConfig()).enabled,
             ...ctx.vaultSessions.getStatus(reqVaultToken)
           },
-          capabilities: ['open', 'launch', 'browse', 'rescan', 'bootstrap', 'marks', 'disks', 'media', 'manga', 'player', 'thumbs', 'gallery', 'photos', 'music', 'vault', 'program']
+          capabilities: ['open', 'launch', 'browse', 'rescan', 'bootstrap', 'marks', 'disks', 'media', 'manga', 'player', 'thumbs', 'gallery', 'photos', 'music', 'books', 'videos', 'vault', 'program']
         }, hasValidToken);
       } catch (err) {
         sendJson(req, res, 500, { ok: false, error: err.message }, hasValidToken);
@@ -5375,7 +5698,8 @@ export function createServer(options = {}) {
               books: { idx: 'booksIndex', lkp: 'booksLookup', file: 'books-index.json', schema: BOOKS_INDEX_SCHEMA, arr: 'books', build: buildBooksLookup },
               gallery: { idx: 'galleryIndex', lkp: 'galleryLookup', file: 'gallery-index.json', schema: GALLERY_INDEX_SCHEMA, arr: 'assets', build: buildGalleryLookup },
               music: { idx: 'musicIndex', lkp: 'musicLookup', file: 'music-index.json', schema: MUSIC_INDEX_SCHEMA, arr: 'tracks', build: buildMusicLookup },
-              photos: { idx: 'photosIndex', lkp: 'photosLookup', file: 'photos-index.json', schema: PHOTOS_INDEX_SCHEMA, arr: 'items', build: buildPhotosLookup }
+              photos: { idx: 'photosIndex', lkp: 'photosLookup', file: 'photos-index.json', schema: PHOTOS_INDEX_SCHEMA, arr: 'items', build: buildPhotosLookup },
+              videos: { idx: 'videosIndex', lkp: 'videosLookup', file: 'videos-index.json', schema: VIDEOS_INDEX_SCHEMA, arr: 'works', build: buildVideosLookup }
             };
             const sp = specs[key];
             if (!sp) return { index: null, lookup: null };
@@ -5450,6 +5774,12 @@ export function createServer(options = {}) {
             } else if (isPhotoAssetWorkKey(k)) {
               const { lookup: pLookup } = getCachedWorkbenchState('photos');
               if (ctx.strict && !ctx.visibleKeys.has(k) && !pLookup?.visibleWorkKeys?.has(k)) {
+                sendJson(req, res, 403, { ok: false, error: '当前目录无此作品' }, hasValidToken);
+                return;
+              }
+            } else if (isVideoWorkKey(k)) {
+              const { lookup: vLookup } = getCachedWorkbenchState('videos');
+              if (ctx.strict && !ctx.visibleKeys.has(k) && !vLookup?.visibleWorkKeys?.has(k)) {
                 sendJson(req, res, 403, { ok: false, error: '当前目录无此作品' }, hasValidToken);
                 return;
               }
@@ -9572,6 +9902,1168 @@ export function createServer(options = {}) {
           ok: false,
           error: err.message
         }, hasValidToken);
+      }
+      return;
+    }
+
+    // =========================================================================
+    // 影视工作台专精接口（双画幅高清封面墙 / 按需分集展开 / 206 流式预览 /
+    // 离线缓存封面 / mpv.net 播放联动 / 网页换封与 ffmpeg 抽帧 / SQLite 追番进度）
+    // =========================================================================
+
+    const readImageHeadMagic = async (filePath) => {
+      let fh = null;
+      try {
+        fh = await fs.promises.open(filePath, 'r');
+        const head = Buffer.alloc(16);
+        const { bytesRead } = await fh.read(head, 0, 16, 0);
+        if (bytesRead < 12) return null;
+        return detectVideoCoverFormat(head.subarray(0, bytesRead));
+      } catch {
+        return null;
+      } finally {
+        if (fh) {
+          try { await fh.close(); } catch {}
+        }
+      }
+    };
+
+    const VIDEO_OPEN_COMPANION_SUFFIX_RE = /\.(danmaku|弹幕|zh|zh-cn|zh-tw|zh-hans|zh-hant|chs|cht|sc|tc|cn|jp|ja|en|eng|chs&jpn|cht&jpn|jpn&chs|jpn&cht|scjp|tcjp|jpsc|jptc|chsjp|chtjp|简日|繁日|简体|繁体|双语|default|forced|sdh)$/i;
+
+    const discoverVideoCompanionFiles = (realVideoPath, privacyCfg) => {
+      const danmaku = [];
+      const subtitles = [];
+      if (!realVideoPath) return { danmaku, subtitles };
+      const parentDir = path.dirname(realVideoPath);
+      const baseName = path.basename(realVideoPath);
+      const ext = path.extname(baseName);
+      const targetStem = (ext ? baseName.slice(0, -ext.length) : baseName).toLowerCase();
+      if (!targetStem) return { danmaku, subtitles };
+      let dirents;
+      try {
+        dirents = fs.readdirSync(parentDir, { withFileTypes: true });
+      } catch {
+        return { danmaku, subtitles };
+      }
+      dirents.sort((a, b) => winNaturalCompare(a.name, b.name));
+      for (const ent of dirents) {
+        if (!ent.isFile() || ent.isSymbolicLink()) continue;
+        const candExt = path.extname(ent.name).toLowerCase();
+        const isDanmaku = VIDEO_DANMAKU_EXTS.has(candExt);
+        const isSub = VIDEO_SUBTITLE_EXTS.has(candExt);
+        if (!isDanmaku && !isSub) continue;
+        const full = path.win32.join(parentDir, ent.name);
+        if (isPrivacyPath(full, privacyCfg)) continue;
+        const rawStem = ent.name.slice(0, -candExt.length).toLowerCase();
+        const strippedStem = rawStem.replace(VIDEO_OPEN_COMPANION_SUFFIX_RE, '');
+        if (rawStem !== targetStem && strippedStem !== targetStem) continue;
+        if (isDanmaku) {
+          danmaku.push({ name: ent.name, ext: candExt });
+        } else {
+          const langMatch = rawStem.match(VIDEO_OPEN_COMPANION_SUFFIX_RE);
+          subtitles.push({
+            name: ent.name,
+            ext: candExt,
+            ...(langMatch ? { lang: langMatch[1].toLowerCase() } : {})
+          });
+        }
+      }
+      return { danmaku, subtitles };
+    };
+
+    const getVerifiedMountsForVideoWork = (work, curCfg) => {
+      let mounts = ctx.getGalleryMountMap({ refresh: false });
+      if (mounts instanceof Map && !mounts.has(work.diskUid)) {
+        mounts = ctx.getGalleryMountMap({ refresh: true });
+      }
+      if (mounts instanceof Map && !mounts.has(work.diskUid)) {
+        return { online: false, mounts: new Map() };
+      }
+      const absWork = resolveGalleryDiskPath(work.diskUid, work.relPath, curCfg, mounts);
+      if (!absWork) {
+        return { online: false, mounts: new Map() };
+      }
+      try {
+        ctx.verifyCurrent(absWork, { diskUid: work.diskUid });
+      } catch {
+        return { online: false, mounts: new Map() };
+      }
+      return { online: true, mounts };
+    };
+
+    const resolveTargetVideoRelPath = async (work, { episodeId = '', episodeRelPath = '', curCfg }) => {
+      const epIdClean = String(episodeId || '').trim();
+      const epRelClean = String(episodeRelPath || '').trim();
+      if (epIdClean && /^vep-[a-f0-9]{16}$/i.test(epIdClean)) {
+        const { online, mounts } = getVerifiedMountsForVideoWork(work, curCfg);
+        if (!online) {
+          throw Object.assign(new Error('目标硬盘当前离线，请连接对应硬盘后再操作'), { statusCode: 409 });
+        }
+        const detail = await inspectVideoWorkDetail(work, { config: curCfg, mounts });
+        if (detail.offline) {
+          throw Object.assign(new Error('目标硬盘当前离线，请连接对应硬盘后再操作'), { statusCode: 409 });
+        }
+        const allEps = [...(detail.mainEpisodes || []), ...(detail.extras || [])];
+        const hit = allEps.find((e) => e && e.id === epIdClean);
+        if (!hit || !hit.relPath) {
+          throw Object.assign(new Error('未在该影视作品中找到指定分集'), { statusCode: 404 });
+        }
+        return hit.relPath;
+      }
+      if (epRelClean) {
+        if (!isRelPathWithinWork(epRelClean, work.relPath)) {
+          throw Object.assign(new Error('目标分集路径超出指定影视作品目录范围，拒绝访问'), { statusCode: 403 });
+        }
+        return epRelClean;
+      }
+      return work.primaryVideoRelPath || '';
+    };
+
+    if (req.method === 'GET' && pathname === '/api/videos/index') {
+      try {
+        const refresh = urlObj.searchParams.get('refresh') === '1' || urlObj.searchParams.get('refresh') === 'true';
+        const full = urlObj.searchParams.get('full') === '1' || urlObj.searchParams.get('full') === 'true';
+        const { index, lookup, metadataWarning } = await ctx.ensureVideosIndex({
+          refresh,
+          full,
+          allowDamagedMetadata: true
+        });
+        const rawMarks = ctx.withDbRead((db) => db.listUserMarks(), []);
+        const videoMarks = {};
+        const customTagSet = new Set();
+        for (const m of rawMarks) {
+          if (!m || !isVideoWorkKey(m.workKey)) continue;
+          if (!lookup.visibleWorkKeys.has(m.workKey)) continue;
+          const view = extractVideoMarkView(m);
+          if (!isEffectiveVideoMark(view)) continue;
+          videoMarks[m.workKey] = view;
+          for (const tag of view.tags || []) {
+            customTagSet.add(tag);
+          }
+        }
+        const ffmpegAvailable = Boolean(resolveVideoFfmpegExe({
+          portalRoot: ctx.portalRoot,
+          primaryPortalDir: ctx.primaryPortalDir || ''
+        }));
+        sendJson(req, res, 200, {
+          ok: true,
+          index,
+          marks: videoMarks,
+          customTags: Array.from(customTagSet).sort(winNaturalCompare),
+          ffmpegAvailable,
+          ...(metadataWarning ? { metadataWarning: `${metadataWarning} 当前显示上次缓存的影视元数据。` } : {})
+        }, hasValidToken);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidToken);
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/videos/detail') {
+      try {
+        const workId = String(urlObj.searchParams.get('id') || '').trim();
+        const workKeyParam = String(urlObj.searchParams.get('workKey') || '').trim();
+        if (!workId && !workKeyParam) {
+          sendJson(req, res, 400, { ok: false, error: '缺少影视作品标识 id' }, hasValidToken);
+          return;
+        }
+        const { index, lookup } = await ctx.ensureVideosIndex({ refresh: false, allowDamagedMetadata: true });
+        const work = workId
+          ? lookup.workById.get(workId)
+          : (isVideoWorkKey(workKeyParam) ? lookup.workByKey.get(workKeyParam) : null);
+        if (!work) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定影视作品' }, hasValidToken);
+          return;
+        }
+        const curCfg = ctx.readConfigStrict();
+        const { online, mounts } = getVerifiedMountsForVideoWork(work, curCfg);
+        const detailResult = await getVideoWorkDetail(work, {
+          config: curCfg,
+          mounts: online ? mounts : new Map(),
+          portalRoot: ctx.portalRoot,
+          allWorks: index?.works || null,
+          relatedLimit: 6
+        });
+        const { work: mergedWork, ...detail } = detailResult;
+        const mark = ctx.withDbRead((db) => {
+          const raw = db.getUserMark(work.workKey);
+          if (!raw) return null;
+          const view = extractVideoMarkView(raw);
+          return isEffectiveVideoMark(view) ? view : null;
+        }, null);
+        sendJson(req, res, 200, {
+          ok: true,
+          work: mergedWork,
+          detail,
+          mark
+        }, hasValidToken);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidToken);
+      }
+      return;
+    }
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/videos/cover') {
+      try {
+        const workId = String(urlObj.searchParams.get('id') || '').trim();
+        const workKeyParam = String(urlObj.searchParams.get('workKey') || '').trim();
+        const rawKind = String(urlObj.searchParams.get('kind') || 'poster').trim().toLowerCase();
+        const kind = rawKind === 'fanart' ? 'fanart' : 'poster';
+        const { lookup } = await ctx.ensureVideosIndex({ refresh: false, allowDamagedMetadata: true });
+        const work = workId
+          ? lookup.workById.get(workId)
+          : (isVideoWorkKey(workKeyParam) ? lookup.workByKey.get(workKeyParam) : null);
+        if (!work) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定影视作品' }, hasValidMediaToken);
+          return;
+        }
+        const curCfg = ctx.readConfigStrict();
+
+        // 1) 优先读取门户本地受管封面缓存（离线盘不阻断，拔盘后海报墙与封面墙依然完整亮图）
+        let cachedHash = kind === 'fanart' ? work.fanartHash : work.coverHash;
+        let cachedExt = kind === 'fanart' ? work.fanartExt : work.coverExt;
+        // 主索引防膨胀或尚未刷新时，fanart 按需补查外置 video-metadata.json 中的 fanartHash / fanartExt
+        if (kind === 'fanart' && (!cachedHash || !cachedExt) && work.workKey) {
+          try {
+            const metaStore = readVideoMetadataStore(ctx.portalRoot, curCfg);
+            const metaEntry = metaStore?.entries?.[work.workKey];
+            if (metaEntry && !metaEntry.deleted && metaEntry.fanartHash && metaEntry.fanartExt) {
+              cachedHash = metaEntry.fanartHash;
+              cachedExt = metaEntry.fanartExt;
+            }
+          } catch {
+            // 外置元数据缺失或损坏时静默降级至后续盘内回落逻辑
+          }
+        }
+        if (cachedHash && cachedExt) {
+          const cleanHash = String(cachedHash).trim().toLowerCase();
+          const cleanExt = String(cachedExt).trim().toLowerCase();
+          if (!/^[a-f0-9]{12,40}$/.test(cleanHash) || !/^\.(jpg|jpeg|png|webp)$/.test(cleanExt)) {
+            sendJson(req, res, 403, { ok: false, error: '影视封面缓存标识非法，拒绝访问' }, hasValidMediaToken);
+            return;
+          }
+          const coverStorageDir = resolveVideoMetaStoragePaths(ctx.portalRoot, curCfg).coversDir;
+          if (coverStorageDir) {
+            const coverDirSt = await fs.promises.lstat(coverStorageDir).catch((e) => (e?.code === 'ENOENT' ? null : Promise.reject(e)));
+            if (coverDirSt) {
+              if (coverDirSt.isSymbolicLink() || !coverDirSt.isDirectory()) {
+                sendJson(req, res, 403, { ok: false, error: '影视封面缓存目录异常，拒绝访问' }, hasValidMediaToken);
+                return;
+              }
+              const candCoverPath = path.resolve(coverStorageDir, `${cleanHash}${cleanExt}`);
+              const candCoverSt = await fs.promises.lstat(candCoverPath).catch((e) => (e?.code === 'ENOENT' ? null : Promise.reject(e)));
+              if (candCoverSt && (candCoverSt.isSymbolicLink() || !candCoverSt.isFile())) {
+                sendJson(req, res, 403, { ok: false, error: '影视封面缓存为符号链接或非常规文件，拒绝访问' }, hasValidMediaToken);
+                return;
+              }
+            }
+          }
+          const cached = resolveSafeVideoCoverFile(ctx.portalRoot, cleanHash, cleanExt, curCfg);
+          if (cached && cached.filePath) {
+            const realCoverDir = normalizeLocalWinPath(await fs.promises.realpath(coverStorageDir));
+            const realCoverPath = normalizeLocalWinPath(await fs.promises.realpath(cached.filePath));
+            if (!realCoverDir || !realCoverPath || !isPathWithinRoot(realCoverPath, realCoverDir)) {
+              sendJson(req, res, 403, { ok: false, error: '影视封面缓存路径越界，拒绝访问' }, hasValidMediaToken);
+              return;
+            }
+            const headMagic = await readImageHeadMagic(realCoverPath);
+            if (!headMagic) {
+              sendJson(req, res, 403, { ok: false, error: '影视封面缓存格式校验未通过' }, hasValidMediaToken);
+              return;
+            }
+            const etag = `"vc-${kind}-${cleanHash}-${cached.sizeBytes}-${cached.mtimeMs}"`;
+            const cacheHeaders = {
+              'ETag': etag,
+              'Cache-Control': 'private, max-age=86400',
+              'Cross-Origin-Resource-Policy': 'same-origin',
+              'X-Content-Type-Options': 'nosniff'
+            };
+            setMediaCorsHeaders(req, res, hasValidMediaToken);
+            if (String(req.headers['if-none-match'] || '').trim() === etag) {
+              res.writeHead(304, cacheHeaders);
+              res.end();
+              return;
+            }
+            res.writeHead(200, {
+              ...cacheHeaders,
+              'Content-Type': headMagic.mime || cached.mime || 'image/jpeg',
+              'Content-Length': cached.sizeBytes
+            });
+            if (req.method === 'HEAD') { res.end(); return; }
+            pipeFileStreamSafely(req, res, fs.createReadStream(realCoverPath));
+            return;
+          }
+        }
+
+        // 2) 本地缓存缺失时回落盘内现成海报/背景图（严格执行五重安全门禁 + 魔数校验）
+        const fallbackRel = kind === 'fanart' ? work.localFanartRelPath : work.localPosterRelPath;
+        if (!fallbackRel) {
+          sendJson(req, res, 404, { ok: false, error: '该影视作品暂无可用封面' }, hasValidMediaToken);
+          return;
+        }
+        let resolved;
+        try {
+          resolved = await ctx.resolveVideoRealFile({
+            work,
+            targetRelPath: fallbackRel,
+            allowDir: false,
+            requireWithinWork: true
+          });
+        } catch (err) {
+          if (err?.statusCode === 409) {
+            sendJson(req, res, 404, { ok: false, error: '该影视作品无本地缓存封面且硬盘离线' }, hasValidMediaToken);
+            return;
+          }
+          throw err;
+        }
+        const ext = path.extname(resolved.realPath).toLowerCase();
+        if (!VIDEO_COVER_IMAGE_EXTS.has(ext) || resolved.stat.size <= 0 || resolved.stat.size > MAX_VIDEO_COVER_UPLOAD_BYTES) {
+          sendJson(req, res, 403, { ok: false, error: '盘内封面文件格式或尺寸不符合安全规范' }, hasValidMediaToken);
+          return;
+        }
+        const headMagic = await readImageHeadMagic(resolved.realPath);
+        if (!headMagic) {
+          sendJson(req, res, 403, { ok: false, error: '盘内封面文件魔数校验未通过' }, hasValidMediaToken);
+          return;
+        }
+        const mtimeMs = Math.round(resolved.stat.mtimeMs || 0);
+        const etag = `"vl-${kind}-${work.id}-${resolved.stat.size}-${mtimeMs}"`;
+        const cacheHeaders = {
+          'ETag': etag,
+          'Cache-Control': 'private, max-age=86400',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+          'X-Content-Type-Options': 'nosniff'
+        };
+        setMediaCorsHeaders(req, res, hasValidMediaToken);
+        if (String(req.headers['if-none-match'] || '').trim() === etag) {
+          res.writeHead(304, cacheHeaders);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          ...cacheHeaders,
+          'Content-Type': headMagic.mime || VIDEO_COVER_MIME_MAP[ext] || 'image/jpeg',
+          'Content-Length': resolved.stat.size
+        });
+        if (req.method === 'HEAD') { res.end(); return; }
+        pipeFileStreamSafely(req, res, fs.createReadStream(resolved.realPath));
+      } catch (err) {
+        if (!res.headersSent) {
+          sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidMediaToken);
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
+      }
+      return;
+    }
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/videos/avatar') {
+      try {
+        const rawHash = urlObj.searchParams.get('hash');
+        const rawExt = urlObj.searchParams.get('ext');
+        const rawFile = urlObj.searchParams.get('file');
+        const hasUnsafeToken = (v) => /[\x00-\x1f/\\:]|\.\./.test(String(v));
+        let avatarHash = '';
+        let avatarExt = '';
+
+        if (rawHash !== null || rawExt !== null) {
+          const hRaw = String(rawHash ?? '').trim();
+          const eRaw = String(rawExt ?? '').trim();
+          if (!hRaw || !eRaw || hasUnsafeToken(hRaw) || hasUnsafeToken(eRaw)) {
+            sendJson(req, res, 400, { ok: false, error: '头像参数格式非法' }, hasValidMediaToken);
+            return;
+          }
+          const hLow = hRaw.toLowerCase();
+          const eLow = eRaw.toLowerCase();
+          if (!/^[a-f0-9]{12,40}$/.test(hLow) || !/^\.?(jpg|jpeg|png|webp)$/.test(eLow)) {
+            sendJson(req, res, 400, { ok: false, error: '头像参数格式非法' }, hasValidMediaToken);
+            return;
+          }
+          avatarHash = hLow;
+          avatarExt = eLow.startsWith('.') ? eLow : `.${eLow}`;
+          if (rawFile !== null) {
+            const fRaw = String(rawFile).trim();
+            if (!fRaw || hasUnsafeToken(fRaw) || fRaw.toLowerCase() !== `${avatarHash}${avatarExt}`) {
+              sendJson(req, res, 400, { ok: false, error: '头像参数冲突或格式非法' }, hasValidMediaToken);
+              return;
+            }
+          }
+        } else if (rawFile !== null) {
+          const fRaw = String(rawFile).trim();
+          if (!fRaw || hasUnsafeToken(fRaw)) {
+            sendJson(req, res, 400, { ok: false, error: '头像参数格式非法' }, hasValidMediaToken);
+            return;
+          }
+          const m = fRaw.toLowerCase().match(/^([a-f0-9]{12,40})\.(jpg|jpeg|png|webp)$/);
+          if (!m) {
+            sendJson(req, res, 400, { ok: false, error: '头像参数格式非法' }, hasValidMediaToken);
+            return;
+          }
+          avatarHash = m[1];
+          avatarExt = `.${m[2]}`;
+        } else {
+          sendJson(req, res, 400, { ok: false, error: '缺少头像标识参数 hash/ext 或 file' }, hasValidMediaToken);
+          return;
+        }
+
+        const curCfg = ctx.readConfigStrict();
+        const avatarStorageDir = resolveVideoMetaStoragePaths(ctx.portalRoot, curCfg).avatarsDir;
+        if (!avatarStorageDir) {
+          sendJson(req, res, 404, { ok: false, error: '未配置受管头像存储目录' }, hasValidMediaToken);
+          return;
+        }
+        let dirSt = null;
+        try {
+          dirSt = await fs.promises.lstat(avatarStorageDir);
+        } catch (err) {
+          if (err?.code === 'ENOENT') {
+            sendJson(req, res, 404, { ok: false, error: '未找到指定演员/声优头像' }, hasValidMediaToken);
+            return;
+          }
+          throw err;
+        }
+        if (dirSt.isSymbolicLink() || !dirSt.isDirectory()) {
+          sendJson(req, res, 403, { ok: false, error: '头像缓存目录异常，拒绝访问' }, hasValidMediaToken);
+          return;
+        }
+        const candidatePath = path.resolve(avatarStorageDir, `${avatarHash}${avatarExt}`);
+        const normDir = normalizeLocalWinPath(avatarStorageDir);
+        const normCand = normalizeLocalWinPath(candidatePath);
+        if (!normDir || !normCand || !isPathWithinRoot(normCand, normDir)) {
+          sendJson(req, res, 403, { ok: false, error: '头像缓存路径越界，拒绝访问' }, hasValidMediaToken);
+          return;
+        }
+        let candSt = null;
+        try {
+          candSt = await fs.promises.lstat(candidatePath);
+        } catch (err) {
+          if (err?.code === 'ENOENT') {
+            sendJson(req, res, 404, { ok: false, error: '未找到指定演员/声优头像' }, hasValidMediaToken);
+            return;
+          }
+          throw err;
+        }
+        if (candSt.isSymbolicLink() || !candSt.isFile()) {
+          sendJson(req, res, 403, { ok: false, error: '头像缓存为符号链接或非常规文件，拒绝访问' }, hasValidMediaToken);
+          return;
+        }
+        if (candSt.size <= 0 || candSt.size > MAX_VIDEO_AVATAR_UPLOAD_BYTES) {
+          sendJson(req, res, 403, { ok: false, error: '头像缓存文件体积不符合安全规范' }, hasValidMediaToken);
+          return;
+        }
+
+        const cached = resolveSafeVideoAvatarFile(ctx.portalRoot, avatarHash, avatarExt, curCfg);
+        if (!cached || !cached.filePath) {
+          const stillExists = fs.existsSync(candidatePath);
+          sendJson(
+            req,
+            res,
+            stillExists ? 403 : 404,
+            { ok: false, error: stillExists ? '头像缓存安全校验未通过，拒绝访问' : '未找到指定演员/声优头像' },
+            hasValidMediaToken
+          );
+          return;
+        }
+        const realAvatarDir = normalizeLocalWinPath(await fs.promises.realpath(avatarStorageDir));
+        const realAvatarPath = normalizeLocalWinPath(await fs.promises.realpath(cached.filePath));
+        if (!realAvatarDir || !realAvatarPath || !isPathWithinRoot(realAvatarPath, realAvatarDir)) {
+          sendJson(req, res, 403, { ok: false, error: '头像缓存路径越界，拒绝访问' }, hasValidMediaToken);
+          return;
+        }
+        const headMagic = await readImageHeadMagic(realAvatarPath);
+        if (!headMagic) {
+          sendJson(req, res, 403, { ok: false, error: '头像缓存格式校验未通过' }, hasValidMediaToken);
+          return;
+        }
+        const etag = `"va-${avatarHash}-${cached.sizeBytes}-${cached.mtimeMs}"`;
+        const cacheHeaders = {
+          'ETag': etag,
+          'Cache-Control': 'private, max-age=86400',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+          'X-Content-Type-Options': 'nosniff'
+        };
+        setMediaCorsHeaders(req, res, hasValidMediaToken);
+        if (String(req.headers['if-none-match'] || '').trim() === etag) {
+          res.writeHead(304, cacheHeaders);
+          res.end();
+          return;
+        }
+        res.writeHead(200, {
+          ...cacheHeaders,
+          'Content-Type': headMagic.mime || cached.mime || 'image/jpeg',
+          'Content-Length': cached.sizeBytes
+        });
+        if (req.method === 'HEAD') { res.end(); return; }
+        pipeFileStreamSafely(req, res, fs.createReadStream(realAvatarPath));
+      } catch (err) {
+        if (!res.headersSent) {
+          sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidMediaToken);
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
+      }
+      return;
+    }
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/videos/stream') {
+      try {
+        const workId = String(urlObj.searchParams.get('id') || '').trim();
+        const epParam = String(urlObj.searchParams.get('ep') || '').trim();
+        if (!workId) {
+          sendJson(req, res, 400, { ok: false, error: '缺少影视作品标识 id' }, hasValidMediaToken);
+          return;
+        }
+        const { lookup } = await ctx.ensureVideosIndex({ refresh: false, allowDamagedMetadata: true });
+        const work = lookup.workById.get(workId);
+        if (!work) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定影视作品' }, hasValidMediaToken);
+          return;
+        }
+        const curCfg = ctx.readConfigStrict();
+        const targetRel = await resolveTargetVideoRelPath(work, {
+          episodeId: /^vep-[a-f0-9]{16}$/i.test(epParam) ? epParam : '',
+          episodeRelPath: /^vep-[a-f0-9]{16}$/i.test(epParam) ? '' : epParam,
+          curCfg
+        });
+        if (!targetRel) {
+          sendJson(req, res, 404, { ok: false, error: '该影视作品无可流式播放的视频文件' }, hasValidMediaToken);
+          return;
+        }
+        const { realPath } = await ctx.resolveVideoRealFile({
+          work,
+          targetRelPath: targetRel,
+          allowDir: false,
+          requireWithinWork: true
+        });
+        const ext = path.extname(realPath).toLowerCase();
+        if (!VIDEO_FILE_EXTS.has(ext)) {
+          sendJson(req, res, 403, { ok: false, error: `视频流接口仅允许播放白名单视频格式：${ext || '(无扩展名)'}` }, hasValidMediaToken);
+          return;
+        }
+        await streamAuthorizedFileWithRange(req, res, {
+          realPath,
+          mime: VIDEO_MIME_MAP[ext] || 'application/octet-stream',
+          cacheControl: 'private, no-store',
+          allowNullOrigin: hasValidMediaToken
+        });
+      } catch (err) {
+        if (!res.headersSent) {
+          sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidMediaToken);
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
+      }
+      return;
+    }
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/videos/subtitle') {
+      try {
+        const VIDEO_SUB_READ_EXTS = new Set(['.vtt', '.srt', '.ass', '.txt', '.md', '.xml']);
+        const MAX_VIDEO_SUB_BYTES = 4 * 1024 * 1024;
+        const workId = String(urlObj.searchParams.get('id') || '').trim();
+        const subRel = String(urlObj.searchParams.get('sub') || '').trim();
+        if (!workId || !subRel) {
+          sendJson(req, res, 400, { ok: false, error: '缺少影视作品标识 id 或字幕/伴随路径 sub' }, hasValidMediaToken);
+          return;
+        }
+        const { lookup } = await ctx.ensureVideosIndex({ refresh: false, allowDamagedMetadata: true });
+        const work = lookup.workById.get(workId);
+        if (!work) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定影视作品' }, hasValidMediaToken);
+          return;
+        }
+        const ext = path.extname(subRel).toLowerCase();
+        if (!VIDEO_SUB_READ_EXTS.has(ext)) {
+          sendJson(req, res, 403, { ok: false, error: `字幕接口仅允许白名单文本/字幕/弹幕格式：${ext || '(无扩展名)'}` }, hasValidMediaToken);
+          return;
+        }
+        const curCfg = ctx.readConfigStrict();
+        const isDirWork = work.entryKind === 'dir';
+        let normalizedSubRel = subRel;
+        if (!isDirWork) {
+          // 单文件作品仅允许读取与自身精确配对的伴随字幕/弹幕/考据文件，严禁跨同目录读取其他文件
+          const { online, mounts } = getVerifiedMountsForVideoWork(work, curCfg);
+          if (!online) {
+            sendJson(req, res, 409, { ok: false, error: '目标硬盘当前离线，请连接对应硬盘后再读取伴随文件' }, hasValidMediaToken);
+            return;
+          }
+          const detail = await inspectVideoWorkDetail(work, { config: curCfg, mounts });
+          const ep0 = detail.mainEpisodes?.[0];
+          const allowedCompanions = [
+            ...(ep0?.subtitles || []),
+            ...(ep0?.danmaku || []),
+            ...(detail.companionNotes || [])
+          ];
+          const normReq = subRel.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+          const matched = allowedCompanions.find((c) => c && String(c.relPath || '').replace(/\\/g, '/').toLowerCase() === normReq);
+          if (!matched) {
+            sendJson(req, res, 403, { ok: false, error: '目标字幕/弹幕文件不属于该影视条目' }, hasValidMediaToken);
+            return;
+          }
+          normalizedSubRel = matched.relPath;
+        }
+
+        const { realPath, stat } = await ctx.resolveVideoRealFile({
+          work,
+          targetRelPath: normalizedSubRel,
+          allowDir: false,
+          requireWithinWork: isDirWork
+        });
+        const realExt = path.extname(realPath).toLowerCase();
+        if (!VIDEO_SUB_READ_EXTS.has(realExt)) {
+          sendJson(req, res, 403, { ok: false, error: '非法的字幕/伴随文件格式' }, hasValidMediaToken);
+          return;
+        }
+        if (stat.size > MAX_VIDEO_SUB_BYTES) {
+          sendJson(req, res, 413, { ok: false, error: '字幕或伴随文件超过 4 MB 体积上限' }, hasValidMediaToken);
+          return;
+        }
+        const contentType = realExt === '.vtt' ? 'text/vtt; charset=utf-8' : 'text/plain; charset=utf-8';
+        setMediaCorsHeaders(req, res, hasValidMediaToken);
+        if (req.method === 'HEAD') {
+          res.writeHead(200, {
+            'Content-Type': contentType,
+            'Cache-Control': 'private, no-store',
+            'Cross-Origin-Resource-Policy': 'same-origin',
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': 'sandbox'
+          });
+          res.end();
+          return;
+        }
+        const rawBuf = await fs.promises.readFile(realPath);
+        if (rawBuf.length > MAX_VIDEO_SUB_BYTES) {
+          sendJson(req, res, 413, { ok: false, error: '字幕或伴随文件超过 4 MB 体积上限' }, hasValidMediaToken);
+          return;
+        }
+        const text = decodeTextBufferSmart(rawBuf);
+        const outBuf = Buffer.from(text, 'utf8');
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Content-Length': outBuf.length,
+          'Cache-Control': 'private, no-store',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': 'sandbox'
+        });
+        res.end(outBuf);
+      } catch (err) {
+        if (!res.headersSent) {
+          sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidMediaToken);
+        }
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/videos/mark') {
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        const { lookup } = await ctx.ensureVideosIndex({ refresh: false, allowDamagedMetadata: true });
+        const workId = typeof body.workId === 'string' ? body.workId.trim() : '';
+        let workKey = typeof body.workKey === 'string' ? body.workKey.trim() : '';
+        let targetWork = workId ? lookup.workById.get(workId) : null;
+        if (targetWork && !workKey) workKey = targetWork.workKey;
+        if (!isVideoWorkKey(workKey)) {
+          sendJson(req, res, 400, { ok: false, error: '非法影视 workKey 标识' }, hasValidToken);
+          return;
+        }
+        if (!targetWork) targetWork = lookup.workByKey.get(workKey) || null;
+        if (!targetWork || !lookup.visibleWorkKeys.has(workKey)) {
+          sendJson(req, res, 404, { ok: false, error: '未在影视索引中找到该作品' }, hasValidToken);
+          return;
+        }
+
+        const curCfg = ctx.readConfigStrict();
+        const blocked = workbenchPathFilter(curCfg);
+        if (blocked(targetWork.diskUid, targetWork.relPath)) {
+          sendJson(req, res, 403, { ok: false, error: '目标作品受隐私或私密区规则保护，禁止写入' }, hasValidToken);
+          return;
+        }
+
+        const incomingPos = body.lastPosition && typeof body.lastPosition === 'object' && !Array.isArray(body.lastPosition)
+          ? body.lastPosition
+          : null;
+        if (incomingPos?.episodeRel) {
+          const epRelStr = String(incomingPos.episodeRel).trim();
+          if (blocked(targetWork.diskUid, epRelStr) || !isRelPathWithinWork(epRelStr, targetWork.relPath)) {
+            sendJson(req, res, 403, { ok: false, error: '进度中的分集路径超出作品边界或命中隐私规则' }, hasValidToken);
+            return;
+          }
+        }
+        if (typeof body.lastTargetRel === 'string' && body.lastTargetRel.trim()) {
+          const ltr = body.lastTargetRel.trim();
+          if (blocked(targetWork.diskUid, ltr) || !isRelPathWithinWork(ltr, targetWork.relPath)) {
+            sendJson(req, res, 403, { ok: false, error: '最近播放路径超出作品边界或命中隐私规则' }, hasValidToken);
+            return;
+          }
+        }
+
+        const savedView = await ctx.withDbWrite((db) => {
+          const existing = db.getUserMark(workKey);
+          const patch = {
+            categoryId: 'video',
+            titleSnapshot: (typeof body.titleSnapshot === 'string' && body.titleSnapshot.trim())
+              ? body.titleSnapshot.trim().slice(0, 260)
+              : (targetWork.title || existing?.titleSnapshot || '').slice(0, 260)
+          };
+          if (body.status !== undefined) {
+            const st = String(body.status).toLowerCase();
+            if (VALID_MARK_STATUSES.has(st)) patch.status = st;
+          }
+          if (body.starred !== undefined) patch.starred = Boolean(body.starred);
+          if (body.rating !== undefined) {
+            const n = Number(body.rating);
+            patch.rating = Number.isFinite(n) && n >= 1 && n <= 5 ? Math.round(n) : null;
+          }
+          if (body.note !== undefined) patch.note = String(body.note ?? '').slice(0, 4000);
+
+          if (incomingPos || body.tags !== undefined) {
+            const pos = { ...(existing?.lastPosition && typeof existing.lastPosition === 'object' ? existing.lastPosition : {}) };
+            if (incomingPos) {
+              if (Object.prototype.hasOwnProperty.call(incomingPos, 'episodeId')) {
+                const v = String(incomingPos.episodeId || '').trim().slice(0, 64);
+                if (v) pos.episodeId = v; else delete pos.episodeId;
+              }
+              if (Object.prototype.hasOwnProperty.call(incomingPos, 'episodeRel')) {
+                const v = String(incomingPos.episodeRel || '').trim().slice(0, 400);
+                if (v) pos.episodeRel = v; else delete pos.episodeRel;
+              }
+              if (Object.prototype.hasOwnProperty.call(incomingPos, 'episodeLabel')) {
+                const v = String(incomingPos.episodeLabel || '').trim().slice(0, 200);
+                if (v) pos.episodeLabel = v; else delete pos.episodeLabel;
+              }
+              if (Object.prototype.hasOwnProperty.call(incomingPos, 'currentTimeSec')) {
+                const sec = Number(incomingPos.currentTimeSec);
+                if (Number.isFinite(sec) && sec >= 0) pos.currentTimeSec = Math.round(sec * 10) / 10;
+                else delete pos.currentTimeSec;
+              }
+              if (Object.prototype.hasOwnProperty.call(incomingPos, 'durationSec')) {
+                const dur = Number(incomingPos.durationSec);
+                if (Number.isFinite(dur) && dur > 0) pos.durationSec = Math.round(dur * 10) / 10;
+                else delete pos.durationSec;
+              }
+            }
+            if (body.tags !== undefined) {
+              const tags = normalizeGalleryTags(body.tags);
+              delete pos.galleryTags;
+              if (tags.length) pos.tags = tags;
+              else delete pos.tags;
+            }
+            patch.lastPosition = Object.keys(pos).length ? pos : null;
+          }
+
+          if (body.lastTargetRel !== undefined) {
+            patch.lastTargetRel = body.lastTargetRel ? String(body.lastTargetRel).trim().slice(0, 400) : null;
+          } else if (incomingPos?.episodeRel) {
+            patch.lastTargetRel = String(incomingPos.episodeRel).trim().slice(0, 400);
+          }
+          if (body.lastTargetLabel !== undefined) {
+            patch.lastTargetLabel = body.lastTargetLabel ? String(body.lastTargetLabel).trim().slice(0, 200) : null;
+          } else if (incomingPos?.episodeLabel) {
+            patch.lastTargetLabel = String(incomingPos.episodeLabel).trim().slice(0, 200);
+          }
+          if (body.touchOpen) {
+            patch.openCount = (existing?.openCount || 0) + 1;
+            patch.lastOpenedAtMs = Date.now();
+          }
+          const view = extractVideoMarkView(db.upsertUserMark(workKey, patch));
+          return isEffectiveVideoMark(view) ? view : null;
+        });
+
+        ctx.scheduleDebouncedPrimarySync();
+        sendJson(req, res, 200, { ok: true, workKey, mark: savedView }, hasValidToken);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message }, hasValidToken);
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/videos/open') {
+      try {
+        const body = await readJsonBody(req, 32 * 1024);
+        const workId = typeof body.workId === 'string' ? body.workId.trim() : '';
+        const action = String(body.action || 'player').trim().toLowerCase();
+        if (!workId) {
+          sendJson(req, res, 400, { ok: false, error: '缺少影视作品标识 workId' }, hasValidToken);
+          return;
+        }
+        if (!['player', 'reveal', 'launch'].includes(action)) {
+          sendJson(req, res, 400, { ok: false, error: `不支持的打开动作：${action}` }, hasValidToken);
+          return;
+        }
+        const { lookup } = await ctx.ensureVideosIndex({ refresh: false, allowDamagedMetadata: true });
+        const work = lookup.workById.get(workId);
+        if (!work) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定影视作品' }, hasValidToken);
+          return;
+        }
+        const curCfg = ctx.readConfigStrict();
+        const episodeId = typeof body.episodeId === 'string' ? body.episodeId.trim() : '';
+        const episodeRelPath = typeof body.episodeRelPath === 'string' ? body.episodeRelPath.trim() : '';
+
+        let targetRelPath = '';
+        let allowDir = false;
+        if (action === 'reveal') {
+          if (episodeId || episodeRelPath) {
+            targetRelPath = await resolveTargetVideoRelPath(work, { episodeId, episodeRelPath, curCfg });
+            allowDir = false;
+          } else {
+            targetRelPath = work.relPath;
+            allowDir = work.entryKind === 'dir';
+          }
+        } else {
+          targetRelPath = await resolveTargetVideoRelPath(work, { episodeId, episodeRelPath, curCfg });
+          if (!targetRelPath && work.entryKind === 'file') {
+            targetRelPath = work.relPath;
+          }
+          if (!targetRelPath) {
+            sendJson(req, res, 400, { ok: false, error: '该影视条目没有可直接播放的视频文件，可尝试在资源管理器打开目录' }, hasValidToken);
+            return;
+          }
+          allowDir = false;
+        }
+
+        const { realPath, stat } = await ctx.resolveVideoRealFile({
+          work,
+          targetRelPath,
+          allowDir,
+          requireWithinWork: true
+        });
+        const targetType = stat.isDirectory() ? 'dir' : 'file';
+        if (targetType === 'file' && isExecutableFile(realPath)) {
+          sendJson(req, res, 403, { ok: false, error: '禁止通过门户执行可执行文件' }, hasValidToken);
+          return;
+        }
+        const ext = targetType === 'file' ? path.extname(realPath).toLowerCase() : '';
+        if (action === 'player' && targetType === 'file' && !VIDEO_FILE_EXTS.has(ext) && !VIDEO_DISC_EXTS.has(ext)) {
+          sendJson(req, res, 403, { ok: false, error: `影视播放器仅允许打开白名单视频或光盘镜像格式：${ext || '(无扩展名)'}` }, hasValidToken);
+          return;
+        }
+
+        const companions = targetType === 'file'
+          ? discoverVideoCompanionFiles(realPath, ctx.privacyConfig)
+          : { danmaku: [], subtitles: [] };
+
+        let detail = null;
+        let playerLabel = '';
+        if (action === 'player') {
+          const playersMap = ctx.getPlayersStatus();
+          const playerInfo = playersMap.video || { key: 'video', label: 'mpv.net', available: false, exePath: '' };
+          playerLabel = playerInfo.label || 'mpv.net';
+          if (playerInfo.hashMismatch && body.allowSystemFallbackOnMismatch !== true) {
+            sendJson(req, res, 409, {
+              ok: false,
+              code: 'PLAYER_HASH_MISMATCH',
+              error: `${playerLabel} 程序校验值已变更，请先在顶栏确认信任后再使用`,
+              players: toPublicPlayersView(playersMap)
+            }, hasValidToken);
+            return;
+          }
+          const plannedLaunch = playerInfo.exePath
+            ? buildExternalPlayerArgs(playerInfo.exePath, realPath)
+            : { args: [realPath], discType: null };
+          if (ctx.launchPlayerFn) {
+            detail = await ctx.launchPlayerFn({
+              slot: 'video',
+              player: playerInfo,
+              targetPath: realPath,
+              targetType,
+              launchArgs: plannedLaunch.args,
+              discType: plannedLaunch.discType,
+              companions,
+              fallbackToSystem: !playerInfo.available
+            });
+          } else if (playerInfo.available && playerInfo.exePath) {
+            detail = await launchWithExternalPlayer(playerInfo.exePath, realPath, ctx.openLogPath, { isoDiscType: plannedLaunch.discType });
+            if (detail && plannedLaunch.discType) detail.discType = plannedLaunch.discType;
+          } else if (ext === '.iso') {
+            detail = await openInExplorer(realPath, 'file', ctx.openLogPath);
+            if (detail) detail.hint = '未检测到可用的 mpv.net，已在资源管理器定位光盘镜像';
+          } else {
+            detail = await launchFileDirectly(realPath, ctx.openLogPath);
+            if (detail) {
+              detail.fallbackToSystem = true;
+              detail.hint = '未检测到可用的 mpv.net，已回落系统默认播放器打开';
+            }
+          }
+        } else if (action === 'launch') {
+          if (ctx.launchPlayerFn) {
+            detail = await ctx.launchPlayerFn({
+              slot: 'system-launch',
+              targetPath: realPath,
+              targetType,
+              companions
+            });
+          } else {
+            detail = await launchFileDirectly(realPath, ctx.openLogPath);
+          }
+        } else {
+          detail = ctx.revealFileFn
+            ? await ctx.revealFileFn({ targetPath: realPath, targetType })
+            : await openInExplorer(realPath, targetType, ctx.openLogPath);
+        }
+
+        sendJson(req, res, 200, {
+          ok: true,
+          action,
+          targetPath: realPath,
+          ...(playerLabel ? { playerLabel } : {}),
+          companions,
+          detail
+        }, hasValidToken);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message }, hasValidToken);
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/videos/metadata') {
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        const workId = typeof body.workId === 'string' ? body.workId.trim() : '';
+        if (!workId) {
+          sendJson(req, res, 400, { ok: false, error: '缺少影视作品标识 workId' }, hasValidToken);
+          return;
+        }
+        const { lookup } = await ctx.ensureVideosIndex({ refresh: false, allowDamagedMetadata: true });
+        const work = lookup.workById.get(workId);
+        if (!work || !isVideoWorkKey(work.workKey)) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定影视作品' }, hasValidToken);
+          return;
+        }
+        const curCfg = ctx.readConfigStrict();
+        if (workbenchPathFilter(curCfg)(work.diskUid, work.relPath)) {
+          sendJson(req, res, 403, { ok: false, error: '目标作品受隐私或私密区规则保护，禁止写入外部元数据' }, hasValidToken);
+          return;
+        }
+
+        const reset = Boolean(body.reset);
+        const patch = {
+          manualLocked: body.manualLocked !== undefined ? Boolean(body.manualLocked) : true
+        };
+        if (Object.prototype.hasOwnProperty.call(body, 'title')) patch.title = String(body.title ?? '');
+        if (Object.prototype.hasOwnProperty.call(body, 'originalTitle')) patch.originalTitle = String(body.originalTitle ?? '');
+        if (Object.prototype.hasOwnProperty.call(body, 'description')) patch.description = String(body.description ?? '');
+        if (Object.prototype.hasOwnProperty.call(body, 'year')) {
+          patch.year = body.year === null || body.year === '' ? 0 : Number(body.year);
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'rating')) {
+          patch.rating = body.rating === null || body.rating === '' ? null : Number(body.rating);
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'runtimeMinutes')) {
+          patch.runtimeMinutes = body.runtimeMinutes === null || body.runtimeMinutes === '' ? 0 : Number(body.runtimeMinutes);
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'genres')) {
+          const rawG = Array.isArray(body.genres)
+            ? body.genres
+            : String(body.genres ?? '').split(/[,，、;\s/]+/).filter(Boolean);
+          patch.genres = normalizeVideoGenres(rawG);
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'directors')) {
+          const rawD = Array.isArray(body.directors)
+            ? body.directors
+            : String(body.directors ?? '').split(/[,，、;]+/).filter(Boolean);
+          patch.directors = normalizeVideoStringList(rawD, { maxItems: 5, maxLen: 80 });
+        }
+        if (Object.prototype.hasOwnProperty.call(body, 'actors')) {
+          const rawA = Array.isArray(body.actors)
+            ? body.actors
+            : String(body.actors ?? '').split(/[,，、;]+/).filter(Boolean);
+          patch.actors = normalizeVideoStringList(rawA, { maxItems: 8, maxLen: 80 });
+        }
+
+        writeVideoMetadataEntry(ctx.portalRoot, work.workKey, patch, { reset, config: curCfg });
+        const updatedWork = await ctx.syncVideosIndexAfterMetadataWrite(work.id);
+        sendJson(req, res, 200, { ok: true, work: updatedWork }, hasValidToken);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message }, hasValidToken);
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/videos/cover/upload') {
+      try {
+        const body = await readJsonBody(req, 14 * 1024 * 1024);
+        const workId = typeof body.workId === 'string' ? body.workId.trim() : '';
+        const kind = String(body.kind || 'poster').trim().toLowerCase() === 'fanart' ? 'fanart' : 'poster';
+        if (!workId) {
+          sendJson(req, res, 400, { ok: false, error: '缺少影视作品标识 workId' }, hasValidToken);
+          return;
+        }
+        const { lookup } = await ctx.ensureVideosIndex({ refresh: false, allowDamagedMetadata: true });
+        const work = lookup.workById.get(workId);
+        if (!work || !isVideoWorkKey(work.workKey)) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定影视作品' }, hasValidToken);
+          return;
+        }
+        const curCfg = ctx.readConfigStrict();
+        if (workbenchPathFilter(curCfg)(work.diskUid, work.relPath)) {
+          sendJson(req, res, 403, { ok: false, error: '目标作品受隐私或私密区规则保护，禁止写入封面缓存' }, hasValidToken);
+          return;
+        }
+
+        let imgBuf = null;
+        let coverSource = 'manual';
+        let coverUrlSaved = '';
+
+        if (typeof body.dataUrl === 'string' && body.dataUrl.trim()) {
+          const m = body.dataUrl.trim().match(/^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/);
+          if (!m) {
+            sendJson(req, res, 400, { ok: false, error: '无效的图片数据格式' }, hasValidToken);
+            return;
+          }
+          imgBuf = Buffer.from(m[1].replace(/\s+/g, ''), 'base64');
+        } else if (typeof body.imageUrl === 'string' && body.imageUrl.trim()) {
+          const targetUrl = body.imageUrl.trim();
+          imgBuf = await fetchSafeRemoteImageBuffer(targetUrl, MAX_VIDEO_COVER_UPLOAD_BYTES);
+          coverSource = 'manual-url';
+          coverUrlSaved = targetUrl.slice(0, 600);
+        } else {
+          sendJson(req, res, 400, { ok: false, error: '请提供本地图片数据（dataUrl）或有效的图片链接（imageUrl）' }, hasValidToken);
+          return;
+        }
+
+        if (!Buffer.isBuffer(imgBuf) || imgBuf.length < 64) {
+          sendJson(req, res, 400, { ok: false, error: '封面图片数据无效或体积过小' }, hasValidToken);
+          return;
+        }
+        if (imgBuf.length > MAX_VIDEO_COVER_UPLOAD_BYTES) {
+          sendJson(req, res, 413, { ok: false, error: '封面图片超过 10 MB 体积上限' }, hasValidToken);
+          return;
+        }
+        if (!detectVideoCoverFormat(imgBuf)) {
+          sendJson(req, res, 400, { ok: false, error: '仅支持有效的 JPEG / PNG / WebP 图片文件（已拦截伪装格式）' }, hasValidToken);
+          return;
+        }
+
+        let saved;
+        writeVideoMetadataEntry(ctx.portalRoot, work.workKey, () => {
+          saved = saveVideoCoverToCache(ctx.portalRoot, imgBuf, curCfg);
+          if (kind === 'fanart') {
+            return {
+              fanartHash: saved.hash,
+              fanartExt: saved.ext,
+              manualLocked: true
+            };
+          }
+          return {
+            coverHash: saved.hash,
+            coverExt: saved.ext,
+            coverSource,
+            coverWidth: saved.width,
+            coverHeight: saved.height,
+            ...(coverUrlSaved ? { coverUrl: coverUrlSaved } : {}),
+            manualLocked: true
+          };
+        }, { config: curCfg });
+
+        const updatedWork = await ctx.syncVideosIndexAfterMetadataWrite(work.id);
+        sendJson(req, res, 200, {
+          ok: true,
+          kind,
+          coverHash: saved.hash,
+          coverExt: saved.ext,
+          coverWidth: saved.width,
+          coverHeight: saved.height,
+          work: updatedWork
+        }, hasValidToken);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message }, hasValidToken);
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/videos/cover/extract-frame') {
+      try {
+        const body = await readJsonBody(req, 32 * 1024);
+        const workId = typeof body.workId === 'string' ? body.workId.trim() : '';
+        if (!workId) {
+          sendJson(req, res, 400, { ok: false, error: '缺少影视作品标识 workId' }, hasValidToken);
+          return;
+        }
+        const { lookup } = await ctx.ensureVideosIndex({ refresh: false, allowDamagedMetadata: true });
+        const work = lookup.workById.get(workId);
+        if (!work || !isVideoWorkKey(work.workKey)) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定影视作品' }, hasValidToken);
+          return;
+        }
+
+        const ffmpegExe = resolveVideoFfmpegExe({
+          portalRoot: ctx.portalRoot,
+          primaryPortalDir: ctx.primaryPortalDir || ''
+        });
+        if (!ffmpegExe) {
+          sendJson(req, res, 501, { ok: false, error: '本机未检测到可用的 ffmpeg，无法抽取视频封面帧' }, hasValidToken);
+          return;
+        }
+
+        const curCfg = ctx.readConfigStrict();
+        const episodeId = typeof body.episodeId === 'string' ? body.episodeId.trim() : '';
+        const episodeRelPath = typeof body.episodeRelPath === 'string' ? body.episodeRelPath.trim() : '';
+        const targetRel = await resolveTargetVideoRelPath(work, { episodeId, episodeRelPath, curCfg });
+        if (!targetRel) {
+          sendJson(req, res, 400, { ok: false, error: '该影视作品缺少可抽帧的视频文件' }, hasValidToken);
+          return;
+        }
+
+        const { realPath } = await ctx.resolveVideoRealFile({
+          work,
+          targetRelPath: targetRel,
+          allowDir: false,
+          requireWithinWork: true
+        });
+        const ext = path.extname(realPath).toLowerCase();
+        if (!VIDEO_FILE_EXTS.has(ext)) {
+          sendJson(req, res, 403, { ok: false, error: '抽帧接口仅允许处理白名单视频格式' }, hasValidToken);
+          return;
+        }
+
+        const extractOpts = {
+          ffmpegExe,
+          portalRoot: ctx.portalRoot,
+          primaryPortalDir: ctx.primaryPortalDir || ''
+        };
+        if (body.seekSec !== undefined && body.seekSec !== null && body.seekSec !== '') {
+          const sec = Number(body.seekSec);
+          if (!Number.isFinite(sec) || sec < 0) {
+            sendJson(req, res, 400, { ok: false, error: '无效的 seekSec 时间点参数' }, hasValidToken);
+            return;
+          }
+          extractOpts.seekSec = sec;
+        } else if (body.frameIndex !== undefined && body.frameIndex !== null && body.frameIndex !== '') {
+          const idx = Number(body.frameIndex);
+          if (!Number.isInteger(idx) || idx < 0) {
+            sendJson(req, res, 400, { ok: false, error: '无效的 frameIndex 参数' }, hasValidToken);
+            return;
+          }
+          extractOpts.frameIndex = idx;
+        }
+
+        const { coversDir } = resolveVideoMetaStoragePaths(ctx.portalRoot, curCfg);
+        const frame = await extractVideoFrameCover(realPath, coversDir, extractOpts);
+        const shouldLock = body.lock !== undefined ? Boolean(body.lock) : true;
+        writeVideoMetadataEntry(ctx.portalRoot, work.workKey, {
+          coverHash: frame.hash,
+          coverExt: frame.ext,
+          coverSource: shouldLock ? 'manual-frame' : 'ffmpeg-frame',
+          coverWidth: frame.width,
+          coverHeight: frame.height,
+          manualLocked: shouldLock
+        }, { config: curCfg });
+
+        const updatedWork = await ctx.syncVideosIndexAfterMetadataWrite(work.id);
+        sendJson(req, res, 200, {
+          ok: true,
+          coverHash: frame.hash,
+          coverExt: frame.ext,
+          coverWidth: frame.width,
+          coverHeight: frame.height,
+          seekSec: frame.seekSec,
+          durationSec: frame.durationSec,
+          work: updatedWork
+        }, hasValidToken);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message }, hasValidToken);
       }
       return;
     }

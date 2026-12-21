@@ -103,7 +103,7 @@ function workbenchRoot(src, cfg) {
 }
 
 function workbenchPolicy(config, key) {
-  const category = key === 'books' ? 'literature' : key;
+  const category = key === 'books' ? 'literature' : (key === 'videos' ? 'video' : key);
   return hash(canonicalJson([key, config.libraryId, config.privacy, config.matureVault,
     config.categories?.find(c => c.id === category), config[category]]));
 }
@@ -121,7 +121,7 @@ export function workbenchPathFilter(config = {}) {
 }
 
 function workbenchScope(config,key) {
-  const category = key === 'books' ? 'literature' : key;
+  const category = key === 'books' ? 'literature' : (key === 'videos' ? 'video' : key);
   const cat = config.categories?.find(c => c.id === category);
   return hash(canonicalJson([key,config.libraryId,cat,config[category],
     cat?.sources?.map(s => workbenchRoot(s,config))]));
@@ -147,13 +147,19 @@ function locateWorkbenchSource(sources, row) {
 
 function countWorkbenchRows(key, index, sources, blocked) {
   const groups = { photos: [index.items], music: [index.tracks], books: [index.books, index.fonts || []],
+    videos: [index.works],
     gallery: [index.assets, index.artistCollections || [], index.wallpaperEngine ? [index.wallpaperEngine] : []] };
+  if (!groups[key]) return false;
   for (const rows of groups[key]) {
     if (!Array.isArray(rows)) return false;
     for (const row of rows) {
       const owner = locateWorkbenchSource(sources, row);
       if (blocked && (row?.isMatureVault || (key === 'books' && row?.isMature) || blocked(row?.diskUid,row?.relPath))) return false;
       if (blocked && key === 'music' && row?.lrcRelPath && blocked(row?.diskUid, row.lrcRelPath)) return false;
+      if (blocked && key === 'videos') {
+        const auxPaths = [row?.primaryVideoRelPath, row?.nfoRelPath, row?.localPosterRelPath, row?.localFanartRelPath];
+        if (auxPaths.some(p => p && blocked(row?.diskUid, p))) return false;
+      }
       if (!owner || Boolean(row.offline) !== (owner.state === 'offline' || owner.state === 'failed')) return false;
       owner.count++;
     }
@@ -289,7 +295,8 @@ export function checkWorkbenchCoverage(key, index, config) {
   if (config && record.policy !== workbenchPolicy(config,key)) return 'policy';
   if (config && !currentWorkbenchIndex(key,index,config)) return 'rescan-required';
   const denied = config && workbenchPathFilter(config);
-  const expected = (config?.categories?.find(c => c.id === (key === 'books' ? 'literature' : key))?.sources || [])
+  const category = key === 'books' ? 'literature' : (key === 'videos' ? 'video' : key);
+  const expected = (config?.categories?.find(c => c.id === category)?.sources || [])
     .map(src => workbenchRoot(src,config)).filter(s => !denied(s.diskUid,s.root));
   if (config && expected.length !== record.sources.length) return 'sources';
   const sources = [];
@@ -606,11 +613,11 @@ export function lockHomes(roots){
 }
 
 export function newRefreshStages() {
-  return Object.fromEntries(['scan','publish','gallery','photos','music','books','sync'].map(k=>[k,{status:'not-run'}]));
+  return Object.fromEntries(['scan','publish','gallery','photos','music','books','videos','sync'].map(k=>[k,{status:'not-run'}]));
 }
 
 export function workbenchStage(key,index) {
-  const rows=index[{gallery:'assets',photos:'items',music:'tracks',books:'books'}[key]];
+  const rows=index[{gallery:'assets',photos:'items',music:'tracks',books:'books',videos:'works'}[key]];
   const sources=index.scanCoverage?.sources || [];
   const failed=sources.filter(s=>s.state==='failed').length;
   const offline=sources.filter(s=>s.state==='offline').length;
@@ -640,6 +647,7 @@ export function finishRefresh(stages, sync, paired, needsRescan = false) {
   }
   const hasMirrorWarnings = Array.isArray(sync?.mirrorWarnings) && sync.mirrorWarnings.length > 0;
   const hasBookMetaWarning = Boolean(sync?.bookMetadataWarning);
+  const hasVideoMetaWarning = Boolean(sync?.videoMetadataWarning);
   const deferred = Boolean(
     sync?.skipped ||
     sync?.artifactsDeferred ||
@@ -648,7 +656,8 @@ export function finishRefresh(stages, sync, paired, needsRescan = false) {
     sync?.rescanRequiredDisks?.length ||
     deferredSkipped.length > 0 ||
     hasMirrorWarnings ||
-    hasBookMetaWarning
+    hasBookMetaWarning ||
+    hasVideoMetaWarning
   );
   const incomplete = Boolean(
     sync?.primaryOnline &&
@@ -665,7 +674,8 @@ export function finishRefresh(stages, sync, paired, needsRescan = false) {
     ...(hardFailedSkipped.length > 0 ? { failedSkipped: hardFailedSkipped } : {}),
     ...(sync?.error ? { error: sync.error } : {}),
     ...(hasMirrorWarnings ? { mirrorWarnings: sync.mirrorWarnings } : {}),
-    ...(hasBookMetaWarning ? { bookMetadataWarning: sync.bookMetadataWarning } : {})
+    ...(hasBookMetaWarning ? { bookMetadataWarning: sync.bookMetadataWarning } : {}),
+    ...(hasVideoMetaWarning ? { videoMetadataWarning: sync.videoMetadataWarning } : {})
   };
   const broken = Object.values(stages).some(s => s.status === 'failed' || s.status === 'not-run');
   const pending = Object.values(stages).some(s => s.status === 'deferred');
@@ -678,7 +688,7 @@ export function finishRefresh(stages, sync, paired, needsRescan = false) {
   };
 }
 
-export const APP_VERSION = '3.0.2';
+export const APP_VERSION = '3.2.0';
 
 /**
  * 显式排除的维护者/非运行时脚本（小写匹配），避免单端放置维护工具引起程序差异误报。

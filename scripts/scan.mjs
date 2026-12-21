@@ -393,6 +393,18 @@ export class LibraryScanner {
       (config.privacy?.ignorePlaceholderNames || []).map((s) => s.toLowerCase())
     );
     this.pinnedMangaSet = new Set(config.manga?.pinnedNames || []);
+    this.videoAuxFolderNames = (Array.isArray(config.video?.auxFolderNames) ? config.video.auxFolderNames : [])
+      .map((s) => String(s || '').trim())
+      .filter(Boolean);
+    const rawVideoMetaRel = typeof config.video?.metadataRelDir === 'string'
+      ? config.video.metadataRelDir.trim()
+      : '';
+    const videoMetaSegs = (rawVideoMetaRel && !/^[a-zA-Z]:/.test(rawVideoMetaRel) && !/^[\\/]/.test(rawVideoMetaRel))
+      ? rawVideoMetaRel.split(/[\\/]+/).filter(Boolean)
+      : [];
+    this.videoMetaRelKey = (videoMetaSegs.length > 0 && !videoMetaSegs.some((s) => s === '.' || s === '..' || /[\x00-\x1f<>:"|?*]/.test(s)))
+      ? videoMetaSegs.join('\\').toLowerCase()
+      : '';
 
     this.items = [];
     this.mangaIntrosByItemId = {};
@@ -464,10 +476,53 @@ export class LibraryScanner {
     return Number.MAX_SAFE_INTEGER;
   }
 
-  isExcluded(fullPath, entryName, driveRoot = '') {
+  matchesVideoAuxFolderName(entryName) {
+    if (this.videoAuxFolderNames.length === 0 || !entryName) return false;
+    const rawLower = String(entryName).trim().toLowerCase();
+    if (!rawLower) return false;
+    const strippedLower = stripOrderPrefix(entryName).trim().toLowerCase();
+    for (const pat of this.videoAuxFolderNames) {
+      const pRaw = pat.toLowerCase();
+      const pStrip = stripOrderPrefix(pat).trim().toLowerCase();
+      if (rawLower === pRaw || (strippedLower && strippedLower === pStrip) || rawLower === pStrip) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  isVideoAuxRelExcluded(relPath) {
+    if (!relPath) return false;
+    const relKey = normPathKey(relPath);
+    if (!relKey) return false;
+    if (this.videoAuxFolderNames.length > 0) {
+      const segs = relKey.split('\\').filter(Boolean);
+      if (segs.some((seg) => this.matchesVideoAuxFolderName(seg))) return true;
+    }
+    if (this.videoMetaRelKey && (relKey === this.videoMetaRelKey || relKey.startsWith(`${this.videoMetaRelKey}\\`))) {
+      return true;
+    }
+    return false;
+  }
+
+  isVideoAuxExcluded(fullPath, entryName, driveRoot = '') {
+    if (this.matchesVideoAuxFolderName(entryName)) return true;
+    if (driveRoot && this.videoMetaRelKey && fullPath) {
+      const rel = normPathKey(path.relative(driveRoot, fullPath));
+      if (rel === this.videoMetaRelKey || rel.startsWith(`${this.videoMetaRelKey}\\`)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  isExcluded(fullPath, entryName, driveRoot = '', categoryId = '') {
     const lowerName = (entryName || '').toLowerCase();
     if (this.excludeNameSet.has(lowerName)) {
       this.privacySkippedCount++;
+      return true;
+    }
+    if (categoryId === 'video' && this.isVideoAuxExcluded(fullPath, entryName, driveRoot)) {
       return true;
     }
     if (isMatureFolderName(entryName, this.config) || isMatureVaultPath(fullPath, this.config, this.liveVaultDisks)) {
@@ -516,7 +571,7 @@ export class LibraryScanner {
     }
   }
 
-  async readDirSafe(dirPath, driveRoot = '') {
+  async readDirSafe(dirPath, driveRoot = '', categoryId = '') {
     if(driveRoot)safeDirectory(driveRoot,dirPath);
     await this.ensureDirHiddenChecked([dirPath]);
 
@@ -524,7 +579,7 @@ export class LibraryScanner {
     const out = [];
     for (const dirent of entries) {
       const fullPath = path.join(dirPath, dirent.name);
-      if (this.isExcluded(fullPath, dirent.name, driveRoot)) continue;
+      if (this.isExcluded(fullPath, dirent.name, driveRoot, categoryId)) continue;
       if (this.isPlaceholder(dirent.name)) continue;
       const isDir = dirent.isDirectory();
       const isFile = dirent.isFile();
@@ -682,7 +737,7 @@ export class LibraryScanner {
   }
 
   async scanChildren(categoryId, source, driveInfo, targetDir) {
-    const rawEntries = await this.readDirSafe(targetDir, driveInfo.currentRoot);
+    const rawEntries = await this.readDirSafe(targetDir, driveInfo.currentRoot, categoryId);
     const { entries, companionsByPath } = this.applyCompanionMerge(rawEntries);
     const pinnedRe = source.pinnedPattern ? new RegExp(source.pinnedPattern) : null;
     const { folderPath, subCategory, group } = this.buildFolderFields(source);
@@ -718,7 +773,7 @@ export class LibraryScanner {
   }
 
   async scanFilesOnly(categoryId, source, driveInfo, targetDir) {
-    const entries = await this.readDirSafe(targetDir, driveInfo.currentRoot);
+    const entries = await this.readDirSafe(targetDir, driveInfo.currentRoot, categoryId);
     const { folderPath, subCategory, group } = this.buildFolderFields(source);
     for (const entry of entries) {
       if (!entry.isFile) continue;
@@ -742,7 +797,7 @@ export class LibraryScanner {
 
   async scanSelectedFolders(categoryId, source, driveInfo, targetDir) {
     const allow = new Set((source.onlyNames || []).map((s) => s.toLowerCase()));
-    const entries = await this.readDirSafe(targetDir, driveInfo.currentRoot);
+    const entries = await this.readDirSafe(targetDir, driveInfo.currentRoot, categoryId);
     const { folderPath, subCategory, group } = this.buildFolderFields(source);
     for (const entry of entries) {
       if (!allow.has(entry.rawName.toLowerCase())) continue;
@@ -765,7 +820,7 @@ export class LibraryScanner {
   }
 
   async scanGroupedChildren(categoryId, source, driveInfo, targetDir) {
-    const level1 = await this.readDirSafe(targetDir, driveInfo.currentRoot);
+    const level1 = await this.readDirSafe(targetDir, driveInfo.currentRoot, categoryId);
     const baseMeta = this.buildFolderFields(source);
     const isCollectedVideo = categoryId === 'video' && (baseMeta.folderPath[0] || '').includes('收藏的视频');
 
@@ -796,7 +851,7 @@ export class LibraryScanner {
       }
 
       const grpMeta = this.buildFolderFields(source, [grp.displayName]);
-      const rawChildren = await this.readDirSafe(grp.fullPath, driveInfo.currentRoot);
+      const rawChildren = await this.readDirSafe(grp.fullPath, driveInfo.currentRoot, categoryId);
       const { entries: children, companionsByPath } = this.applyCompanionMerge(rawChildren);
 
       if (children.length === 0) {
@@ -863,14 +918,14 @@ export class LibraryScanner {
     const hasOnlyPlaceholders = (dirPath) => {
       try {
         const raw = fs.readdirSync(dirPath, { withFileTypes: true });
-        return raw.length > 0 && raw.every((d) => this.isPlaceholder(d.name) || this.isExcluded(path.join(dirPath, d.name), d.name, driveInfo.currentRoot));
+        return raw.length > 0 && raw.every((d) => this.isPlaceholder(d.name) || this.isExcluded(path.join(dirPath, d.name), d.name, driveInfo.currentRoot, categoryId));
       } catch {
         return false;
       }
     };
 
     const walk = async (curDir, relPath, depth, preloadedEntries = null, inExpandedSubtree = false) => {
-      const rawEntries = preloadedEntries || await this.readDirSafe(curDir, driveInfo.currentRoot);
+      const rawEntries = preloadedEntries || await this.readDirSafe(curDir, driveInfo.currentRoot, categoryId);
       const { entries, companionsByPath } = this.applyCompanionMerge(rawEntries);
       const curFolderName = relPath.length > 0 ? stripOrderPrefix(relPath[relPath.length - 1]) : '';
       const curFolderLower = curFolderName.toLowerCase();
@@ -934,7 +989,7 @@ export class LibraryScanner {
 
         if (shouldExpandChildDirs && !isStopped) {
           const nextRel = [...relPath, entry.displayName];
-          const subEntries = await this.readDirSafe(entry.fullPath, driveInfo.currentRoot);
+          const subEntries = await this.readDirSafe(entry.fullPath, driveInfo.currentRoot, categoryId);
           if (subEntries.length === 0) {
             if (hasOnlyPlaceholders(entry.fullPath)) continue;
             const folderPath = [...baseFolderPath, ...nextRel];
@@ -1371,7 +1426,7 @@ export class LibraryScanner {
 
           // 检查入口目录及其祖先链是否命中隐藏/系统/隐私规则
           const ancestors = collectAncestorPaths(targetDir, driveInfo.currentRoot);
-          if (ancestors.some((p) => this.isExcluded(p, path.basename(p), driveInfo.currentRoot))) continue;
+          if (ancestors.some((p) => this.isExcluded(p, path.basename(p), driveInfo.currentRoot, cat.id))) continue;
 
           switch (src.strategy) {
             case 'children':
@@ -1478,6 +1533,7 @@ export class LibraryScanner {
         const snapTime = d.lastScanAtMs ? formatLocalTimestamp(new Date(d.lastScanAtMs)) : '';
         for (const row of offRows) {
           if(!publishable(row,this.config))continue;
+          if (row.categoryId === 'video' && row.relPath && this.isVideoAuxRelExcluded(row.relPath)) continue;
           const metaObj = row.meta || {};
           const itemObj = {
             id: row.itemId,

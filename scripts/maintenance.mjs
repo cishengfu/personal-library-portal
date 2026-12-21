@@ -7,6 +7,7 @@ import { scanGalleryIndex } from './gallery.mjs';
 import { scanPhotosIndex } from './photos.mjs';
 import { scanMusicIndex } from './music.mjs';
 import { scanBooksIndex } from './books.mjs';
+import { scanVideosIndex } from './videos.mjs';
 import { readJson, publishDetailed } from './projection.mjs';
 import { lockHomes, newRefreshStages, workbenchStage, finishRefresh } from './guard.mjs';
 import { syncIfPrimaryOnline } from './sync-home.mjs';
@@ -154,7 +155,8 @@ export async function refreshWorkbenches(portalRoot, scan, fullMode = false, {qu
   const stages={};
   for (const [key,label,run] of [
     ['gallery','画廊',scanGalleryIndex],['photos','照片',scanPhotosIndex],
-    ['music','音乐',scanMusicIndex],['books','文学',scanBooksIndex]
+    ['music','音乐',scanMusicIndex],['books','文学',scanBooksIndex],
+    ['videos','影视',scanVideosIndex]
   ]) {
     try {
       stages[key]=workbenchStage(key,await run(options));
@@ -173,7 +175,7 @@ export async function refreshWorkbenches(portalRoot, scan, fullMode = false, {qu
 }
 
 /**
- * 执行完整 7 阶段（scan / publish / gallery / photos / music / books / sync）离线维护刷新，
+ * 执行完整 8 阶段（scan / publish / gallery / photos / music / books / videos / sync）离线维护刷新，
  * 返回结构化结果与建议退出码（0 正常或非严格延期；2 存在硬故障或 --strict 下延期）。
  */
 export async function runMaintenanceRefresh(local, {
@@ -269,6 +271,7 @@ export async function runMaintenanceRefresh(local, {
       const reasons = [];
       if (pass.syncResult?.mirrorError) reasons.push(`外部镜像待补发（${pass.syncResult.mirrorError}）`);
       if (pass.syncResult?.bookMetadataWarning) reasons.push(pass.syncResult.bookMetadataWarning);
+      if (pass.syncResult?.videoMetadataWarning) reasons.push(pass.syncResult.videoMetadataWarning);
       if (pass.stages.sync.skipped?.length) reasons.push(`部分工作台来源离线或待重扫（${pass.stages.sync.skipped.join('、')}）`);
       console.warn(reasons.length > 0 ? `主盘同步待完成（已保留本机版本）：${reasons.join('；')}` : '主盘同步待完成，已保留本机版本。');
     } else if (pass.stages.sync.status === 'success') {

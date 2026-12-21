@@ -106,6 +106,13 @@
       "_重复与替换备份"
     ]
   },
+  "video": {
+    "metadataRelDir": "2.影视/影视元数据",
+    "auxFolderNames": [
+      "影视元数据",
+      "_临时缓存"
+    ]
+  },
   "manga": {
     "pinnedNames": [],
     "introMaxChars": 0

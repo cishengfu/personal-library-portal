@@ -5662,7 +5662,7 @@ test('W6b 模板契约与 C01 媒体查询归并：内联脚本 vm.Script 零语
     },
     introsData: {},
     thumbsMap: {},
-    meta: { appVersion: '3.0.2', onlineShell: true, isMirror: false }
+    meta: { appVersion: '3.2.0', onlineShell: true, isMirror: false }
   });
   for (const ph of ['__PORTAL_TITLE__', '__LIBRARY_INDEX_JSON__', '__MANGA_INTROS_JSON__', '__MANGA_THUMBS_JSON__', '__PORTAL_META_JSON__']) {
     assert.equal(built.includes(ph), false, `buildHtml 产物残留占位符：${ph}`);

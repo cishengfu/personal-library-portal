@@ -2818,7 +2818,7 @@ test('B10 版本差异会传给在线设置，公开健康检查保留协议版�
   await testServer(l,()=>mounts,async call=>{
     const health=await call('/api/health',undefined,{auth:false});
     assert.equal(health.parsed.protocolVersion,'2.1.0');
-    assert.equal(health.parsed.appVersion,'3.0.2');
+    assert.equal(health.parsed.appVersion,'3.2.0');
     const bootstrap=await call('/api/bootstrap');
     assert.equal(bootstrap.parsed.programDifference.template,true);
     const html=(await call('/')).data.toString();
@@ -2943,7 +2943,7 @@ test('W4b NEW-06 & NEW-27 & NEW-26 & NEW-42: 主盘在线+副盘离线返回 def
 
   // 拔掉副盘（仅主盘在线）执行维护刷新：
   const resOff = await runMaintenanceRefresh(localHome, { fullMode: false, strict: false, quiet: true, mountedDrives: [mP] });
-  assert.deepEqual(Object.keys(resOff.stages).sort(), ['books', 'gallery', 'music', 'photos', 'publish', 'scan', 'sync'], 'NEW-42 必须包含完整 7 阶段键');
+  assert.deepEqual(Object.keys(resOff.stages).sort(), ['books', 'gallery', 'music', 'photos', 'publish', 'scan', 'sync', 'videos'], 'NEW-42 必须包含完整 8 阶段键（含影视工作台）');
   assert.equal(resOff.stages.scan.status, 'success');
   assert.equal(resOff.stages.publish.status, 'success');
   assert.equal(resOff.stages.photos.status, 'deferred');
