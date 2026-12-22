@@ -9,9 +9,9 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {openLibraryDb} from './db.mjs';
 import {readBookMetadataStore, resolveBookMetaStoragePaths, writeBookMetadataEntry} from './books.mjs';
-import {syncAndDeploy,deployCodeToLocalHome,syncThumbsBidirectional,syncWorkbenchIndexesBidirectional,findPrimaryPortalDir,parseArgs as parseSyncArgs,DEFAULT_DESKTOP_SHORTCUT_PATH,overwriteProgramRuntimeFiles} from './sync-home.mjs';
+import {syncAndDeploy,deployCodeToLocalHome,syncThumbsBidirectional,syncWorkbenchIndexesBidirectional,syncGalleryCoversBidirectional,findPrimaryPortalDir,parseArgs as parseSyncArgs,DEFAULT_DESKTOP_SHORTCUT_PATH,overwriteProgramRuntimeFiles} from './sync-home.mjs';
 import {runScan} from './scan.mjs';
-import {scanGalleryIndex,resolveGalleryDiskPath,discoverWorkbenchMounts} from './gallery.mjs';
+import {scanGalleryIndex,resolveGalleryDiskPath,discoverWorkbenchMounts,resolveGalleryMetaStoragePaths,readGalleryMetadataStore,updateGalleryMetadataEntry,writeGalleryCoverFile,GALLERY_INDEX_SCHEMA} from './gallery.mjs';
 import {scanBooksIndex,buildMatureBooksCatalog} from './books.mjs';
 import {resolveBatchWallpaperRoot} from './we-capture.mjs';
 import {scanMusicIndex} from './music.mjs';
@@ -2561,8 +2561,8 @@ test('专项工作台索引双向择新同步：支持首次部署、按生成�
  json(join(peerData,'books-index.json'),{schemaVersion:'1.0.0',generatedAtMs:tNew,books:[{id:'b1'}]});
  json(join(localData,'books-index.json'),{schemaVersion:'1.0.0',generatedAtMs:tOld,books:[{id:'b1'},{id:'old-backup'}]});
  // 2) gallery: local 较新（ISO generatedAt）-> localToPeer
- json(join(peerData,'gallery-index.json'),{schemaVersion:'2.3.2',generatedAt:new Date(tOld).toISOString(),assets:[{id:'g-old'}]});
- json(join(localData,'gallery-index.json'),{schemaVersion:'2.3.2',generatedAt:new Date(tNew).toISOString(),assets:[{id:'g-new'}]});
+ json(join(peerData,'gallery-index.json'),{schemaVersion:GALLERY_INDEX_SCHEMA,generatedAt:new Date(tOld).toISOString(),assets:[{id:'g-old'}]});
+ json(join(localData,'gallery-index.json'),{schemaVersion:GALLERY_INDEX_SCHEMA,generatedAt:new Date(tNew).toISOString(),assets:[{id:'g-new'}]});
  // 3) photos: peer 损坏 JSON，local 完好 -> local 修复 peer，绝不被坏文件覆盖
  fs.writeFileSync(join(peerData,'photos-index.json'),'{broken json','utf8');
  json(join(localData,'photos-index.json'),{schemaVersion:'1.1.0',generatedAtMs:tNew,items:[{id:'p1'}]});
@@ -2603,8 +2603,8 @@ test('专项工作台索引双向择新同步：支持首次部署、按生成�
  const {p,l}=await makeAuditPair('wb-e2e');
  json(join(p,'data','books-index.json'),{schemaVersion:'1.0.0',generatedAtMs:tNew+5000,books:[{id:'peer-fresh'}]});
  json(join(l,'data','books-index.json'),{schemaVersion:'1.0.0',generatedAtMs:tOld,books:[{id:'local-stale'}]});
- json(join(l,'data','gallery-index.json'),{schemaVersion:'2.3.2',generatedAt:new Date(tNew+8000).toISOString(),assets:[{id:'local-we-236'}]});
- json(join(p,'data','gallery-index.json'),{schemaVersion:'2.3.2',generatedAt:new Date(tOld).toISOString(),assets:[{id:'peer-we-10'}]});
+ json(join(l,'data','gallery-index.json'),{schemaVersion:GALLERY_INDEX_SCHEMA,generatedAt:new Date(tNew+8000).toISOString(),assets:[{id:'local-we-236'}]});
+ json(join(p,'data','gallery-index.json'),{schemaVersion:GALLERY_INDEX_SCHEMA,generatedAt:new Date(tOld).toISOString(),assets:[{id:'peer-we-10'}]});
  const syncRes=await syncAndDeploy({sourcePortalDir:p,localHomeDir:l,quiet:true,publishMode:'light'});
  assert.deepEqual(syncRes.workbenchIndexesSynced.peerToLocal,['books']);
  assert.deepEqual(syncRes.workbenchIndexesSynced.localToPeer,['gallery']);
@@ -2818,7 +2818,7 @@ test('B10 版本差异会传给在线设置，公开健康检查保留协议版�
   await testServer(l,()=>mounts,async call=>{
     const health=await call('/api/health',undefined,{auth:false});
     assert.equal(health.parsed.protocolVersion,'2.1.0');
-    assert.equal(health.parsed.appVersion,'3.2.0');
+    assert.equal(health.parsed.appVersion,'3.3.0');
     const bootstrap=await call('/api/bootstrap');
     assert.equal(bootstrap.parsed.programDifference.template,true);
     const html=(await call('/')).data.toString();
@@ -3536,4 +3536,97 @@ test('W5 决策#3: /api/health 公开脱敏 vs 已鉴权完整 programDifference
     codeFingerprintCacheMs: 0,
     openProgramDirFn: async (info) => { openedDirs.push(info); }
   });
+});
+
+test('V3.3 画集外置元数据与白名单封面双向同步：manualLocked 保护、重置不复活、非法封面跳过且 2.3.2 旧索引拦截', async () => {
+  const disk = dir('gallery-meta-primary');
+  const config = cfg(disk, [], {
+    libraryId: 'fixture-gallery-v33',
+    gallery: { metadataRelDir: '6.画廊/元数据目录', auxFolderNames: ['元数据目录'] }
+  });
+  config.drives[0].role = 'primary';
+  json(join(disk, '.library-disk.json'), { diskUid: 'disk-qa', role: 'primary', label: 'main' });
+  const primary = init(join(disk, 'portal'), config);
+  dbfn(primary, (db) => tieLibrary(db, config, true));
+  const local = dir('gallery-meta-local');
+  const key = 'gallery-asset::6.画廊\\2.作品集、设定集\\demo_artbook.zip';
+  const sync = (firstInstall) => syncAndDeploy({
+    sourcePortalDir: primary,
+    localHomeDir: local,
+    rawMountedDrives: [mount(disk)],
+    firstInstall,
+    quiet: true
+  });
+
+  const pPaths = resolveGalleryMetaStoragePaths(primary, config);
+  assert.equal(pPaths.external, true);
+  updateGalleryMetadataEntry(pPaths, key, {
+    title: '初始画集标题',
+    publisher: '初版社',
+    manualLocked: true
+  }, { manual: true });
+
+  // 主盘写入 1 张合法 JPG 封面与 1 个非白名单伪装文件
+  const miniJpg = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9
+  ]);
+  const coverInfo = writeGalleryCoverFile(pPaths.coversDir, 'ac-112233445566', miniJpg);
+  file(join(pPaths.coversDir, 'evil.svg'), '<svg></svg>');
+  file(join(pPaths.coversDir, 'notes.txt'), 'skip me');
+
+  const firstRes = await sync(true);
+  const lPaths = resolveGalleryMetaStoragePaths(local, config);
+  assert.equal(lPaths.external, false);
+  assert.equal(readGalleryMetadataStore(local, config).entries[key].title, '初始画集标题');
+  assert.equal(fs.existsSync(join(lPaths.coversDir, coverInfo.fileName)), true);
+  assert.equal(fs.existsSync(join(lPaths.coversDir, 'evil.svg')), false);
+  assert.equal(fs.existsSync(join(lPaths.coversDir, 'notes.txt')), false);
+  assert.ok(firstRes.deployRes && firstRes.deployRes.galleryCoversSynced);
+
+  // 增量新增第 2 张合法封面，确认后续双栖同步精确计数 aToB === 1
+  const coverInfo2 = writeGalleryCoverFile(pPaths.coversDir, 'ac-223344556677', miniJpg);
+  const incCoverRes = await sync(false);
+  assert.equal(incCoverRes.deployRes.galleryCoversSynced.aToB, 1);
+  assert.equal(fs.existsSync(join(lPaths.coversDir, coverInfo2.fileName)), true);
+
+  // 自动写入不得覆写已锁定条目，双向同步后仍保持人工锁定版本
+  const autoAttempt = updateGalleryMetadataEntry(lPaths, key, { title: '自动抓取尝试覆写' }, { auto: true });
+  assert.equal(autoAttempt.updated, false);
+  assert.equal(autoAttempt.skippedLocked, true);
+
+  // 本机与主盘轮流重置 -> 双向同步墓碑不复活 -> 重编可传播
+  for (const [writer, peer] of [[local, primary], [primary, local]]) {
+    const wPaths = resolveGalleryMetaStoragePaths(writer, config);
+    updateGalleryMetadataEntry(wPaths, key, {}, { reset: true });
+    assert.equal(readGalleryMetadataStore(writer, config).entries[key], undefined);
+    await sync(false);
+    await sync(false);
+    for (const home of [local, primary]) {
+      assert.equal(readGalleryMetadataStore(home, config).entries[key], undefined);
+    }
+    updateGalleryMetadataEntry(wPaths, key, { title: '重置后重新补录', manualLocked: true });
+    await sync(false);
+    assert.equal(readGalleryMetadataStore(peer, config).entries[key].title, '重置后重新补录');
+  }
+
+  // 旧版 2.3.2 gallery-index.json 与 2.4.0 同步时，旧版会被判为 rescan-required 而不反向覆盖新版
+  const legPeer = dir('gal-legacy-peer');
+  const legLocal = dir('gal-legacy-local');
+  const tOld = 1797400000000;
+  const tNew = 1797500000000;
+  json(join(legPeer, 'gallery-index.json'), { schemaVersion: '2.3.2', generatedAtMs: tNew, assets: [{ id: 'legacy-newer' }] });
+  json(join(legLocal, 'gallery-index.json'), { schemaVersion: '2.3.2', generatedAtMs: tOld, assets: [{ id: 'legacy-older' }] });
+  const bothLegacy = syncWorkbenchIndexesBidirectional(legPeer, legLocal, { writeBackToPrimary: true });
+  assert.equal(bothLegacy.skippedReasons.gallery, 'rescan-required');
+
+  // 白名单封面同步函数直测：跳过非法文件
+  const covA = dir('cov-sync-a');
+  const covB = dir('cov-sync-b');
+  writeGalleryCoverFile(covA, 'ac-aabbccddeeff', miniJpg);
+  file(join(covA, 'not-a-cover.html'), '<h1>no</h1>');
+  const covSyncRes = syncGalleryCoversBidirectional(covA, covB);
+  assert.equal(covSyncRes.aToB, 1);
+  assert.equal(fs.existsSync(join(covB, 'ac-aabbccddeeff.jpg')), true);
+  assert.equal(fs.existsSync(join(covB, 'not-a-cover.html')), false);
 });

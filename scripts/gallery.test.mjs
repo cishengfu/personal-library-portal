@@ -14,18 +14,39 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import {
+  GALLERY_INDEX_SCHEMA,
   probeImageDimensionsFromBuffer,
   classifyGalleryRelSegments,
   isArtistsCollectionTopDir,
   computeResolutionTier,
   computeOrientation,
   scanGalleryIndex,
+  readArtistCollectionPages,
   buildGalleryAssetWorkKey,
+  buildArtistPageWorkKey,
+  parseArtistPageWorkKey,
+  lookupArtistCollectionByKey,
   buildGalleryLookup,
-  filterGalleryIndexForLockedView
+  filterGalleryIndexForLockedView,
+  resolveGalleryMetaStoragePaths,
+  loadGalleryMetadata,
+  readGalleryMetadataStore,
+  updateGalleryMetadataEntry,
+  chooseGalleryMetadataEntry,
+  mergeGalleryMetadataLWW,
+  syncGalleryMetadataFiles,
+  recoverGalleryMetadata,
+  detectGalleryCoverFormat,
+  writeGalleryCoverFile,
+  readGalleryCoverFile
 } from './gallery.mjs';
+import {
+  extractOfflineGalleryMetadataLight,
+  runBuild
+} from './build-portal.mjs';
 import {
   isSafeWeScenePreviewRelPath,
   checkWorkbenchCoverage,
@@ -2305,4 +2326,696 @@ test('W5 NEW-23, NEW-24 & NEW-38: 缺主索引/改策略单刷工作台在线、
     if (srv) await new Promise((r) => srv.close(r));
     try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
   }
+});
+
+test('V3.3-S2a-1: Schema 2.4.0 瘦身剥离内联 pages[]、生成混合/纯限制级安全摘要且上锁态零泄露', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-v33-schema240-'));
+  try {
+    const diskRoot = path.join(tmpBase, 'driveF');
+    const portalRoot = path.join(tmpBase, 'portal');
+    const colDir = path.join(diskRoot, '6.画廊', '2.作品集、设定集');
+    const auxDir = path.join(diskRoot, '6.画廊', '画集元数据目录');
+    fs.mkdirSync(colDir, { recursive: true });
+    fs.mkdirSync(auxDir, { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+
+    // 1) 混合流式 ZIP：刻意把「01.福利向」排在「02.常规」之前，校验 publicCoverPageIndex 跳过敏感页
+    const mixedZip = makeStoredZip([
+      { name: '01.福利向/001_secret.png', data: makePngBuffer(800, 600) },
+      { name: '02.常规/002_public.png', data: makePngBuffer(1200, 900) },
+      { name: '02.常规/003_public.png', data: makePngBuffer(1200, 900) }
+    ]);
+    fs.writeFileSync(path.join(colDir, 'Mixed_Artbook.zip'), mixedZip);
+
+    // 2) 纯限制级流式 ZIP：全在福利向子目录
+    const pureSecretZip = makeStoredZip([
+      { name: '福利向/001_nsfw.png', data: makePngBuffer(900, 600) },
+      { name: '福利向/002_nsfw.png', data: makePngBuffer(900, 600) }
+    ]);
+    fs.writeFileSync(path.join(colDir, 'PureSecret_Artbook.zip'), pureSecretZip);
+
+    // 3) 辅助目录放一张封面图：验证 gallery.auxFolderNames 防误扫
+    fs.writeFileSync(path.join(auxDir, 'should_ignore_aux.png'), makePngBuffer(480, 640));
+
+    const diskUid = 'disk-v33-s2a';
+    const cfg = {
+      libraryId: 'lib-v33-s2a',
+      drives: [{ id: 'F', diskUid, root: diskRoot, label: '测试盘', role: 'primary' }],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: [] },
+      gallery: { metadataRelDir: '6.画廊/画集元数据目录', auxFolderNames: ['画集元数据目录'] },
+      categories: [{ id: 'gallery', title: '画廊', sources: [{ drive: 'F', diskUid, path: '6.画廊', strategy: 'tree' }] }]
+    };
+
+    const scanned = await scanGalleryIndex({
+      config: cfg,
+      portalRoot,
+      mounts: new Map([[diskUid, diskRoot]]),
+      writeToDisk: true
+    });
+    assert.equal(scanned.schemaVersion, GALLERY_INDEX_SCHEMA);
+    assert.equal(scanned.schemaVersion, '2.4.0');
+    assert.equal(scanned.assets.length, 0, 'auxFolderNames 内辅助图绝不可误入画廊索引');
+    assert.equal(scanned.artistCollections.length, 2);
+
+    const diskJson = JSON.parse(fs.readFileSync(path.join(portalRoot, 'data', 'gallery-index.json'), 'utf8'));
+    for (const col of diskJson.artistCollections) {
+      assert.equal(col.pages, undefined, 'Schema 2.4.0 落盘索引禁止内嵌全量 pages[]');
+    }
+
+    const mixCol = scanned.artistCollections.find((c) => c.name.includes('Mixed_Artbook'));
+    const pureCol = scanned.artistCollections.find((c) => c.name.includes('PureSecret_Artbook'));
+    assert.ok(mixCol && pureCol);
+    assert.equal(mixCol.pageCount, 3);
+    assert.equal(mixCol.hasMaturePages, true);
+    assert.equal(mixCol.publicPageCount, 2);
+    assert.equal(mixCol.publicCoverPageIndex, 1, 'publicCoverPageIndex 应指向首个公开页索引 1');
+    assert.deepEqual(mixCol.publicSubFolders, [{ name: '02.常规', count: 2 }]);
+
+    assert.equal(pureCol.pageCount, 2);
+    assert.equal(pureCol.hasMaturePages, true);
+    assert.equal(pureCol.publicPageCount, 0);
+    assert.equal(pureCol.publicCoverPageIndex, -1);
+
+    // 上锁态投影：纯限制级隐藏，混合画集仅保留公开页且零泄露「福利向」
+    const { galleryView, hiddenMatureWorkKeys } = filterGalleryIndexForLockedView(scanned);
+    assert.equal(galleryView.artistCollections.length, 1);
+    const lockedMix = galleryView.artistCollections[0];
+    assert.equal(lockedMix.id, mixCol.id);
+    assert.equal(lockedMix.pageCount, 2);
+    assert.equal(lockedMix.coverPageIndex, 1);
+    assert.equal(lockedMix.hasMaturePages, false);
+    assert.deepEqual(lockedMix.subFolders, [{ name: '02.常规', count: 2 }]);
+    assert.equal(JSON.stringify(galleryView).includes('福利向'), false);
+    assert.equal(hiddenMatureWorkKeys.has(pureCol.workKey), true);
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('V3.3-S2a-2: readArtistCollectionPages 按需读页（混合/纯限制级/PDF archive-bundle）与 collectionByRelKey O(1) 查找', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-v33-on-demand-'));
+  try {
+    const mixPath = path.join(tmpBase, 'Mixed_Book.zip');
+    const purePath = path.join(tmpBase, 'Pure_NSFW.zip');
+    const pdfBundlePath = path.join(tmpBase, 'PDF_SettingBook.zip');
+
+    fs.writeFileSync(mixPath, makeStoredZip([
+      { name: '01.福利向/p0.png', data: makePngBuffer(640, 480) },
+      { name: '02.常规/p1.png', data: makePngBuffer(800, 600) },
+      { name: '02.常规/p2.png', data: makePngBuffer(800, 600) }
+    ]));
+    fs.writeFileSync(purePath, makeStoredZip([
+      { name: '福利向/secret.png', data: makePngBuffer(640, 480) }
+    ]));
+    fs.writeFileSync(pdfBundlePath, makeStoredZip([
+      { name: '设定集正文.pdf', data: Buffer.from('%PDF-1.4\n%demo\n%%EOF') }
+    ]));
+
+    const mixRel = '6.画廊\\2.作品集、设定集\\Mixed_Book.zip';
+    const lockedMix = await readArtistCollectionPages(mixPath, { unlocked: false, relPath: mixRel, diskUid: 'd1' });
+    assert.equal(lockedMix.mode, 'streamable-zip');
+    assert.equal(lockedMix.locked, false);
+    assert.equal(lockedMix.pageCount, 2);
+    assert.equal(lockedMix.totalPages, 2, '上锁态 totalPages 不得泄露隐藏敏感页数');
+    assert.equal(lockedMix.hasMaturePages, false);
+    assert.equal(lockedMix.pages[0].pageIndex, 1, '公开页保留原始 ZIP 自然序页码');
+    assert.equal(lockedMix.pages[0].workKey, buildArtistPageWorkKey(mixRel, '02.常规/p1.png'));
+
+    const unlockedMix = await readArtistCollectionPages(mixPath, { unlocked: true, relPath: mixRel, diskUid: 'd1' });
+    assert.equal(unlockedMix.pageCount, 3);
+    assert.equal(unlockedMix.hasMaturePages, true);
+    assert.equal(unlockedMix.publicPageCount, 2);
+    assert.equal(unlockedMix.publicCoverPageIndex, 1);
+
+    const lockedPure = await readArtistCollectionPages(purePath, { unlocked: false, relPath: '6.画廊\\2.作品集、设定集\\Pure_NSFW.zip', diskUid: 'd1' });
+    assert.equal(lockedPure.locked, true);
+    assert.equal(lockedPure.pageCount, 0);
+    assert.deepEqual(lockedPure.pages, []);
+
+    const pdfRes = await readArtistCollectionPages(pdfBundlePath, { unlocked: false, relPath: '6.画廊\\2.作品集、设定集\\PDF_SettingBook.zip', diskUid: 'd1' });
+    assert.equal(pdfRes.mode, 'archive-bundle');
+    assert.equal(pdfRes.archiveBundle, true);
+    assert.equal(pdfRes.pages.length, 0);
+    assert.equal(pdfRes.nestedArchives.length, 1);
+    assert.match(pdfRes.nestedArchives[0].name, /\.pdf$/i);
+
+    // O(1) collectionByRelKey 与三段式 workKey 解析验证
+    const parsedPage = parseArtistPageWorkKey(lockedMix.pages[0].workKey);
+    assert.ok(parsedPage);
+    assert.equal(parsedPage.entryName, '02.常规/p1.png');
+    const lookup = buildGalleryLookup({
+      assets: [],
+      artistCollections: [{
+        id: 'ac-demo-1',
+        relPath: mixRel,
+        workKey: buildGalleryAssetWorkKey(mixRel),
+        mode: 'streamable-zip',
+        pageCount: 3,
+        publicPageCount: 2
+      }]
+    });
+    assert.equal(lookupArtistCollectionByKey(lookup, parsedPage.collectionWorkKey)?.id, 'ac-demo-1');
+    assert.equal(lookupArtistCollectionByKey(lookup, '6.画廊/2.作品集、设定集/MIXED_BOOK.ZIP')?.id, 'ac-demo-1');
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('V3.3-S3-1: 画集新 4 接口端到端（按需读页/三段式内页红心鉴权/离线 409/封面缓存离线 200+ETag/PDF 404/手动编辑与重置）', async () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-v33-api-e2e-'));
+  const diskRoot = path.join(tmpBase, 'driveF');
+  const portalRoot = path.join(diskRoot, '0.个人图书馆门户');
+  const colDir = path.join(diskRoot, '6.画廊', '2.作品集、设定集');
+  const folderColDir = path.join(colDir, 'Folder_Artbook', 'Ch1');
+  const metaDir = path.join(diskRoot, '6.画廊', '画集元数据目录');
+  let srv = null;
+  try {
+    fs.mkdirSync(folderColDir, { recursive: true });
+    fs.mkdirSync(metaDir, { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+
+    // 4 种代表性画集：混合流式 ZIP、文件夹画集、PDF archive-bundle、无元数据老画集、纯限制级 ZIP
+    fs.writeFileSync(path.join(colDir, 'ArtSee_Hero.zip'), makeStoredZip([
+      { name: '01.福利向/000_secret.png', data: makePngBuffer(640, 480) },
+      { name: '02.常规/001_cover.png', data: makePngBuffer(800, 600) },
+      { name: '02.常规/002_page.png', data: makePngBuffer(800, 600) }
+    ]));
+    fs.writeFileSync(path.join(folderColDir, '01.png'), makePngBuffer(800, 600));
+    fs.writeFileSync(path.join(colDir, 'PDF_Bundle_Artbook.zip'), makeStoredZip([
+      { name: '美术设定集.pdf', data: Buffer.from('%PDF-1.4\n%bundle\n%%EOF') }
+    ]));
+    fs.writeFileSync(path.join(colDir, 'Legacy_NoMeta.zip'), makeStoredZip([
+      { name: 'p1.png', data: makePngBuffer(640, 480) }
+    ]));
+    fs.writeFileSync(path.join(colDir, 'Pure_Secret_Col.zip'), makeStoredZip([
+      { name: '福利向/secret.png', data: makePngBuffer(640, 480) }
+    ]));
+
+    const diskUid = 'disk-v33-e2e';
+    writeDiskIdentity(diskRoot, createNewDiskIdentity({ diskUid, label: '画集主盘', role: 'primary' }));
+    const cfg = {
+      libraryId: 'lib-v33-e2e',
+      drives: [{ id: 'F', diskUid, root: diskRoot, label: '画集主盘', role: 'primary', volumeSerial: 'V33E2E01' }],
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: ['0.个人图书馆门户', '.library-disk.json'] },
+      gallery: { metadataRelDir: '6.画廊/画集元数据目录', auxFolderNames: ['画集元数据目录'] },
+      categories: [{ id: 'gallery', order: 1, title: '画廊', sources: [{ drive: 'F', diskUid, path: '6.画廊', strategy: 'tree', minShelfDepth: 1 }] }]
+    };
+    fs.writeFileSync(path.join(portalRoot, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+
+    // 预置外置元数据（ArtSee 常规条目 + PDF archive-bundle 105 页）
+    const storage = resolveGalleryMetaStoragePaths(portalRoot, cfg);
+    assert.equal(storage.external, true);
+    const heroWk = buildGalleryAssetWorkKey('6.画廊\\2.作品集、设定集\\ArtSee_Hero.zip');
+    const pdfWk = buildGalleryAssetWorkKey('6.画廊\\2.作品集、设定集\\PDF_Bundle_Artbook.zip');
+    updateGalleryMetadataEntry(storage, heroWk, {
+      title: '英雄设定集',
+      originalTitle: 'Hero Artworks',
+      category: 'game',
+      categoryLabel: '游戏设定集',
+      year: 2024,
+      creators: ['画师甲', '画师乙'],
+      publisher: '测试出版社',
+      isbn: '978-4-0000-0001-0',
+      officialPageCount: 240,
+      description: '完整官方画集简介正文。',
+      source: 'artsee',
+      sourceId: '101'
+    }, { manual: false });
+    updateGalleryMetadataEntry(storage, pdfWk, {
+      title: 'PDF 设定集样例',
+      category: 'movie',
+      categoryLabel: '影视与动画设定集',
+      year: 2022,
+      officialPageCount: 105,
+      description: '内嵌单份 PDF 的设定集。',
+      source: 'artsee',
+      sourceId: '529'
+    }, { manual: false });
+
+    const db = openLibraryDb(path.join(portalRoot, 'data', 'library.db'));
+    try {
+      db.setMeta('library_id', cfg.libraryId);
+      db.upsertDisk({ diskUid, displayCode: 'F', label: '画集主盘', role: 'primary', lastSeenMs: Date.now() });
+    } finally { db.close(); }
+
+    let diskOnline = true;
+    const driveEntry = { root: diskRoot, driveLetter: 'F', volumeLabel: '画集主盘', volumeSerial: 'V33E2E01', driveType: 'Removable', ready: true };
+    srv = createServer({
+      portalRoot,
+      port: 0,
+      host: '127.0.0.1',
+      syncPrimaryFn: async () => ({ skipped: true }),
+      mountedDrivesProvider: () => (diskOnline ? [driveEntry] : [])
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${srv.address().port}`;
+    const token = getOrCreateLocalToken(portalRoot);
+    const hdrs = { 'x-portal-token': token, origin: base, 'sec-fetch-site': 'same-origin' };
+
+    const rSetup = await fetch(`${base}/api/vault/setup`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ password: 'v33-vault-pass' })
+    });
+    const vt = (await rSetup.json()).vaultToken;
+    const vaultHdrs = { ...hdrs, 'x-vault-token': vt };
+
+    // 1) 解锁态刷索引拿到全部 5 个画集，写入 Hero 封面缓存后上锁
+    const rIdxUnlock = await fetch(`${base}/api/gallery/index?refresh=1`, { headers: vaultHdrs });
+    assert.equal(rIdxUnlock.status, 200);
+    const colsAll = (await rIdxUnlock.json()).gallery.artistCollections;
+    assert.equal(colsAll.length, 5);
+    const heroCol = colsAll.find((c) => c.workKey === heroWk);
+    const folderCol = colsAll.find((c) => c.mode === 'folder');
+    const pdfCol = colsAll.find((c) => c.workKey === pdfWk);
+    const legacyCol = colsAll.find((c) => c.name.includes('Legacy_NoMeta'));
+    const pureCol = colsAll.find((c) => c.name.includes('Pure_Secret_Col'));
+    assert.ok(heroCol && folderCol && pdfCol && legacyCol && pureCol);
+    assert.equal(heroCol.hasMetadata, true);
+    assert.equal(legacyCol.hasMetadata, false);
+
+    // 预写入 Hero 封面缓存（有效 JPG 魔数）
+    const miniJpg = makeJpegHeaderBuffer(480, 640, 1);
+    writeGalleryCoverFile(storage.coversDir, heroCol.id, miniJpg);
+
+    // 2) 上锁态接口契约校验
+    const rPagesLocked = await fetch(`${base}/api/gallery/artist-pages?id=${encodeURIComponent(heroCol.id)}`, { headers: hdrs });
+    assert.equal(rPagesLocked.status, 200);
+    const jPagesLocked = await rPagesLocked.json();
+    assert.equal(jPagesLocked.pageCount, 2, '上锁态仅返回 2 张公开页');
+    assert.equal(jPagesLocked.hasMaturePages, false);
+    assert.equal(jPagesLocked.pages[0].pageIndex, 1);
+
+    const rFolderPages = await fetch(`${base}/api/gallery/artist-pages?id=${encodeURIComponent(folderCol.id)}`, { headers: hdrs });
+    assert.equal(rFolderPages.status, 200);
+    assert.equal((await rFolderPages.json()).mode, 'folder');
+
+    const rPdfPages = await fetch(`${base}/api/gallery/artist-pages?id=${encodeURIComponent(pdfCol.id)}`, { headers: hdrs });
+    assert.equal(rPdfPages.status, 200);
+    const jPdfPages = await rPdfPages.json();
+    assert.equal(jPdfPages.archiveBundle, true);
+    assert.equal(jPdfPages.officialPageCount, 105);
+    assert.equal(jPdfPages.pages.length, 0);
+    assert.equal(jPdfPages.nestedArchives.length, 1);
+
+    // 纯限制级画集上锁态 403（pages/detail/cover/metadata 四接口全拦）
+    for (const url of [
+      `${base}/api/gallery/artist-pages?id=${encodeURIComponent(pureCol.id)}`,
+      `${base}/api/gallery/artist-detail?id=${encodeURIComponent(pureCol.id)}`,
+      `${base}/api/gallery/artist-cover?id=${encodeURIComponent(pureCol.id)}`
+    ]) {
+      const r403 = await fetch(url, { headers: hdrs });
+      assert.equal(r403.status, 403);
+      assert.equal((await r403.json()).locked, true);
+    }
+    const rPureMeta403 = await fetch(`${base}/api/gallery/artist-metadata`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: pureCol.id, title: '越权编辑' })
+    });
+    assert.equal(rPureMeta403.status, 403);
+
+    // 纯限制级画集解锁态读封面：返回 200 + private, no-store 且严禁写盘封面缓存
+    const rPureCoverUnlock = await fetch(`${base}/api/gallery/artist-cover?id=${encodeURIComponent(pureCol.id)}`, { headers: vaultHdrs });
+    assert.equal(rPureCoverUnlock.status, 200);
+    assert.equal(rPureCoverUnlock.headers.get('cache-control'), 'private, no-store');
+    await rPureCoverUnlock.arrayBuffer();
+    assert.equal(readGalleryCoverFile(storage.coversDir, pureCol.id, { includeBuffer: false }), null, '纯限制级封面严禁写盘');
+
+    // 3) 三段式画集内页 workKey O(1) 鉴权与红心回显
+    const pubPageWk = jPagesLocked.pages[0].workKey;
+    const secretPageWk = buildArtistPageWorkKey(heroCol.relPath, '01.福利向/000_secret.png');
+    const ghostPageWk = buildArtistPageWorkKey('6.画廊\\2.作品集、设定集\\Ghost.zip', '001.png');
+
+    const rMarkPub = await fetch(`${base}/api/gallery/mark`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ workKey: pubPageWk, starred: true, tags: ['构图参考'] })
+    });
+    assert.equal(rMarkPub.status, 200);
+    assert.equal((await fetch(`${base}/api/gallery/mark`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ workKey: secretPageWk, starred: true })
+    })).status, 403, '上锁态禁止给限制级内页写标');
+    assert.equal((await fetch(`${base}/api/gallery/mark`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ workKey: ghostPageWk, starred: true })
+    })).status, 403, '不存在画集的三段式 workKey 必拦 403');
+
+    const rPagesWithMarks = await fetch(`${base}/api/gallery/artist-pages?id=${encodeURIComponent(heroCol.id)}`, { headers: hdrs });
+    const jPagesWithMarks = await rPagesWithMarks.json();
+    assert.equal(jPagesWithMarks.marks[pubPageWk]?.starred, true);
+    assert.deepEqual(jPagesWithMarks.marks[pubPageWk]?.tags, ['构图参考']);
+
+    // 4) archive-bundle 封面 404；老无元数据画集 detail 兜底；拔盘离线：pages 409、封面缓存仍 200 + ETag + 304
+    const rPdfCover = await fetch(`${base}/api/gallery/artist-cover?id=${encodeURIComponent(pdfCol.id)}`, { headers: hdrs });
+    assert.equal(rPdfCover.status, 404);
+    assert.equal((await rPdfCover.json()).archiveBundle, true);
+
+    const rLegacyDetail = await fetch(`${base}/api/gallery/artist-detail?id=${encodeURIComponent(legacyCol.id)}`, { headers: hdrs });
+    assert.equal(rLegacyDetail.status, 200);
+    assert.equal((await rLegacyDetail.json()).hasMetadata, false);
+
+    diskOnline = false;
+    const rOfflinePages = await fetch(`${base}/api/gallery/artist-pages?id=${encodeURIComponent(heroCol.id)}`, { headers: hdrs });
+    assert.equal(rOfflinePages.status, 409);
+    assert.equal((await rOfflinePages.json()).offline, true);
+
+    const rOfflineCover = await fetch(`${base}/api/gallery/artist-cover?id=${encodeURIComponent(heroCol.id)}`, { headers: hdrs });
+    assert.equal(rOfflineCover.status, 200);
+    assert.equal(rOfflineCover.headers.get('content-type'), 'image/jpeg');
+    const etag = rOfflineCover.headers.get('etag');
+    assert.ok(etag, '封面缓存必须返回 ETag');
+    await rOfflineCover.arrayBuffer();
+    const rCover304 = await fetch(`${base}/api/gallery/artist-cover?id=${encodeURIComponent(heroCol.id)}`, {
+      headers: { ...hdrs, 'if-none-match': etag }
+    });
+    assert.equal(rCover304.status, 304);
+
+    // 5) POST /api/gallery/artist-metadata 手动编辑、乐观锁冲突 409 与重置墓碑
+    const rEdit = await fetch(`${base}/api/gallery/artist-metadata`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: legacyCol.id,
+        title: '手工补录老画集',
+        creators: '作者A、作者B',
+        category: 'artwork',
+        year: 2019,
+        officialPageCount: 128,
+        description: '人工补录说明',
+        manualLocked: true
+      })
+    });
+    assert.equal(rEdit.status, 200);
+    const jEdit = await rEdit.json();
+    assert.equal(jEdit.collection.title, '手工补录老画集');
+    assert.equal(jEdit.collection.manualLocked, true);
+    assert.deepEqual(jEdit.collection.creators, ['作者A', '作者B']);
+    assert.ok(jEdit.revision);
+
+    const rConflict = await fetch(`${base}/api/gallery/artist-metadata`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: legacyCol.id, title: '过期版本写入', expectedRevision: 'stale-rev' })
+    });
+    assert.equal(rConflict.status, 409);
+
+    const rReset = await fetch(`${base}/api/gallery/artist-metadata`, {
+      method: 'POST',
+      headers: { ...hdrs, 'content-type': 'application/json' },
+      body: JSON.stringify({ id: legacyCol.id, reset: true, expectedRevision: jEdit.revision })
+    });
+    assert.equal(rReset.status, 200);
+    const rLegacyAfterReset = await fetch(`${base}/api/gallery/artist-detail?id=${encodeURIComponent(legacyCol.id)}`, { headers: hdrs });
+    assert.equal((await rLegacyAfterReset.json()).hasMetadata, false);
+  } finally {
+    if (srv) await new Promise((r) => srv.close(r));
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('V3.3-S2b-1: 外置元数据路径解析、LWW 交换律、manualLocked 防覆写、.bak 损坏恢复与封面魔数安全校验', () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-v33-meta-cover-'));
+  try {
+    const diskRoot = path.join(tmpBase, 'driveF');
+    const portalRoot = path.join(diskRoot, '0.个人图书馆门户');
+    const localHome = path.join(tmpBase, 'local-home');
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(localHome, 'data'), { recursive: true });
+
+    const cfg = { gallery: { metadataRelDir: '6.画廊/画集元数据目录' } };
+    // 无 .library-disk.json 时回退本机 data/
+    assert.equal(resolveGalleryMetaStoragePaths(portalRoot, cfg).external, false);
+    assert.equal(resolveGalleryMetaStoragePaths(localHome, cfg).external, false);
+    // 写入 .library-disk.json 后走外置目录；越界路径仍强回退
+    writeDiskIdentity(diskRoot, createNewDiskIdentity({ diskUid: 'disk-v33-meta', label: '测试盘', role: 'primary' }));
+    const extPaths = resolveGalleryMetaStoragePaths(portalRoot, cfg);
+    assert.equal(extPaths.external, true);
+    assert.ok(extPaths.metadataFile.includes('画集元数据目录'));
+    assert.equal(resolveGalleryMetaStoragePaths(portalRoot, { gallery: { metadataRelDir: '../escape' } }).external, false);
+
+    // LWW 交换律与 manualLocked 保护
+    const k1 = 'gallery-asset::6.画廊\\2.作品集、设定集\\book_a.zip';
+    const k2 = 'gallery-asset::6.画廊\\2.作品集、设定集\\book_b.zip';
+    const lockedOld = { title: '人工精修版', manualLocked: true, updatedAtMs: 1000 };
+    const autoNewer = { title: '自动抓取覆盖版', manualLocked: false, updatedAtMs: 999999 };
+    assert.deepEqual(chooseGalleryMetadataEntry(lockedOld, autoNewer), lockedOld);
+    assert.deepEqual(chooseGalleryMetadataEntry(autoNewer, lockedOld), lockedOld);
+
+    const docA = { schemaVersion: '1.0.0', updatedAtMs: 5000, entries: { [k1]: lockedOld, [k2]: { title: '旧版B', updatedAtMs: 2000 } } };
+    const docB = { schemaVersion: '1.0.0', updatedAtMs: 999999, entries: { [k1]: autoNewer, [k2]: { title: '新版B', updatedAtMs: 4000 } } };
+    assert.deepEqual(mergeGalleryMetadataLWW(docA, docB), mergeGalleryMetadataLWW(docB, docA));
+    assert.equal(mergeGalleryMetadataLWW(docA, docB).entries[k1].title, '人工精修版');
+    assert.equal(mergeGalleryMetadataLWW(docA, docB).entries[k2].title, '新版B');
+
+    // 写入两次以生成 .bak -> 破坏主 JSON -> loadGalleryMetadata 兜底告警 + recoverGalleryMetadata 恢复并留存 .damaged-*
+    updateGalleryMetadataEntry(extPaths, k1, { title: '第一版', manualLocked: true }, { manual: true });
+    updateGalleryMetadataEntry(extPaths, k2, { title: '第二版', manualLocked: true }, { manual: true });
+    assert.equal(fs.existsSync(extPaths.metadataBakPath), true);
+    fs.writeFileSync(extPaths.metadataFile, '{"broken_json":', 'utf8');
+
+    const fallbackLoaded = loadGalleryMetadata(extPaths.metadataFile, { strict: false, allowBakFallback: true });
+    assert.ok(fallbackLoaded.warning && fallbackLoaded.entries[k1]?.title === '第一版');
+    const probe = recoverGalleryMetadata(extPaths.metadataFile, null, { restore: false });
+    assert.equal(probe.state, 'invalid');
+    assert.equal(probe.restored, false);
+    const restored = recoverGalleryMetadata(extPaths.metadataFile, null, { restore: true });
+    assert.equal(restored.restored, true);
+    assert.equal(readGalleryMetadataStore(portalRoot, cfg).entries[k1].title, '第一版');
+    const damagedFiles = fs.readdirSync(extPaths.baseDir).filter((n) => n.includes('.damaged-'));
+    assert.equal(damagedFiles.length, 1, '恢复损坏主文件前必须留存 .damaged-* 证据副本');
+
+    // syncGalleryMetadataFiles 双向同步
+    const peerMeta = path.join(localHome, 'data', 'gallery-metadata.json');
+    const syncRes = syncGalleryMetadataFiles(extPaths.metadataFile, peerMeta);
+    assert.equal(syncRes.wroteB, true);
+    assert.equal(readGalleryMetadataStore(localHome, cfg).entries[k1].title, '第一版');
+
+    // 封面二进制魔数校验与非法路径/伪装图拦截
+    const validJpg = makeJpegHeaderBuffer(320, 480, 1);
+    const validPng = makePngBuffer(320, 480);
+    const validWebp = Buffer.concat([Buffer.from('RIFF\x20\x00\x00\x00WEBPVP8 ', 'binary'), Buffer.alloc(16)]);
+    assert.equal(detectGalleryCoverFormat(validJpg)?.ext, '.jpg');
+    assert.equal(detectGalleryCoverFormat(validPng)?.ext, '.png');
+    assert.equal(detectGalleryCoverFormat(validWebp)?.ext, '.webp');
+    assert.equal(detectGalleryCoverFormat(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>')), null);
+    assert.equal(detectGalleryCoverFormat(Buffer.from('<html>not an image</html>')), null);
+
+    const written = writeGalleryCoverFile(extPaths.coversDir, 'ac-0123456789ab', validJpg);
+    assert.equal(written.fileName, 'ac-0123456789ab.jpg');
+    assert.ok(readGalleryCoverFile(extPaths.coversDir, 'ac-0123456789ab')?.buffer.equals(validJpg));
+    assert.throws(() => writeGalleryCoverFile(extPaths.coversDir, 'ac-0123456789ac', Buffer.from('<svg>fake-jpg</svg>')), /魔数/);
+    assert.throws(() => writeGalleryCoverFile(extPaths.coversDir, '../escape', validJpg), /非法/);
+    assert.throws(() => writeGalleryCoverFile(extPaths.coversDir, 'ac-0123456789ad', Buffer.concat([validPng, Buffer.alloc(4096)]), { maxBytes: 1024 }), /体积上限/);
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('V3.3-S3-2: 离线单文件快照 PORTAL_META.galleryMetadata Gzip L9 轻元数据内联、隐私过滤、12 MB 预算与无损查回', () => {
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'plp-v33-offline-meta-'));
+  try {
+    const diskRoot = path.join(tmpBase, 'driveF');
+    const portalRoot = path.join(diskRoot, '0.个人图书馆门户');
+    const realPortalRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    fs.mkdirSync(path.join(portalRoot, 'data'), { recursive: true });
+    fs.mkdirSync(path.join(portalRoot, 'template'), { recursive: true });
+    fs.copyFileSync(path.join(realPortalRoot, 'template', 'portal.html'), path.join(portalRoot, 'template', 'portal.html'));
+
+    const diskUid = 'disk-v33-offline';
+    writeDiskIdentity(diskRoot, createNewDiskIdentity({ diskUid, label: '测试盘', role: 'primary' }));
+    const cfg = {
+      libraryTitle: 'V3.3离线验证馆',
+      server: { host: '127.0.0.1', port: 18420 },
+      privacy: { skipHidden: true, skipSystem: true, excludeNames: ['_私密跳过'], excludeNamePatterns: [], excludeRelativePaths: [] },
+      thumbnails: { enabled: false, offlineMaxInlineTotalMB: 12 },
+      offlineMirrorPaths: [],
+      gallery: { metadataRelDir: '6.画廊/画集元数据目录', auxFolderNames: ['画集元数据目录'] },
+      drives: [{ id: 'F', diskUid, root: diskRoot, label: '测试盘', role: 'primary' }],
+      categories: [{ id: 'gallery', order: 1, title: '画廊', sources: [{ drive: 'F', diskUid, path: '6.画廊', strategy: 'tree' }] }]
+    };
+    fs.writeFileSync(path.join(portalRoot, 'config.json'), JSON.stringify(cfg, null, 2), 'utf8');
+    fs.writeFileSync(path.join(portalRoot, 'data', 'library-index.json'), JSON.stringify({
+      generatedAtLocal: '2026-12-22',
+      drives: [],
+      categories: [{ id: 'gallery', title: '画廊', count: 1 }],
+      items: [{
+        id: 'item-gal-1',
+        workKey: 'gallery::2.作品集、设定集',
+        categoryId: 'gallery',
+        name: 'Sample_Artbook.zip',
+        relPath: '6.画廊\\2.作品集、设定集\\Sample_Artbook.zip',
+        type: 'file',
+        ext: '.zip',
+        sizeBytes: 1024
+      }],
+      summary: { totalItems: 1 }
+    }), 'utf8');
+    fs.writeFileSync(path.join(portalRoot, 'data', 'manga-intros.json'), '{}', 'utf8');
+
+    const storage = resolveGalleryMetaStoragePaths(portalRoot, cfg);
+    const pubWk = buildGalleryAssetWorkKey('6.画廊\\2.作品集、设定集\\Sample_Artbook.zip');
+    const matureWk = buildGalleryAssetWorkKey('6.画廊\\2.作品集、设定集\\福利向\\Secret_Book.zip');
+    const privWk = buildGalleryAssetWorkKey('6.画廊\\_私密跳过\\Hidden_Book.zip');
+    const delWk = buildGalleryAssetWorkKey('6.画廊\\2.作品集、设定集\\Deleted_Book.zip');
+
+    updateGalleryMetadataEntry(storage, pubWk, {
+      title: '样例设定集',
+      creators: ['宫崎骏'],
+      publisher: '测试文库',
+      isbn: '978-4-1111-2222-3',
+      year: 2021,
+      officialPageCount: 160,
+      description: '用于离线 Gzip L9 解压核验的完整简介正文。',
+      source: 'artsee',
+      sourceId: '619',
+      manualLocked: true
+    }, { manual: true });
+    updateGalleryMetadataEntry(storage, matureWk, { title: '限制级绝密画集', description: '严禁入离线快照' }, { manual: true });
+    updateGalleryMetadataEntry(storage, privWk, { title: '隐私跳过画集', description: '严禁入离线快照' }, { manual: true });
+    updateGalleryMetadataEntry(storage, delWk, { title: '将被重置' }, { manual: true });
+    updateGalleryMetadataEntry(storage, delWk, {}, { reset: true });
+
+    // 纯函数校验过滤与字段瘦身
+    const slim = extractOfflineGalleryMetadataLight({
+      [pubWk]: { title: '样例设定集', manualLocked: true, coverFile: 'ac-1.jpg', description: '正文', year: 2021 },
+      [matureWk]: { title: '限制级' },
+      [delWk]: { deleted: true, updatedAtMs: 123 }
+    });
+    assert.deepEqual(Object.keys(slim), [pubWk]);
+    assert.equal(slim[pubWk].coverFile, undefined, '离线轻元数据严禁内联封面字段');
+    assert.equal(slim[pubWk].manualLocked, undefined);
+
+    // 执行 runBuild 生成真实离线 HTML 并校验体积 < 12 MB、零占位符与无损解压
+    const buildRes = runBuild({ portalRoot, skipMirrors: true, quiet: true });
+    assert.equal(buildRes.galleryMetaCount, 1);
+    assert.ok(buildRes.primarySize < 12 * 1024 * 1024, '离线快照必须严格小于 12 MB');
+    const html = fs.readFileSync(buildRes.primaryHtmlPath, 'utf8');
+    for (const ph of ['__PORTAL_TITLE__', '__LIBRARY_INDEX_JSON__', '__MANGA_INTROS_JSON__', '__MANGA_THUMBS_JSON__', '__PORTAL_META_JSON__']) {
+      assert.equal(html.includes(ph), false, `离线 HTML 不得残留占位符 ${ph}`);
+    }
+    const metaMatch = html.match(/id="portalMetaJson" type="application\/json">([\s\S]+?)<\/script>/);
+    assert.ok(metaMatch, '离线 HTML 应包含 portalMetaJson 脚本标签');
+    const parsedMeta = JSON.parse(metaMatch[1]);
+    assert.equal(parsedMeta.galleryMetadataCount, 1);
+    assert.ok(typeof parsedMeta.galleryMetadata?.__gzipBase64 === 'string' && parsedMeta.galleryMetadata.__gzipBase64.length > 0);
+    const decoded = JSON.parse(zlib.gunzipSync(Buffer.from(parsedMeta.galleryMetadata.__gzipBase64, 'base64')).toString('utf8'));
+    assert.equal(decoded[pubWk]?.title, '样例设定集');
+    assert.equal(decoded[pubWk]?.isbn, '978-4-1111-2222-3');
+    assert.equal(decoded[matureWk], undefined, '限制级元数据严禁泄露至离线快照');
+    assert.equal(decoded[privWk], undefined, '隐私排除目录元数据严禁泄露至离线快照');
+    assert.equal(decoded[delWk], undefined, '已重置墓碑严禁泄露至离线快照');
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('V3.3-S4-UI: S4a/S4b 前端契约、规范化离线 key、双层浮层历史栈与 applyVaultLockedLocally 关窗清缓存回归', () => {
+  const realPortalRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const html = fs.readFileSync(path.join(realPortalRoot, 'template', 'portal.html'), 'utf8');
+
+  // 1) 全量内联 <script> 零语法错
+  const scriptMatches = [...html.matchAll(/<script(?![^>]*\btype\s*=\s*["']application\/json["'])[^>]*>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scriptMatches.length > 0);
+  for (let i = 0; i < scriptMatches.length; i++) {
+    assert.doesNotThrow(() => new vm.Script(scriptMatches[i][1], { filename: `v33-portal-${i}.js` }));
+  }
+
+  // 2) S4a 画集大厅预览上限（<=8）与专馆常亮分页（48/36）+ 多维筛选条 + 离线目录列表对接
+  assert.ok(html.includes('const GAL_ARTIST_HOME_PREVIEW_COUNT = 8;'));
+  assert.ok(html.includes('const GAL_ARTIST_INITIAL_BATCH = 48;'));
+  assert.ok(html.includes('const GAL_ARTIST_PAGE_BATCH = 36;'));
+  for (const token of [
+    'data-gal-artist-id',
+    'data-gal-artist-work-key',
+    'data-gal-artist-detail',
+    'data-gal-open-artist',
+    'data-gal-love-artist-id',
+    'gal-artist-facet-row',
+    'ensureOfflineGalleryMetaLoaded',
+    'getOfflineGalleryMetaForItem',
+    'buildOfflineGalleryMetaKey'
+  ]) {
+    assert.ok(html.includes(token), `portal.html 缺少 S4a 契约标记: ${token}`);
+  }
+
+  // 3) S4b 详情弹窗与按需翻阅顶栏简介条 DOM/JS 钩子与 overlayHistoryStack 接入
+  for (const token of [
+    'id="galleryArtistDetailDialog"',
+    'id="galArtDlgTitle"',
+    'id="galArtDlgCloseBtn"',
+    'id="galArtDlgPrevBtn"',
+    'id="galArtDlgNextBtn"',
+    'id="galArtDlgCopyIsbnBtn"',
+    'data-gal-art-quick-kind',
+    'id="galArtDlgEditBtn"',
+    'id="galArtDlgEmptyEditBtn"',
+    'id="galArtMetaEditForm"',
+    'id="galArtInManualLock"',
+    'id="galArtMetaSaveBtn"',
+    'id="galArtMetaResetBtn"',
+    'id="galArtistReaderBrief"',
+    'id="galArtistBriefToggleBtn"',
+    "pushOverlayLayer('gallery-artist-detail'",
+    "popOverlayLayer('gallery-artist-detail'",
+    'window.__openGalleryArtistDetail = openGalleryArtistDetailDialog',
+    'window.__openGalleryArtistReader = openGalleryArtistCollectionReader'
+  ]) {
+    assert.ok(html.includes(token), `portal.html 缺少 S4b 契约标记: ${token}`);
+  }
+
+  // 4) 离线 key 规范化函数与后端 buildGalleryAssetWorkKey 严格对齐
+  const keyFnMatch = html.match(/function buildOfflineGalleryMetaKey\(relPath\)\s*\{[\s\S]*?\n      \}/);
+  assert.ok(keyFnMatch, '应存在 buildOfflineGalleryMetaKey 函数');
+  const keyBox = {};
+  vm.runInNewContext(keyFnMatch[0] + '\nthis.fn = buildOfflineGalleryMetaKey;', keyBox);
+  assert.equal(
+    keyBox.fn('F:\\6.画廊/2.作品集、设定集/Sample_Artbook.ZIP'),
+    buildGalleryAssetWorkKey('6.画廊\\2.作品集、设定集\\Sample_Artbook.ZIP')
+  );
+
+  // 5) applyVaultLockedLocally 行为实测：上锁立即关闭画集详情窗并清空全部画集按需缓存
+  const lockFnMatch = html.match(/^      async function applyVaultLockedLocally\([^\n]*\{[\s\S]*?^      \}/m);
+  assert.ok(lockFnMatch, '应存在 applyVaultLockedLocally 函数');
+  let detailClosedOpts = null;
+  const lockSandbox = {
+    state: { vaultUnlocked: true, vaultToken: 'vt-1', vaultData: { embeddedFolders: [] }, activeCategory: 'gallery', galleryView: 'studio', navPath: [] },
+    galleryState: {
+      showMature: true,
+      artChannel: '1.福利向',
+      data: { artistCollections: [{ id: 'ac-1' }] },
+      loaded: true,
+      activeArtistId: 'ac-1',
+      artistSubFolder: '福利向',
+      artistPagesCache: { 'ac-1': { pages: [{ id: 'p0' }] } },
+      artistPagesLoadingId: 'ac-1',
+      artistPagesError: { id: 'ac-1' },
+      artistPagesReqSeq: 3,
+      artistReaderBriefExpanded: true,
+      artistDetailCache: { 'ac-1': { metadata: { title: 'secret' } } },
+      selectedKeys: new Set(['k1']),
+      batchDialogSelectedTags: new Set(['t1'])
+    },
+    CATS_BY_ID: new Map([['gallery', { id: 'gallery' }]]),
+    $settingsDlg: null,
+    saveVaultSessionToken() {},
+    syncVaultRegistries() {},
+    closeGalleryLightbox() {},
+    closeGalleryArtistDetail(opts) { detailClosedOpts = opts; },
+    render() {},
+    ensureGalleryLoaded() {},
+    clearBrowseState() {},
+    showToast() {}
+  };
+  vm.runInNewContext(lockFnMatch[0], lockSandbox);
+  lockSandbox.applyVaultLockedLocally(false);
+  assert.deepEqual({ ...detailClosedOpts }, { silent: true, skipHistoryBack: true });
+  assert.equal(lockSandbox.galleryState.activeArtistId, '');
+  assert.deepEqual(Object.keys(lockSandbox.galleryState.artistPagesCache), []);
+  assert.deepEqual(Object.keys(lockSandbox.galleryState.artistDetailCache), []);
+  assert.equal(lockSandbox.galleryState.artistReaderBriefExpanded, false);
+  assert.equal(lockSandbox.galleryState.artistPagesReqSeq, 4);
 });

@@ -4,7 +4,7 @@
 >
 > *Zero-dependency, read-only local multimedia library portal for Windows — featuring curated bookshelves, five dedicated media studios, offline single-file HTML snapshots, and optional portable runtime support.*
 
-[![Version](https://img.shields.io/badge/version-3.2.0-8E3A2B?style=flat-square)](#)
+[![Version](https://img.shields.io/badge/version-3.3.0-8E3A2B?style=flat-square)](#)
 [![Runtime](https://img.shields.io/badge/Node.js-22.5%2B%20%7C%2024%20LTS-339933?style=flat-square)](https://nodejs.org/)
 [![Dependencies](https://img.shields.io/badge/npm%20dependencies-0-2B6251?style=flat-square)](#设计哲学与架构铁律)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6?style=flat-square)](#快速开始)
@@ -67,7 +67,7 @@
 | **文学工作台与网页小说阅读器**<br>*(Books Studio)* | 3:4 精装书封与多卷系列叠层折叠、单行「继续阅读」接续栏；内置 TXT 多编码自动探测（UTF-8 / UTF-16 / GB18030 / Big5）与流式分章、EPUB 安全 XSS 净化与插图灯箱、双向卷轴无缝连读与仿真翻页；**4 页签紧凑排版工坊**（外观主题 / 版式排版 / 文本净化 / 语音听书 + 睡眠定时）、9 套护眼纸张主题、本地字体流式加载、拖拽/贴链换封（含魔数与 SSRF 校验）。 |
 | **漫画封面墙与实体画册 RTL 阅读器**<br>*(Manga & Booklet Reader)* | 原画封面墙、简介展示、进度微轨与快捷阅读直达；内置零落盘流式阅读器（支持 `.zip` / `.cbz` / 散图 / 离线 PDF.js 分片渲染、ZIP64 与防压缩炸弹熔断）；单页 / 双页 / 宽图自动拆单页、悬浮自动隐栏 HUD（`H` 键或边缘热区唤出，栏常驻偏好持久化）、**日漫右开 RTL 进度条同步从右向左推进**；实体专辑画册采用独立偏好记忆（首次默认双页展开且不劈跨页宽图，不污染漫画偏好），支持随时切换外部 `NeeView`。 |
 | **音乐工作台、悬浮 Dock 与双语歌词**<br>*(Music Studio)* | 1:1 唱片封套配纯 CSS 黑胶露边动效；纯 Node.js 解析 FLAC / MP3 / OGG / WAV / ALAC 等元数据、Hi-Res 规格徽标与去重封面缓存；HTTP 206 Range 无损网页直听、桌面居中悬浮磨砂圆角音频 Dock、沉浸式双语 `.lrc` 羽化歌词舞台、曲目星标/评分/标签；原生支持实体专辑 `_附带资料\` 规范（扫描画册网页直看含 `.tif`/`.tiff` 自动转码高清缓存、附赠 DVD/蓝光 `.iso` 自动识别盘型并免弹窗直调 `mpv.net`、附带说明文档弹窗渲染）。 |
-| **画廊（含动态壁纸）与照片时间卷**<br>*(Gallery & Photos Studio)* | **画廊**：2 层紧凑筛选顶栏 + **网格 / 多列平衡零重排瀑布流**无缝切换 + 底部哨兵静默滚动增量加载 + 视觉艺术与动态壁纸二级筛条外露 + 折叠高级筛选抽屉与可逐项清除的激活筛选芯片 + ZIP 与文件夹双形态设定集多层章节预览 + Wallpaper Engine 动态壁纸展区（实景视频 206 流与隔离 Web 沙盒试玩）。<br>**照片**：相纸装帧相册墙、时代卷分组与时间流平铺、纯 Node.js EXIF（拍摄时间/相机型号/方向）解析、RAW（NEF / DNG 等）内嵌高清 JPEG 提取、`ffmpeg` 实拍视频抽帧、桌面宽屏右侧 Immich 风格极细刻度时间卷/年份快速导航轨与暗房磨砂灯箱。 |
+| **画廊（含画集专馆与动态壁纸）与照片时间卷**<br>*(Gallery & Photos Studio)* | **画廊与画集专馆**：2 层紧凑筛选顶栏 + **网格 / 多列平衡零重排瀑布流**无缝切换 + 底部哨兵静默滚动增量加载 + 视觉艺术与动态壁纸二级筛条外露 + 折叠高级筛选抽屉与可逐项清除的激活筛选芯片 + Wallpaper Engine 动态壁纸展区（实景视频 206 流与隔离 Web 沙盒试玩）。**画集与设定集专馆**全面支持 `config.gallery.metadataRelDir` 外置元数据与预热封面仓储（拔盘离线依然亮图、`auxFolderNames` 全链路防误扫、LWW 双向同步与 `manualLocked` 防覆盖）；Schema `2.4.0` 剥离内嵌页列表大幅瘦身索引，改由按需读页流式翻阅（兼顾流式 ZIP、多层文件夹与内嵌 PDF 设定集），提供大厅精选预览、专馆首屏 `48 + 36` 无限流分页墙、7 维动态筛选（分类/年份/语言/出版社/画风题材/红心/元数据状态）+ 6 档排序、画集详情档案弹窗（ISBN 一键复制、主创/关联作品/出版社快速反查、手动编辑资料并原地刷新、侧键/ESC 逐层退栈）、翻阅顶栏可折展简介条，以及纯离线单文件快照 Gzip 轻元数据 O(1) 检索与展开简介。<br>**照片**：相纸装帧相册墙、时代卷分组与时间流平铺、纯 Node.js EXIF（拍摄时间/相机型号/方向）解析、RAW（NEF / DNG 等）内嵌高清 JPEG 提取、`ffmpeg` 实拍视频抽帧、桌面宽屏右侧 Immich 风格极细刻度时间卷/年份快速导航轨与暗房磨砂灯箱。 |
 | **影视工作台与私人影视厅**<br>*(Videos Studio)* | **双画幅高清封面墙**：按 2:3 竖版海报（电影/剧集/动漫）与 16:9 横版封面（演出/技术/收藏视频）分画幅展示，支持 3 级 UP 主/合集树筛选、静默增量加载、离线拔盘封面/氛围图/头像全亮图；支持通过 `config.video.metadataRelDir` 将封面、演员/声优头像与元数据外置至移动主盘并自动双向同步至本机镜像，主索引稀疏防膨胀确保离线快照稳控 `<12 MiB`。<br>**私人影视厅三层详情抽屉**：宽屏 `fanart` 氛围头图（海报高斯模糊柔光兜底）与斜体 `tagline`、自动 `ffprobe` 硬件规格徽章（`4K UHD` / `HEVC` / `HDR10` / `杜比视界` / `TrueHD Atmos 7.1` / `BDMV 原盘` / `60fps` / `外挂 ASS` / `含弹幕`）、精炼中文类型与多源评分（标出处与人数）、白名单原站外链、紧凑追番进度/收藏/评分与空白观后感默认折叠、电影/动漫/B 站分区专属信息、横滑演职员/声优头像条（点击全馆反查筛选）、分集版本与外挂字幕语言标签、底部纯本地相似推荐无缝切换；内置 HTTP 206 页内轻预览灯箱、`mpv.net` 信任链直播与网页换封/智能抽帧。 |
 
 ### 3. 外观系统、容错体验与分级私密区
@@ -167,7 +167,7 @@
 - **双便携浏览器三级故障转移**：当以 `--portable-browser` 启动时，门户按 `runtime\browsers\primary\chrome.exe`（App 独立窗口 + 盘内 Profile）→ `runtime\browsers\backup\chrome.exe` → 系统默认浏览器的顺序自动回退；亦可通过 `--backup-browser` 或 `--system-browser` 手动指定。
 - **相对路径去盘符硬编码**：`config.json` 中的 `players.*.candidates` 支持直接填写 `runtime\mpvnet\mpvnet.exe` 等相对路径，门户会根据当前运行根目录与在线主盘位置自动解析并优先调度盘内便携版。
 
-应用版本为 3.2.0，健康检查的兼容协议版本仍为 2.1.0。新版便携启动会等待页面建立会话，启动失败或等待超时会尝试下一项。
+应用版本为 3.3.0，健康检查的兼容协议版本仍为 2.1.0。新版便携启动会等待页面建立会话，启动失败或等待超时会尝试下一项。
 
 ### 2. 运行库完整性校验与防杀毒误删自愈
 
@@ -269,7 +269,7 @@ personal-library-portal/
    ├─ vault.mjs                         # 可选分级私密区口令校验与内存会话隔离
    ├─ books.mjs                         # 文学工作台、TXT/EPUB 阅读与净化引擎
    ├─ music.mjs                         # 音乐工作台、无损元数据、双语歌词与实体附带资料引擎
-   ├─ gallery.mjs                       # 画廊、ZIP 抽页与动态壁纸索引引擎
+   ├─ gallery.mjs                       # 画廊、画集外置元数据/封面仓储、按需 ZIP 读页与动态壁纸引擎
    ├─ photos.mjs                        # 照片工作台、EXIF/RAW 提取与视频抽帧引擎
    ├─ videos.mjs                        # 影视工作台、NFO/ffprobe 硬件规格解析、外置仓储与本地推荐引擎
    ├─ zip-reader.mjs                    # 零落盘 ZIP/ZIP64 解析与防炸弹引擎

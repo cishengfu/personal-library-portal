@@ -45,7 +45,14 @@ import {
   resolveVideoMetaStoragePaths,
   syncVideoMetadataFiles as syncVideoMetadataBidirectional
 } from './videos.mjs';
-import { GALLERY_INDEX_SCHEMA } from './gallery.mjs';
+import {
+  GALLERY_INDEX_SCHEMA,
+  MAX_GALLERY_COVER_BYTES,
+  GALLERY_COVER_EXTS,
+  GALLERY_COVER_FILENAME_RE,
+  resolveGalleryMetaStoragePaths,
+  syncGalleryMetadataFiles as syncGalleryMetadataBidirectional
+} from './gallery.mjs';
 import { PHOTOS_INDEX_SCHEMA } from './photos.mjs';
 import { MUSIC_INDEX_SCHEMA } from './music.mjs';
 
@@ -64,7 +71,14 @@ const VENDOR_PDFJS_EXACT_NAMES = new Set(['LICENSE']);
 const MAX_WORKBENCH_INDEX_BYTES = 64 * 1024 * 1024;
 
 export const WORKBENCH_INDEX_SPECS = Object.freeze([
-  Object.freeze({ file: 'gallery-index.json', key: 'gallery', arrayField: 'assets', schema: GALLERY_INDEX_SCHEMA, total: 'totalAssets' }),
+  Object.freeze({
+    file: 'gallery-index.json',
+    key: 'gallery',
+    arrayField: 'assets',
+    schema: GALLERY_INDEX_SCHEMA,
+    legacySchemas: Object.freeze(['2.3.2', '2.3.1', '2.3.0', '2.2.0', '2.1.0', '2.0.0']),
+    total: 'totalAssets'
+  }),
   Object.freeze({ file: 'photos-index.json', key: 'photos', arrayField: 'items', schema: PHOTOS_INDEX_SCHEMA, total: 'totalItems' }),
   Object.freeze({ file: 'music-index.json', key: 'music', arrayField: 'tracks', schema: MUSIC_INDEX_SCHEMA, total: 'totalTracks' }),
   Object.freeze({ file: 'books-index.json', key: 'books', arrayField: 'books', schema: BOOKS_INDEX_SCHEMA, total: 'totalBooks' }),
@@ -205,7 +219,7 @@ export function syncBookCoversBidirectional(dirA, dirB) {
   return { aToB: copy(dirA, dirB), bToA: copy(dirB, dirA) };
 }
 
-export { syncBookMetadataBidirectional, syncVideoMetadataBidirectional };
+export { syncBookMetadataBidirectional, syncVideoMetadataBidirectional, syncGalleryMetadataBidirectional };
 
 /**
  * 双向增量同步影视封面缓存目录（data/video-covers/）：
@@ -243,6 +257,66 @@ export function syncVideoCoversBidirectional(dirA, dirB) {
       if (!isPathWithinRoot(from, absSrc) || !isPathWithinRoot(to, absDst)) continue;
       const fromSt = fs.lstatSync(from, { throwIfNoEntry: false });
       if (!fromSt || fromSt.isSymbolicLink() || !fromSt.isFile() || fromSt.size <= 0 || fromSt.size > MAX_VIDEO_COVER_UPLOAD_BYTES) {
+        continue;
+      }
+      try {
+        if (!isPathWithinRoot(fs.realpathSync.native(from), realSrcDir)) continue;
+      } catch {
+        continue;
+      }
+      const toSt = fs.lstatSync(to, { throwIfNoEntry: false });
+      if (toSt) {
+        if (toSt.isSymbolicLink() || !toSt.isFile()) continue;
+        try {
+          if (!isPathWithinRoot(fs.realpathSync.native(to), realDstDir)) continue;
+        } catch {
+          continue;
+        }
+      }
+      if (copyFileAtomicIfChanged(from, to)) count++;
+    }
+    return count;
+  };
+  return { aToB: copy(dirA, dirB), bToA: copy(dirB, dirA) };
+}
+
+/**
+ * 双向增量同步画集封面缓存目录（gallery-covers/）：
+ * - 严格文件名白名单 GALLERY_COVER_FILENAME_RE + 扩展名白名单 GALLERY_COVER_EXTS
+ * - 防软链、防目录联接与路径穿越，单张上限 MAX_GALLERY_COVER_BYTES，内容哈希变更才原子落盘
+ */
+export function syncGalleryCoversBidirectional(dirA, dirB) {
+  const isAllowedGalleryCoverName = (name) =>
+    GALLERY_COVER_FILENAME_RE.test(name) && GALLERY_COVER_EXTS.has(path.extname(name).toLowerCase());
+  const copy = (src, dst) => {
+    if (!src || !dst || sameDirPath(src, dst)) return 0;
+    const absSrc = path.resolve(src);
+    const absDst = path.resolve(dst);
+    const srcDirSt = fs.lstatSync(absSrc, { throwIfNoEntry: false });
+    if (!srcDirSt || srcDirSt.isSymbolicLink() || !srcDirSt.isDirectory()) return 0;
+    const validEntries = fs.readdirSync(absSrc, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && !entry.isSymbolicLink() && isAllowedGalleryCoverName(entry.name));
+    if (validEntries.length === 0) return 0;
+    const dstDirSt = fs.lstatSync(absDst, { throwIfNoEntry: false });
+    if (dstDirSt && (dstDirSt.isSymbolicLink() || !dstDirSt.isDirectory())) {
+      throw new Error('画集封面缓存目录为符号链接或非目录，已拒绝同步');
+    }
+    fs.mkdirSync(absDst, { recursive: true });
+    let realSrcDir;
+    let realDstDir;
+    try {
+      realSrcDir = fs.realpathSync.native(absSrc);
+      realDstDir = fs.realpathSync.native(absDst);
+    } catch {
+      return 0;
+    }
+    let count = 0;
+    for (const entry of validEntries) {
+      const from = path.resolve(absSrc, entry.name);
+      const to = path.resolve(absDst, entry.name);
+      if (!isPathWithinRoot(from, absSrc) || !isPathWithinRoot(to, absDst)) continue;
+      const fromSt = fs.lstatSync(from, { throwIfNoEntry: false });
+      if (!fromSt || fromSt.isSymbolicLink() || !fromSt.isFile() || fromSt.size <= 0 || fromSt.size > MAX_GALLERY_COVER_BYTES) {
         continue;
       }
       try {
@@ -306,7 +380,26 @@ function inspectWorkbenchIndexFile(filePath, spec, config) {
     // 旧版支持从完整的另一端修复截断 JSON，读文件失败与格式损坏必须分开。
     return { exists:true, valid:false, unsafe:false, outdated:false, reason:'invalid-json', sha256:hash(buf) };
   }
-  if (parsed?.schemaVersion !== spec.schema) return unsafe('unknown-schema');
+  if (parsed?.schemaVersion !== spec.schema) {
+    if (Array.isArray(spec.legacySchemas) && spec.legacySchemas.includes(parsed?.schemaVersion)) {
+      const timestampMs = extractWorkbenchTimestampMs(parsed, lstat);
+      const mtimeMs = Number.isFinite(lstat.mtimeMs) ? lstat.mtimeMs : 0;
+      return {
+        exists: true,
+        valid: false,
+        unsafe: false,
+        outdated: true,
+        reason: 'rescan-required',
+        coverage: 'rescan-required',
+        schemaVersion: parsed.schemaVersion,
+        sha256: hash(buf),
+        timestampMs,
+        mtimeMs,
+        stat: lstat
+      };
+    }
+    return unsafe('unknown-schema');
+  }
   const rows = parsed[spec.arrayField];
   if (!Array.isArray(rows) || rows.some(row => !row || typeof row.id !== 'string' || !row.id)) {
     return unsafe('invalid-items');
@@ -576,6 +669,27 @@ export function deployCodeToLocalHome({
   } catch (metaErr) {
     videoMetadataWarning = `影视元数据同步已跳过（请检查 video-metadata.json 完整性）：${metaErr?.message || String(metaErr)}`;
   }
+  const srcGalleryMeta = resolveGalleryMetaStoragePaths(sourcePortalDir, cfg);
+  const dstGalleryMeta = resolveGalleryMetaStoragePaths(localHomeDir, cfg);
+  let galleryCoversSynced = { aToB: 0, bToA: 0 };
+  let galleryMetadataWarning = '';
+  try {
+    galleryCoversSynced = syncGalleryCoversBidirectional(
+      srcGalleryMeta.coversDir,
+      dstGalleryMeta.coversDir
+    );
+  } catch (coverErr) {
+    galleryMetadataWarning = `画集封面缓存同步已跳过：${coverErr?.message || String(coverErr)}`;
+  }
+  try {
+    syncGalleryMetadataBidirectional(
+      srcGalleryMeta.metadataFile,
+      dstGalleryMeta.metadataFile
+    );
+  } catch (metaErr) {
+    const msg = `画集元数据同步已跳过（请检查 gallery-metadata.json 完整性）：${metaErr?.message || String(metaErr)}`;
+    galleryMetadataWarning = galleryMetadataWarning ? `${galleryMetadataWarning}；${msg}` : msg;
+  }
   const workbenchIndexesSynced = syncWorkbenchIndexesBidirectional(
     srcDataDir,
     dstDataDir,
@@ -591,9 +705,11 @@ export function deployCodeToLocalHome({
     thumbsSynced,
     videoCoversSynced,
     videoAvatarsSynced,
+    galleryCoversSynced,
     workbenchIndexesSynced,
     ...(bookMetadataWarning ? { bookMetadataWarning } : {}),
-    ...(videoMetadataWarning ? { videoMetadataWarning } : {})
+    ...(videoMetadataWarning ? { videoMetadataWarning } : {}),
+    ...(galleryMetadataWarning ? { galleryMetadataWarning } : {})
   };
 }
 
@@ -1167,8 +1283,10 @@ export async function syncAndDeploy({sourcePortalDir=DEFAULT_PORTAL_ROOT,localHo
       let thumbsSynced={aToB:0,bToA:0};
       let videoCoversSynced={aToB:0,bToA:0};
       let videoAvatarsSynced={aToB:0,bToA:0};
+      let galleryCoversSynced={aToB:0,bToA:0};
       let bookMetadataWarning='';
       let videoMetadataWarning='';
+      let galleryMetadataWarning='';
       if(writeBackToPrimary){
         thumbsSynced=syncThumbsBidirectional(path.join(source,'data/thumbs'),path.join(local,'data/thumbs'));
         const peerMetaCfg=candidatePeer||peerCfg||effectiveCfg;
@@ -1190,6 +1308,21 @@ export async function syncAndDeploy({sourcePortalDir=DEFAULT_PORTAL_ROOT,localHo
         } catch (metaErr) {
           videoMetadataWarning = `影视元数据同步已跳过（请检查 video-metadata.json 完整性）：${metaErr?.message || String(metaErr)}`;
           if (!quiet) console.warn(`[同步告警] ${videoMetadataWarning}`);
+        }
+        const peerGalleryMeta=resolveGalleryMetaStoragePaths(source,peerMetaCfg);
+        const localGalleryMeta=resolveGalleryMetaStoragePaths(local,effectiveCfg);
+        try {
+          galleryCoversSynced=syncGalleryCoversBidirectional(peerGalleryMeta.coversDir,localGalleryMeta.coversDir);
+        } catch (coverErr) {
+          galleryMetadataWarning = `画集封面缓存同步已跳过：${coverErr?.message || String(coverErr)}`;
+          if (!quiet) console.warn(`[同步告警] ${galleryMetadataWarning}`);
+        }
+        try {
+          syncGalleryMetadataBidirectional(peerGalleryMeta.metadataFile,localGalleryMeta.metadataFile);
+        } catch (metaErr) {
+          const msg = `画集元数据同步已跳过（请检查 gallery-metadata.json 完整性）：${metaErr?.message || String(metaErr)}`;
+          galleryMetadataWarning = galleryMetadataWarning ? `${galleryMetadataWarning}；${msg}` : msg;
+          if (!quiet) console.warn(`[同步告警] ${msg}`);
         }
       }
       const workbenchIndexesSynced=syncWorkbenchIndexesBidirectional(
@@ -1297,11 +1430,12 @@ export async function syncAndDeploy({sourcePortalDir=DEFAULT_PORTAL_ROOT,localHo
         ...(mirrorWarnings.length>0?{mirrorWarnings,mirrorError}:{}),
         ...(bookMetadataWarning?{bookMetadataWarning}:{}),
         ...(videoMetadataWarning?{videoMetadataWarning}:{}),
+        ...(galleryMetadataWarning?{galleryMetadataWarning}:{}),
         rescanRequiredDisks,
         localHomeDir:local,
         sourcePortalDir:source,
         workbenchIndexesSynced,
-        deployRes:{thumbsSynced,videoCoversSynced,videoAvatarsSynced,workbenchIndexesSynced}
+        deployRes:{thumbsSynced,videoCoversSynced,videoAvatarsSynced,galleryCoversSynced,workbenchIndexesSynced}
       };
     }catch(postErr){
       markPendingSync(localDbFile);

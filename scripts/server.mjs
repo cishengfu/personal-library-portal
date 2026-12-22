@@ -74,6 +74,8 @@ import {
   GALLERY_MIME_MAP,
   GALLERY_VIDEO_MIME_MAP,
   GALLERY_WE_WEB_MIME_MAP,
+  GALLERY_COVER_MIME_MAP,
+  GALLERY_CATEGORY_LABELS,
   GALLERY_BROWSER_DIRECT_EXTS,
   GalleryThumbDaemon,
   buildGalleryLookup,
@@ -81,10 +83,22 @@ import {
   filterGalleryIndexForLockedView,
   isEffectiveGalleryMark,
   isGalleryAssetWorkKey,
+  isMatureGalleryPath,
   normalizeGalleryTags,
   resolveGalleryDiskPath,
   summarizeWallpapers,
-  scanGalleryIndex
+  scanGalleryIndex,
+  readArtistCollectionPages,
+  parseArtistPageWorkKey,
+  lookupArtistCollectionByKey,
+  resolveGalleryMetaStoragePaths,
+  readGalleryMetadataStore,
+  loadGalleryMetadata,
+  updateGalleryMetadataEntry,
+  mergeGalleryExternalMetadata,
+  readGalleryCoverFile,
+  extractArtistCollectionCoverToFile,
+  normalizeGalleryMetadataEntry
 } from './gallery.mjs';
 import {
   WE_SCENE_PREVIEW_DIR_REL,
@@ -3569,6 +3583,8 @@ function createServerContext(options = {}) {
     galleryIndex: null,
     galleryLookup: null,
     galleryScanPromise: null,
+    galleryArtistPagesCache: new Map(),
+    galleryCoverInFlight: new Map(),
     galleryThumbDaemon: new GalleryThumbDaemon(HELPER_PS1),
     vaultSessions: createVaultSessionManager(portalRoot),
     vaultCache: { data: null, builtAtMs: 0 },
@@ -3888,6 +3904,7 @@ function createServerContext(options = {}) {
     if (pulled.includes('gallery')) {
       ctx.galleryIndex = null;
       ctx.galleryLookup = null;
+      ctx.galleryArtistPagesCache.clear();
     }
     if (pulled.includes('photos')) {
       ctx.photosIndex = null;
@@ -4067,6 +4084,7 @@ function createServerContext(options = {}) {
         ...(res?.mirrorError ? { mirrorError: res.mirrorError } : {}),
         ...(res?.bookMetadataWarning ? { bookMetadataWarning: res.bookMetadataWarning } : {}),
         ...(res?.videoMetadataWarning ? { videoMetadataWarning: res.videoMetadataWarning } : {}),
+        ...(res?.galleryMetadataWarning ? { galleryMetadataWarning: res.galleryMetadataWarning } : {}),
         programDifference: res?.programDifference || null,
         ...(res?.error ? { error: res.error } : {})
       };
@@ -4166,6 +4184,7 @@ function createServerContext(options = {}) {
       });
       ctx.galleryIndex = scanned;
       ctx.galleryLookup = buildGalleryLookup(scanned);
+      ctx.galleryArtistPagesCache.clear();
       if (!ctx.isRescanning && !ctx.closed) ctx.scheduleDebouncedPrimarySync();
       return { index: ctx.galleryIndex, lookup: ctx.galleryLookup };
     })();
@@ -4993,6 +5012,7 @@ export function createServer(options = {}) {
         pathname === '/api/gallery/tags/batch' ||
         pathname === '/api/gallery/open' ||
         pathname === '/api/gallery/we-capture' ||
+        pathname === '/api/gallery/artist-metadata' ||
         pathname === '/api/photos/mark' ||
         pathname === '/api/photos/album-cover' ||
         pathname === '/api/photos/open' ||
@@ -5020,6 +5040,8 @@ export function createServer(options = {}) {
         pathname === '/api/media/lyrics' ||
         pathname === '/api/manga/toc' ||
         pathname === '/api/gallery/index' ||
+        pathname === '/api/gallery/artist-pages' ||
+        pathname === '/api/gallery/artist-detail' ||
         pathname === '/api/photos/index' ||
         pathname === '/api/music/index' ||
         pathname === '/api/music/lyrics' ||
@@ -5058,6 +5080,7 @@ export function createServer(options = {}) {
         pathname === '/api/gallery/thumb' ||
         pathname === '/api/gallery/image' ||
         pathname === '/api/gallery/video' ||
+        pathname === '/api/gallery/artist-cover' ||
         pathname === '/api/photos/thumb' ||
         pathname === '/api/photos/image' ||
         pathname === '/api/photos/video' ||
@@ -7444,8 +7467,151 @@ export function createServer(options = {}) {
     }
 
     // =========================================================================
-    // V2.2 画廊专精接口（索引 / 缩略图本地缓存 / 原图灯箱 / 红心与多维标签 / 快捷打开）
+    // V2.2 / V3.3 画廊专精接口（索引融合 / 按需读页 / 详情档案 / 封面缓存 / 元数据编辑 / 鉴权标注）
     // =========================================================================
+
+    const GALLERY_PAGES_CACHE_TTL_MS = 60 * 1000;
+    const GALLERY_PAGES_CACHE_MAX = 64;
+
+    const isArtistCollectionAllMature = (col, lookup) => {
+      if (!col) return false;
+      if (col.mature) return true;
+      if (col.workKey && lookup?.matureWorkKeys?.has(col.workKey)) return true;
+      if (col.mode === 'streamable-zip' && Number(col.pageCount || 0) > 0 && typeof col.publicPageCount === 'number' && col.publicPageCount <= 0) {
+        return true;
+      }
+      if ((col.mode === 'archive-bundle' || col.archiveBundle) && Array.isArray(col.nestedArchives) && col.nestedArchives.length > 0) {
+        if (col.nestedArchives.every((a) => isMatureGalleryPath(a?.relName || a?.name || ''))) return true;
+      }
+      return false;
+    };
+
+    const resolveGalleryMarkAuth = (lookup, workKey, includeMature) => {
+      if (!lookup || !isGalleryAssetWorkKey(workKey) || workKey.length > 512 || /[\x00-\x1f]/.test(workKey)) {
+        return { exists: false, isArtistPage: false, mature: false, allowed: false };
+      }
+      if (lookup.visibleWorkKeys?.has(workKey)) {
+        const mature = Boolean(lookup.matureWorkKeys?.has(workKey));
+        return { exists: true, isArtistPage: false, mature, allowed: Boolean(includeMature) || !mature };
+      }
+      const pageInfo = parseArtistPageWorkKey(workKey);
+      if (!pageInfo || !pageInfo.entryName || pageInfo.entryName.length > 320 || /(?:^|\/)\.\.(?:\/|$)/.test(pageInfo.entryName)) {
+        return { exists: false, isArtistPage: false, mature: false, allowed: false };
+      }
+      const col = lookupArtistCollectionByKey(lookup, workKey);
+      if (!col || col.mode !== 'streamable-zip') {
+        return { exists: false, isArtistPage: true, mature: false, allowed: false };
+      }
+      const mature = isArtistCollectionAllMature(col, lookup) || Boolean(pageInfo.mature) || isMatureGalleryPath(pageInfo.entryName);
+      return {
+        exists: true,
+        isArtistPage: true,
+        collection: col,
+        pageInfo,
+        mature,
+        allowed: Boolean(includeMature) || !mature
+      };
+    };
+
+    const findArtistCollection = (lookup, idParam, workKeyParam) => {
+      if (!lookup) return null;
+      const cleanId = String(idParam || '').trim();
+      const cleanWk = String(workKeyParam || '').trim();
+      if (cleanId) {
+        const byId = lookup.collectionById?.get(cleanId);
+        if (byId) return byId;
+        if (isGalleryAssetWorkKey(cleanId)) {
+          return lookupArtistCollectionByKey(lookup, cleanId);
+        }
+      }
+      if (cleanWk) {
+        return lookupArtistCollectionByKey(lookup, cleanWk);
+      }
+      return null;
+    };
+
+    const loadGalleryMetaSafe = (curCfg) => {
+      try {
+        const storage = resolveGalleryMetaStoragePaths(ctx.portalRoot, curCfg);
+        const loaded = loadGalleryMetadata(storage.metadataFile, { strict: false, allowBakFallback: true });
+        return {
+          storage,
+          entries: loaded?.entries || {},
+          warning: loaded?.warning || ''
+        };
+      } catch (err) {
+        return {
+          storage: resolveGalleryMetaStoragePaths(ctx.portalRoot, curCfg),
+          entries: {},
+          warning: err?.message || '读取画廊外部元数据失败'
+        };
+      }
+    };
+
+    const lookupGalleryMetaEntry = (entries, col) => {
+      if (!entries || !col || !col.workKey) return null;
+      const raw = entries[col.workKey] || entries[String(col.workKey).toLowerCase()] || null;
+      return raw && !raw.deleted ? raw : null;
+    };
+
+    const projectArtistCollectionSummary = (col, metaEntry) => {
+      const merged = mergeGalleryExternalMetadata(col, metaEntry);
+      const { metadata: m, ...base } = merged;
+      const rawDesc = String(m?.description || '').trim();
+      return {
+        ...base,
+        category: m?.category || 'other',
+        categoryLabel: m?.categoryLabel || GALLERY_CATEGORY_LABELS.other,
+        originalTitle: m?.originalTitle || '',
+        aliases: Array.isArray(m?.aliases) ? m.aliases : [],
+        relatedWork: m?.relatedWork || '',
+        studio: m?.studio || '',
+        creators: Array.isArray(m?.creators) ? m.creators : [],
+        publisher: m?.publisher || '',
+        isbn: m?.isbn || '',
+        languages: Array.isArray(m?.languages) ? m.languages : [],
+        genres: Array.isArray(m?.genres) ? m.genres : [],
+        styles: Array.isArray(m?.styles) ? m.styles : [],
+        officialPageCount: Number(m?.officialPageCount || 0),
+        manualLocked: Boolean(m?.manualLocked),
+        source: m?.source || '',
+        sourceId: m?.sourceId || '',
+        hasDescription: Boolean(rawDesc),
+        descriptionPreview: rawDesc ? (rawDesc.length > 100 ? `${rawDesc.slice(0, 100)}…` : rawDesc) : ''
+      };
+    };
+
+    const getArtistCollectionPagesCached = async (col, realPath, unlocked, { bypassCache = false } = {}) => {
+      const st = await fs.promises.stat(realPath).catch(() => null);
+      if (!st || !st.isFile()) {
+        throw Object.assign(new Error('画集压缩包不存在或不是普通文件'), { statusCode: 404 });
+      }
+      const cacheKey = `${realPath}|${Math.round(st.mtimeMs || 0)}|${st.size}|${unlocked ? 'u' : 'l'}`;
+      const now = Date.now();
+      if (!bypassCache && ctx.galleryArtistPagesCache.has(cacheKey)) {
+        const hit = ctx.galleryArtistPagesCache.get(cacheKey);
+        if (hit && (now - hit.atMs) < GALLERY_PAGES_CACHE_TTL_MS) {
+          ctx.galleryArtistPagesCache.delete(cacheKey);
+          ctx.galleryArtistPagesCache.set(cacheKey, hit);
+          return { ...hit.listing, cacheHit: true };
+        }
+        ctx.galleryArtistPagesCache.delete(cacheKey);
+      }
+      const listing = await readArtistCollectionPages(realPath, {
+        unlocked: Boolean(unlocked),
+        relPath: col.relPath,
+        diskUid: col.diskUid,
+        collectionId: col.id,
+        bypassCache: Boolean(bypassCache),
+        collectionMature: Boolean(col.mature)
+      });
+      if (ctx.galleryArtistPagesCache.size >= GALLERY_PAGES_CACHE_MAX) {
+        const oldestKey = ctx.galleryArtistPagesCache.keys().next().value;
+        if (oldestKey !== undefined) ctx.galleryArtistPagesCache.delete(oldestKey);
+      }
+      ctx.galleryArtistPagesCache.set(cacheKey, { atMs: now, listing });
+      return listing;
+    };
 
     if (req.method === 'GET' && pathname === '/api/gallery/index') {
       try {
@@ -7457,15 +7623,24 @@ export function createServer(options = {}) {
         if (!includeMature) {
           ({ galleryView, hiddenMatureWorkKeys } = filterGalleryIndexForLockedView(index));
         }
+        const curCfg = ctx.readConfigStrict();
+        const { entries: metaEntries, warning: metaWarning } = loadGalleryMetaSafe(curCfg);
+        const mergedCollections = (galleryView.artistCollections || []).map((col) =>
+          projectArtistCollectionSummary(col, lookupGalleryMetaEntry(metaEntries, col))
+        );
+        const enrichedGalleryView = {
+          ...galleryView,
+          artistCollections: mergedCollections
+        };
         const rawMarks = ctx.withDbRead((db) => db.listUserMarks(), []);
         const galleryMarks = {};
         const customTagSet = new Set();
-        const presetSet = new Set((galleryView.presetTags || []).map((t) => String(t.id || '').toLowerCase()));
+        const presetSet = new Set((enrichedGalleryView.presetTags || []).map((t) => String(t.id || '').toLowerCase()));
         for (const m of rawMarks) {
           if (!m || !isGalleryAssetWorkKey(m.workKey)) continue;
-          if (!lookup.visibleWorkKeys.has(m.workKey)) continue;
           if (hiddenMatureWorkKeys.has(m.workKey)) continue;
-          if (!includeMature && lookup.matureWorkKeys?.has(m.workKey)) continue;
+          const auth = resolveGalleryMarkAuth(lookup, m.workKey, includeMature);
+          if (!auth.exists || !auth.allowed) continue;
           const view = extractGalleryMarkView(m);
           if (!isEffectiveGalleryMark(view)) continue;
           galleryMarks[m.workKey] = view;
@@ -7475,14 +7650,482 @@ export function createServer(options = {}) {
         }
         sendJson(req, res, 200, {
           ok: true,
-          gallery: galleryView,
+          gallery: enrichedGalleryView,
           marks: galleryMarks,
           customTags: Array.from(customTagSet).sort(winNaturalCompare),
-          weAppAvailable: Boolean(resolveWallpaperEngineExe(ctx.readConfig())),
+          weAppAvailable: Boolean(resolveWallpaperEngineExe(curCfg)),
+          vaultUnlocked: includeMature,
+          ...(metaWarning ? { metaWarning } : {})
+        }, hasValidToken);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidToken);
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/gallery/artist-pages') {
+      try {
+        const idParam = String(urlObj.searchParams.get('id') || urlObj.searchParams.get('collectionId') || '').trim();
+        const workKeyParam = String(urlObj.searchParams.get('workKey') || '').trim();
+        const refresh = urlObj.searchParams.get('refresh') === '1' || urlObj.searchParams.get('refresh') === 'true';
+        if (!idParam && !workKeyParam) {
+          sendJson(req, res, 400, { ok: false, error: '缺少画集标识 id 或 workKey' }, hasValidToken);
+          return;
+        }
+        const { index, lookup } = await ctx.ensureGalleryIndex({ refresh: false });
+        const col = findArtistCollection(lookup, idParam, workKeyParam);
+        if (!col) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定画集' }, hasValidToken);
+          return;
+        }
+        const includeMature = reqVaultUnlocked && ctx.vaultSessions.isUnlocked(reqVaultToken);
+        if (isArtistCollectionAllMature(col, lookup) && !includeMature) {
+          sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
+          return;
+        }
+        const curCfg = ctx.readConfigStrict();
+        const { entries: metaEntries } = loadGalleryMetaSafe(curCfg);
+        const mergedMeta = mergeGalleryExternalMetadata(col, lookupGalleryMetaEntry(metaEntries, col));
+        const mounts = ctx.getGalleryMountMap({ refresh: false });
+        const diskOnline = !(mounts instanceof Map) || mounts.has(col.diskUid);
+
+        // 1) 文件夹形态画集：从索引资产实时组装页列表
+        if (col.mode === 'folder' || col.kind === 'dir') {
+          const allColAssets = (index.assets || []).filter((a) => a && a.artistCollectionId === col.id);
+          const visibleAssets = includeMature ? allColAssets : allColAssets.filter((a) => !a.mature);
+          if (!includeMature && allColAssets.length > 0 && visibleAssets.length === 0) {
+            sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
+            return;
+          }
+          const folderCounts = new Map();
+          const pages = visibleAssets.map((a, idx) => {
+            const sf = a.subGroup || '(根目录)';
+            folderCounts.set(sf, (folderCounts.get(sf) || 0) + 1);
+            return {
+              index: idx,
+              pageIndex: idx,
+              id: a.id,
+              workKey: a.workKey,
+              name: a.name,
+              relPath: a.relPath,
+              folder: sf === '(根目录)' ? '' : sf,
+              subFolder: sf,
+              ext: a.ext || '',
+              sizeBytes: Number(a.sizeBytes || 0),
+              width: Number(a.width || 0),
+              height: Number(a.height || 0),
+              mature: Boolean(a.mature)
+            };
+          });
+          const subFolders = Array.from(folderCounts.entries()).map(([name, count]) => ({ name, count }));
+          const pageKeySet = new Set(pages.map((p) => p.workKey).filter(Boolean));
+          const pageMarks = {};
+          for (const m of ctx.withDbRead((db) => db.listUserMarks(), [])) {
+            if (!m || !pageKeySet.has(m.workKey)) continue;
+            const view = extractGalleryMarkView(m);
+            if (isEffectiveGalleryMark(view)) pageMarks[m.workKey] = view;
+          }
+          sendJson(req, res, 200, {
+            ok: true,
+            mode: 'folder',
+            archiveBundle: false,
+            collectionId: col.id,
+            workKey: col.workKey,
+            title: mergedMeta.title,
+            relPath: col.relPath,
+            totalPages: pages.length,
+            pageCount: pages.length,
+            officialPageCount: mergedMeta.officialPageCount || 0,
+            coverPageIndex: pages.length > 0 ? 0 : -1,
+            hasMaturePages: includeMature ? allColAssets.some((a) => a.mature) : false,
+            subFolders,
+            pages,
+            nestedArchives: [],
+            marks: pageMarks,
+            diskOnline,
+            vaultUnlocked: includeMature
+          }, hasValidToken);
+          return;
+        }
+
+        // 2) 内嵌归档型画集（如内嵌 PDF / 7z / RAR 的 archive-bundle）
+        if (col.mode === 'archive-bundle' || col.archiveBundle) {
+          let nestedArchives = Array.isArray(col.nestedArchives) ? col.nestedArchives : [];
+          let hasMaturePages = false;
+          if (diskOnline) {
+            try {
+              const { realPath } = await ctx.resolveGalleryRealFile(col.diskUid, col.relPath);
+              const listing = await getArtistCollectionPagesCached(col, realPath, includeMature, { bypassCache: refresh });
+              if (listing.locked && !includeMature) {
+                sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
+                return;
+              }
+              nestedArchives = listing.nestedArchives || [];
+              hasMaturePages = Boolean(listing.hasMaturePages);
+            } catch {}
+          } else if (!includeMature) {
+            const safeArchives = nestedArchives.filter((a) => !isMatureGalleryPath(a?.relName || a?.name || ''));
+            if (nestedArchives.length > 0 && safeArchives.length === 0) {
+              sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
+              return;
+            }
+            nestedArchives = safeArchives;
+          }
+          sendJson(req, res, 200, {
+            ok: true,
+            mode: 'archive-bundle',
+            archiveBundle: true,
+            collectionId: col.id,
+            workKey: col.workKey,
+            title: mergedMeta.title,
+            relPath: col.relPath,
+            totalPages: 0,
+            pageCount: 0,
+            officialPageCount: mergedMeta.officialPageCount || 0,
+            coverPageIndex: -1,
+            hasMaturePages: includeMature ? hasMaturePages : false,
+            subFolders: [],
+            pages: [],
+            nestedArchives,
+            marks: {},
+            diskOnline,
+            vaultUnlocked: includeMature
+          }, hasValidToken);
+          return;
+        }
+
+        // 3) 可流式直览 ZIP 画集：按需只读解析中央目录（兼容运行期热插拔移动硬盘）
+        let onlineNow = diskOnline;
+        if (!onlineNow) {
+          const refreshedMounts = ctx.getGalleryMountMap({ refresh: true });
+          onlineNow = !(refreshedMounts instanceof Map) || refreshedMounts.has(col.diskUid);
+        }
+        if (!onlineNow) {
+          sendJson(req, res, 409, { ok: false, offline: true, error: '目标画集所在硬盘当前离线，请连接硬盘后再翻阅内页' }, hasValidToken);
+          return;
+        }
+        let realPath = '';
+        try {
+          ({ realPath } = await ctx.resolveGalleryRealFile(col.diskUid, col.relPath));
+        } catch (resolveErr) {
+          if (resolveErr?.statusCode !== 403) {
+            const refreshedMounts = ctx.getGalleryMountMap({ refresh: true });
+            if (refreshedMounts instanceof Map && !refreshedMounts.has(col.diskUid)) {
+              sendJson(req, res, 409, { ok: false, offline: true, error: '目标画集所在硬盘当前离线，请连接硬盘后再翻阅内页' }, hasValidToken);
+              return;
+            }
+          }
+          throw resolveErr;
+        }
+        const listing = await getArtistCollectionPagesCached(col, realPath, includeMature, { bypassCache: refresh });
+        if (listing.locked && !includeMature) {
+          sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
+          return;
+        }
+        const pageKeySet = new Set((listing.pages || []).map((p) => p.workKey).filter(Boolean));
+        const pageMarks = {};
+        if (pageKeySet.size > 0) {
+          for (const m of ctx.withDbRead((db) => db.listUserMarks(), [])) {
+            if (!m || !pageKeySet.has(m.workKey)) continue;
+            const view = extractGalleryMarkView(m);
+            if (isEffectiveGalleryMark(view)) pageMarks[m.workKey] = view;
+          }
+        }
+        sendJson(req, res, 200, {
+          ok: true,
+          mode: listing.mode,
+          archiveBundle: Boolean(listing.archiveBundle),
+          collectionId: col.id,
+          workKey: col.workKey,
+          title: mergedMeta.title,
+          relPath: col.relPath,
+          totalPages: listing.totalPages,
+          pageCount: listing.pageCount,
+          officialPageCount: mergedMeta.officialPageCount || 0,
+          coverPageIndex: listing.coverPageIndex,
+          hasMaturePages: includeMature ? Boolean(listing.hasMaturePages) : false,
+          subFolders: listing.subFolders || [],
+          pages: listing.pages || [],
+          nestedArchives: listing.nestedArchives || [],
+          marks: pageMarks,
+          cacheHit: Boolean(listing.cacheHit),
+          diskOnline: true,
           vaultUnlocked: includeMature
         }, hasValidToken);
       } catch (err) {
         sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidToken);
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/gallery/artist-detail') {
+      try {
+        const idParam = String(urlObj.searchParams.get('id') || urlObj.searchParams.get('collectionId') || '').trim();
+        const workKeyParam = String(urlObj.searchParams.get('workKey') || '').trim();
+        if (!idParam && !workKeyParam) {
+          sendJson(req, res, 400, { ok: false, error: '缺少画集标识 id 或 workKey' }, hasValidToken);
+          return;
+        }
+        const { index, lookup } = await ctx.ensureGalleryIndex({ refresh: false });
+        const rawCol = findArtistCollection(lookup, idParam, workKeyParam);
+        if (!rawCol) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定画集' }, hasValidToken);
+          return;
+        }
+        const includeMature = reqVaultUnlocked && ctx.vaultSessions.isUnlocked(reqVaultToken);
+        if (isArtistCollectionAllMature(rawCol, lookup) && !includeMature) {
+          sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
+          return;
+        }
+
+        let safeCol = rawCol;
+        if (!includeMature) {
+          const { galleryView } = filterGalleryIndexForLockedView({
+            ...index,
+            artistCollections: [rawCol]
+          });
+          safeCol = (galleryView.artistCollections && galleryView.artistCollections[0]) || null;
+          if (!safeCol) {
+            sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
+            return;
+          }
+        }
+
+        const curCfg = ctx.readConfigStrict();
+        const { storage, entries: metaEntries, warning: metaWarning } = loadGalleryMetaSafe(curCfg);
+        const metaEntry = lookupGalleryMetaEntry(metaEntries, safeCol);
+        const merged = mergeGalleryExternalMetadata(safeCol, metaEntry);
+        const m = merged.metadata;
+        const { pages: _omitPages, ...mergedNoPages } = merged;
+        const detailCollection = {
+          ...mergedNoPages,
+          category: m.category || 'other',
+          categoryLabel: m.categoryLabel || GALLERY_CATEGORY_LABELS.other,
+          originalTitle: m.originalTitle,
+          aliases: m.aliases,
+          relatedWork: m.relatedWork,
+          studio: m.studio,
+          creators: m.creators,
+          publisher: m.publisher,
+          isbn: m.isbn,
+          languages: m.languages,
+          genres: m.genres,
+          styles: m.styles,
+          officialPageCount: m.officialPageCount,
+          description: m.description,
+          source: m.source,
+          sourceId: m.sourceId,
+          sourceUrl: m.sourceUrl,
+          manualLocked: m.manualLocked,
+          updatedAtMs: m.updatedAtMs
+        };
+
+        const mounts = ctx.getGalleryMountMap({ refresh: false });
+        const diskOnline = !(mounts instanceof Map) || mounts.has(rawCol.diskUid);
+        const colAllMature = isArtistCollectionAllMature(rawCol, lookup);
+        let hasCoverCache = false;
+        if (!colAllMature && storage?.coversDir) {
+          const coverKeys = [metaEntry?.coverFile, rawCol.id, rawCol.workKey].filter(Boolean);
+          for (const ck of coverKeys) {
+            if (readGalleryCoverFile(storage.coversDir, ck, { includeBuffer: false })) {
+              hasCoverCache = true;
+              break;
+            }
+          }
+        }
+        const mark = ctx.withDbRead((db) => {
+          const raw = rawCol.workKey ? db.getUserMark(rawCol.workKey) : null;
+          if (!raw) return null;
+          const view = extractGalleryMarkView(raw);
+          return isEffectiveGalleryMark(view) ? view : null;
+        }, null);
+
+        sendJson(req, res, 200, {
+          ok: true,
+          collection: detailCollection,
+          metadata: m,
+          hasMetadata: merged.hasMetadata,
+          hasCoverCache,
+          diskOnline,
+          mark,
+          vaultUnlocked: includeMature,
+          ...(metaWarning ? { metaWarning } : {})
+        }, hasValidToken);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidToken);
+      }
+      return;
+    }
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/gallery/artist-cover') {
+      try {
+        const idParam = String(urlObj.searchParams.get('id') || urlObj.searchParams.get('collectionId') || '').trim();
+        const workKeyParam = String(urlObj.searchParams.get('workKey') || '').trim();
+        if (!idParam && !workKeyParam) {
+          sendJson(req, res, 400, { ok: false, error: '缺少画集标识 id 或 workKey' }, hasValidMediaToken);
+          return;
+        }
+        const { index, lookup } = await ctx.ensureGalleryIndex({ refresh: false });
+        const col = findArtistCollection(lookup, idParam, workKeyParam);
+        if (!col) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定画集' }, hasValidMediaToken);
+          return;
+        }
+        const colAllMature = isArtistCollectionAllMature(col, lookup);
+        if (colAllMature && !reqVaultUnlocked) {
+          sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidMediaToken);
+          return;
+        }
+
+        const sendCoverFile = (coverInfo, { noStore = false } = {}) => {
+          const etag = noStore ? '' : `"gac-${coverInfo.fileName || 'raw'}-${coverInfo.sizeBytes}-${coverInfo.mtimeMs || 0}"`;
+          const headers = {
+            'Content-Type': coverInfo.mime || 'image/jpeg',
+            'Content-Length': coverInfo.sizeBytes,
+            'Cache-Control': noStore ? 'private, no-store' : 'private, max-age=86400',
+            'Cross-Origin-Resource-Policy': 'same-origin',
+            'X-Content-Type-Options': 'nosniff',
+            ...(etag ? { ETag: etag } : {})
+          };
+          setMediaCorsHeaders(req, res, hasValidMediaToken);
+          if (etag && String(req.headers['if-none-match'] || '').trim() === etag) {
+            res.writeHead(304, headers);
+            res.end();
+            return;
+          }
+          res.writeHead(200, headers);
+          if (req.method === 'HEAD') { res.end(); return; }
+          pipeFileStreamSafely(req, res, fs.createReadStream(coverInfo.filePath));
+        };
+
+        const sendCoverBuf = (buf, mime, { noStore = false, maxAge = 600 } = {}) => {
+          setMediaCorsHeaders(req, res, hasValidMediaToken);
+          res.writeHead(200, {
+            'Content-Type': mime || 'image/jpeg',
+            'Content-Length': buf.length,
+            'Cache-Control': noStore ? 'private, no-store' : `private, max-age=${maxAge}`,
+            'Cross-Origin-Resource-Policy': 'same-origin',
+            'X-Content-Type-Options': 'nosniff'
+          });
+          if (req.method === 'HEAD') { res.end(); return; }
+          res.end(buf);
+        };
+
+        // 纯限制级画集（仅已解锁态可达）：严禁写盘封面缓存，统一内存/直出且 private, no-store
+        if (colAllMature) {
+          if (col.mode === 'archive-bundle' || col.archiveBundle) {
+            sendJson(req, res, 404, { ok: false, archiveBundle: true, error: '该画集为内嵌归档包，暂无封面图' }, hasValidMediaToken);
+            return;
+          }
+          if (col.mode === 'folder' || col.kind === 'dir') {
+            const firstAsset = (index.assets || []).find((a) => a && a.artistCollectionId === col.id);
+            if (!firstAsset) {
+              sendJson(req, res, 404, { ok: false, error: '未找到画集封面图片' }, hasValidMediaToken);
+              return;
+            }
+            const { realPath } = await ctx.resolveGalleryRealFile(firstAsset.diskUid, firstAsset.relPath);
+            const st = await fs.promises.stat(realPath);
+            const ext = String(firstAsset.ext || path.extname(realPath)).toLowerCase();
+            sendCoverFile({ filePath: realPath, sizeBytes: st.size, mtimeMs: Math.round(st.mtimeMs || 0), mime: GALLERY_MIME_MAP[ext] || 'image/jpeg' }, { noStore: true });
+            return;
+          }
+          const { realPath } = await ctx.resolveGalleryRealFile(col.diskUid, col.relPath);
+          const pageData = await readZipPageBuffer(realPath, 0, { maxUncompressedBytes: ctx.zipMaxPageBytes });
+          sendCoverBuf(pageData.buffer, pageData.mime || 'image/jpeg', { noStore: true });
+          return;
+        }
+
+        // 1) 优先命中预热/受管封面缓存（外置目录或本机 data/gallery-covers/，拔盘离线仍可亮图）
+        const curCfg = ctx.readConfigStrict();
+        const { storage, entries: metaEntries } = loadGalleryMetaSafe(curCfg);
+        const metaEntry = lookupGalleryMetaEntry(metaEntries, col);
+        if (storage?.coversDir) {
+          const coverKeys = [metaEntry?.coverFile, col.id, col.workKey].filter(Boolean);
+          for (const ck of coverKeys) {
+            const cached = readGalleryCoverFile(storage.coversDir, ck, { includeBuffer: false });
+            if (cached) {
+              sendCoverFile(cached);
+              return;
+            }
+          }
+        }
+
+        // 2) 缓存缺失时：archive-bundle 返回 404 不抛错；其余在源盘在线时按需抽图落盘
+        if (col.mode === 'archive-bundle' || col.archiveBundle) {
+          sendJson(req, res, 404, { ok: false, archiveBundle: true, error: '该画集为内嵌归档包，暂无封面图' }, hasValidMediaToken);
+          return;
+        }
+        if (col.mode === 'folder' || col.kind === 'dir') {
+          const pubAsset = lookup.assetById.get(col.publicCoverAssetId || col.coverAssetId || '')
+            || (index.assets || []).find((a) => a && a.artistCollectionId === col.id && !a.mature);
+          if (!pubAsset || pubAsset.mature) {
+            sendJson(req, res, 404, { ok: false, error: '未找到可用的公开画集封面' }, hasValidMediaToken);
+            return;
+          }
+          const { realPath } = await ctx.resolveGalleryRealFile(pubAsset.diskUid, pubAsset.relPath);
+          const st = await fs.promises.stat(realPath);
+          const ext = String(pubAsset.ext || path.extname(realPath)).toLowerCase();
+          sendCoverFile({ filePath: realPath, fileName: pubAsset.id, sizeBytes: st.size, mtimeMs: Math.round(st.mtimeMs || 0), mime: GALLERY_MIME_MAP[ext] || 'image/jpeg' });
+          return;
+        }
+
+        let realPath = '';
+        try {
+          ({ realPath } = await ctx.resolveGalleryRealFile(col.diskUid, col.relPath));
+        } catch (resolveErr) {
+          const sc = resolveErr?.statusCode === 403 ? 403 : 404;
+          sendJson(req, res, sc, { ok: false, offline: sc === 404, error: sc === 403 ? resolveErr.message : '画集封面尚未缓存且源硬盘未连接' }, hasValidMediaToken);
+          return;
+        }
+
+        const pubCoverIdx = (Number.isInteger(col.publicCoverPageIndex) && col.publicCoverPageIndex >= 0)
+          ? col.publicCoverPageIndex
+          : (col.hasMaturePages ? null : (Number.isInteger(col.coverPageIndex) && col.coverPageIndex >= 0 ? col.coverPageIndex : null));
+        const inFlightKey = `${storage.coversDir}|${col.id}`;
+        let job = ctx.galleryCoverInFlight.get(inFlightKey);
+        if (!job) {
+          job = extractArtistCollectionCoverToFile(realPath, storage.coversDir, col.id, {
+            pageIndex: pubCoverIdx,
+            unlocked: false,
+            maxWidth: 480,
+            maxHeight: 960,
+            quality: 82,
+            portalRoot: ctx.portalRoot,
+            primaryPortalDir: findPrimaryPortalDir(ctx.portalRoot) || ''
+          }).finally(() => {
+            if (ctx.galleryCoverInFlight.get(inFlightKey) === job) ctx.galleryCoverInFlight.delete(inFlightKey);
+          });
+          ctx.galleryCoverInFlight.set(inFlightKey, job);
+        }
+        const extracted = await job;
+        if (extracted?.ok && extracted.fileName) {
+          const saved = readGalleryCoverFile(storage.coversDir, extracted.fileName, { includeBuffer: false });
+          if (saved) {
+            sendCoverFile(saved);
+            return;
+          }
+        }
+        if (extracted?.reason === 'locked') {
+          sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，暂无公开封面' }, hasValidMediaToken);
+          return;
+        }
+        if (extracted?.reason === 'archive-bundle') {
+          sendJson(req, res, 404, { ok: false, archiveBundle: true, error: '该画集为内嵌归档包，暂无封面图' }, hasValidMediaToken);
+          return;
+        }
+        // 无可用缩图工具时优雅内存回源首张公开页（不写盘）
+        const listing = await getArtistCollectionPagesCached(col, realPath, false);
+        const firstPub = listing.pages?.[0];
+        if (!firstPub) {
+          sendJson(req, res, 404, { ok: false, error: extracted?.error || '画集暂无可用封面图' }, hasValidMediaToken);
+          return;
+        }
+        const rawPage = await readZipPageBuffer(realPath, firstPub.pageIndex, { maxUncompressedBytes: ctx.zipMaxPageBytes });
+        sendCoverBuf(rawPage.buffer, rawPage.mime || firstPub.mime || 'image/jpeg', { maxAge: 600 });
+      } catch (err) {
+        if (!res.headersSent) {
+          sendJson(req, res, err.statusCode || 500, { ok: false, error: err.message }, hasValidMediaToken);
+        }
       }
       return;
     }
@@ -7573,36 +8216,53 @@ export function createServer(options = {}) {
           return;
         }
 
-        // 路径 A：画师 ZIP 画集单页流式读取 / 缩略图
+        // 路径 A：画师 ZIP 画集单页流式读取 / 缩略图（兼容 Schema 2.4.0 按需解析中央目录）
         if (collectionId) {
           const col = lookup.collectionById.get(collectionId);
           if (!col || col.mode !== 'streamable-zip') {
-            sendJson(req, res, 404, { ok: false, error: '未找到可流式浏览的画师画集' }, hasValidToken);
+            sendJson(req, res, 404, { ok: false, error: '未找到可流式浏览的画师画集' }, hasValidMediaToken);
+            return;
+          }
+          const colAllMature = isArtistCollectionAllMature(col, lookup);
+          if (colAllMature && !reqVaultUnlocked) {
+            sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidMediaToken);
             return;
           }
           const pageIndex = Number(pageParam);
-          if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= col.pageCount) {
-            if (col.mature && !reqVaultUnlocked) {
-              sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
-              return;
-            }
-            sendJson(req, res, 400, { ok: false, error: '画集页码越界' }, hasValidToken);
-            return;
-          }
-          const pageMeta = col.pages[pageIndex];
-          const isPageMature = Boolean(col.mature) || Boolean(pageMeta?.mature) || /福利向|mature|nsfw/i.test(String(pageMeta?.entryName || pageMeta?.folder || ''));
-          if (isPageMature && !reqVaultUnlocked) {
-            sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidToken);
+          if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= Number(col.pageCount || 0)) {
+            sendJson(req, res, 400, { ok: false, error: '画集页码越界' }, hasValidMediaToken);
             return;
           }
           const { realPath } = await ctx.resolveGalleryRealFile(col.diskUid, col.relPath);
+          let pageMeta = Array.isArray(col.pages) && col.pages.length > 0 ? col.pages[pageIndex] : null;
+          if (!pageMeta) {
+            const listing = await getArtistCollectionPagesCached(col, realPath, reqVaultUnlocked);
+            if (listing.archiveBundle || listing.mode === 'archive-bundle') {
+              sendJson(req, res, 404, { ok: false, error: '该画集为内嵌归档包，不支持单页直出' }, hasValidMediaToken);
+              return;
+            }
+            pageMeta = listing.pages.find((p) => p.pageIndex === pageIndex) || null;
+            if (!pageMeta) {
+              if (!reqVaultUnlocked && (listing.locked || col.hasMaturePages || pageIndex < Number(col.pageCount || 0))) {
+                sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidMediaToken);
+                return;
+              }
+              sendJson(req, res, 400, { ok: false, error: '画集页码越界' }, hasValidMediaToken);
+              return;
+            }
+          }
+          const isPageMature = colAllMature || Boolean(pageMeta?.mature) || isMatureGalleryPath(pageMeta?.entryName || pageMeta?.folder || '');
+          if (isPageMature && !reqVaultUnlocked) {
+            sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，请先输入密码解锁' }, hasValidMediaToken);
+            return;
+          }
           const ext = path.extname(pageMeta?.entryName || '.jpg').toLowerCase();
           const mime = GALLERY_MIME_MAP[ext] || IMAGE_MIME_MAP[ext] || 'image/jpeg';
 
           // 限制级画集页面严禁写盘缩略图，仅内存读取并以 private, no-store 响应
           if (isPageMature) {
-            const pageData = await readZipPageBuffer(realPath, pageIndex, { maxPageBytes: ctx.zipMaxPageBytes });
-            sendBuffer(pageData.buffer, pageData.mimeType || mime, 0, { noStore: true });
+            const pageData = await readZipPageBuffer(realPath, pageIndex, { maxUncompressedBytes: ctx.zipMaxPageBytes });
+            sendBuffer(pageData.buffer, pageData.mime || pageData.mimeType || mime, 0, { noStore: true });
             return;
           }
 
@@ -7613,9 +8273,9 @@ export function createServer(options = {}) {
               await sendFile(thumbPath, 'image/jpeg', 86400);
               return;
             }
-            const pageData = await readZipPageBuffer(realPath, pageIndex, { maxPageBytes: ctx.zipMaxPageBytes });
+            const pageData = await readZipPageBuffer(realPath, pageIndex, { maxUncompressedBytes: ctx.zipMaxPageBytes });
             if (pageData.buffer.length <= 180 * 1024 && GALLERY_BROWSER_DIRECT_EXTS.has(ext)) {
-              sendBuffer(pageData.buffer, pageData.mimeType || mime, 3600);
+              sendBuffer(pageData.buffer, pageData.mime || pageData.mimeType || mime, 3600);
               return;
             }
             const okThumb = await ctx.galleryThumbDaemon.generateThumbFromBuffer({
@@ -7631,12 +8291,12 @@ export function createServer(options = {}) {
               await sendFile(thumbPath, 'image/jpeg', 86400);
               return;
             }
-            sendBuffer(pageData.buffer, pageData.mimeType || mime, 600);
+            sendBuffer(pageData.buffer, pageData.mime || pageData.mimeType || mime, 600);
             return;
           }
 
-          const pageData = await readZipPageBuffer(realPath, pageIndex, { maxPageBytes: ctx.zipMaxPageBytes });
-          sendBuffer(pageData.buffer, pageData.mimeType || mime, 600);
+          const pageData = await readZipPageBuffer(realPath, pageIndex, { maxUncompressedBytes: ctx.zipMaxPageBytes });
+          sendBuffer(pageData.buffer, pageData.mime || pageData.mimeType || mime, 600);
           return;
         }
 
@@ -7944,6 +8604,129 @@ export function createServer(options = {}) {
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/api/gallery/artist-metadata') {
+      try {
+        const body = await readJsonBody(req, 64 * 1024);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          sendJson(req, res, 400, { ok: false, error: '请求体必须为 JSON 对象' }, hasValidToken);
+          return;
+        }
+        const idParam = typeof body.id === 'string' ? body.id.trim() : (typeof body.collectionId === 'string' ? body.collectionId.trim() : '');
+        const workKeyParam = typeof body.workKey === 'string' ? body.workKey.trim() : '';
+        if (!idParam && !workKeyParam) {
+          sendJson(req, res, 400, { ok: false, error: '缺少画集标识 id 或 workKey' }, hasValidToken);
+          return;
+        }
+        const { lookup } = await ctx.ensureGalleryIndex({ refresh: false });
+        const col = findArtistCollection(lookup, idParam, workKeyParam);
+        if (!col || !isGalleryAssetWorkKey(col.workKey)) {
+          sendJson(req, res, 404, { ok: false, error: '未找到指定画集' }, hasValidToken);
+          return;
+        }
+        const curCfg = ctx.readConfigStrict();
+        if (workbenchPathFilter(curCfg)(col.diskUid, col.relPath)) {
+          sendJson(req, res, 403, { ok: false, error: '目标画集受隐私或私密区规则保护，禁止写入外部元数据' }, hasValidToken);
+          return;
+        }
+        if (isArtistCollectionAllMature(col, lookup) && !reqVaultUnlocked) {
+          sendJson(req, res, 403, { ok: false, locked: true, error: '限制级画集已锁定，禁止编辑元数据' }, hasValidToken);
+          return;
+        }
+
+        const reset = Boolean(body.reset);
+        const expectedRevision = typeof body.expectedRevision === 'string' ? body.expectedRevision : undefined;
+        const patch = {
+          manualLocked: body.manualLocked !== undefined ? Boolean(body.manualLocked) : true
+        };
+        const hasOwn = (k) => Object.prototype.hasOwnProperty.call(body, k);
+        const parseList = (raw) => (Array.isArray(raw)
+          ? raw.map((v) => String(v ?? '').trim()).filter(Boolean)
+          : String(raw ?? '').split(/[,，、;；\r\n]+/).map((s) => s.trim()).filter(Boolean));
+
+        for (const key of ['title', 'originalTitle', 'relatedWork', 'studio', 'publisher', 'isbn', 'description', 'source', 'sourceId', 'sourceUrl']) {
+          if (hasOwn(key)) patch[key] = String(body[key] ?? '');
+        }
+        if (hasOwn('category')) {
+          const nextCat = String(body.category ?? '').trim().toLowerCase() || 'other';
+          patch.category = nextCat;
+          if (!hasOwn('categoryLabel') || !String(body.categoryLabel ?? '').trim()) {
+            patch.categoryLabel = GALLERY_CATEGORY_LABELS[nextCat] || GALLERY_CATEGORY_LABELS.other;
+          }
+        }
+        if (hasOwn('categoryLabel') && String(body.categoryLabel ?? '').trim()) {
+          patch.categoryLabel = String(body.categoryLabel).trim();
+        }
+        for (const key of ['aliases', 'creators', 'languages', 'genres', 'styles']) {
+          if (hasOwn(key)) patch[key] = parseList(body[key]);
+        }
+        if (hasOwn('year')) {
+          const n = (body.year === null || body.year === '') ? 0 : Number(body.year);
+          if (!Number.isFinite(n) || n < 0) {
+            sendJson(req, res, 400, { ok: false, error: '出版年份参数格式非法' }, hasValidToken);
+            return;
+          }
+          patch.year = Math.round(n);
+        }
+        if (hasOwn('officialPageCount')) {
+          const n = (body.officialPageCount === null || body.officialPageCount === '') ? 0 : Number(body.officialPageCount);
+          if (!Number.isFinite(n) || n < 0) {
+            sendJson(req, res, 400, { ok: false, error: '官方页数参数格式非法' }, hasValidToken);
+            return;
+          }
+          patch.officialPageCount = Math.round(n);
+        }
+
+        const storage = resolveGalleryMetaStoragePaths(ctx.portalRoot, curCfg);
+        const result = updateGalleryMetadataEntry(storage, col.workKey, patch, {
+          manual: true,
+          reset,
+          expectedRevision
+        });
+        const merged = mergeGalleryExternalMetadata(col, result.entry);
+        const m = merged.metadata;
+        const { pages: _dropPages, ...mergedNoPages } = merged;
+        const updatedCollection = {
+          ...mergedNoPages,
+          category: m.category || 'other',
+          categoryLabel: m.categoryLabel || GALLERY_CATEGORY_LABELS.other,
+          originalTitle: m.originalTitle,
+          aliases: m.aliases,
+          relatedWork: m.relatedWork,
+          studio: m.studio,
+          creators: m.creators,
+          publisher: m.publisher,
+          isbn: m.isbn,
+          languages: m.languages,
+          genres: m.genres,
+          styles: m.styles,
+          officialPageCount: m.officialPageCount,
+          description: m.description,
+          source: m.source,
+          sourceId: m.sourceId,
+          sourceUrl: m.sourceUrl,
+          manualLocked: m.manualLocked,
+          updatedAtMs: m.updatedAtMs
+        };
+
+        ctx.scheduleDebouncedPrimarySync();
+        sendJson(req, res, 200, {
+          ok: true,
+          id: col.id,
+          workKey: col.workKey,
+          reset,
+          updated: Boolean(result.updated),
+          revision: result.revision,
+          updatedAtMs: result.updatedAtMs,
+          entry: result.entry,
+          collection: updatedCollection,
+          summary: projectArtistCollectionSummary(col, result.entry)
+        }, hasValidToken);
+      } catch (err) {
+        sendJson(req, res, err.statusCode || 400, { ok: false, error: err.message }, hasValidToken);
+      }
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/gallery/mark') {
       try {
         const body = await readJsonBody(req, 64 * 1024);
@@ -7953,11 +8736,12 @@ export function createServer(options = {}) {
           return;
         }
         const { lookup } = await ctx.ensureGalleryIndex({ refresh: false });
-        if (!reqVaultUnlocked && lookup.matureWorkKeys?.has(workKey)) {
+        const auth = resolveGalleryMarkAuth(lookup, workKey, reqVaultUnlocked);
+        if (auth.exists && auth.mature && !reqVaultUnlocked) {
           sendJson(req, res, 403, { ok: false, locked: true, error: '分级私密区未解锁，无法访问该作品标注' }, hasValidToken);
           return;
         }
-        if (!lookup.visibleWorkKeys.has(workKey)) {
+        if (!auth.exists) {
           sendJson(req, res, 403, { ok: false, error: '当前画廊目录无此图片资产' }, hasValidToken);
           return;
         }
@@ -8007,7 +8791,8 @@ export function createServer(options = {}) {
                   wk = lookup.workKeyByRelKey.get(normKey.toLowerCase()) || '';
                 }
               }
-              if (!wk || !isGalleryAssetWorkKey(wk) || !lookup.visibleWorkKeys.has(wk) || (!reqVaultUnlocked && lookup.matureWorkKeys?.has(wk))) {
+              const auth = resolveGalleryMarkAuth(lookup, wk, reqVaultUnlocked);
+              if (!auth.exists || !auth.allowed) {
                 skipped++;
                 continue;
               }
@@ -8037,7 +8822,8 @@ export function createServer(options = {}) {
           await ctx.withDbWrite((db) => {
             for (const it of items) {
               const wk = typeof it === 'string' ? it.trim() : String(it?.workKey || '').trim();
-              if (!wk || !isGalleryAssetWorkKey(wk) || !lookup.visibleWorkKeys.has(wk) || (!reqVaultUnlocked && lookup.matureWorkKeys?.has(wk))) {
+              const auth = resolveGalleryMarkAuth(lookup, wk, reqVaultUnlocked);
+              if (!auth.exists || !auth.allowed) {
                 skipped++;
                 continue;
               }

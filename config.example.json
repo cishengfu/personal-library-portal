@@ -113,6 +113,12 @@
       "_临时缓存"
     ]
   },
+  "gallery": {
+    "metadataRelDir": "6.画廊/画廊元数据",
+    "auxFolderNames": [
+      "画廊元数据"
+    ]
+  },
   "manga": {
     "pinnedNames": [],
     "introMaxChars": 0

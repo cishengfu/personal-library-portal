@@ -1767,6 +1767,57 @@
       text-overflow: ellipsis;
       max-width: 100%;
     }
+    .item-gal-meta-line {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--ink-2);
+      line-height: 1.45;
+    }
+    .item-gal-meta-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+    }
+    .item-gal-intro-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-2);
+      color: var(--ink-2);
+      font-family: inherit;
+      font-size: 11.5px;
+      cursor: pointer;
+      transition: border-color .15s ease, color .15s ease, background-color .15s ease;
+    }
+    .item-gal-intro-btn:hover { border-color: var(--accent-border); color: var(--ink-1); background: var(--bg-hover); }
+    .item-gal-intro-btn[aria-expanded="true"] { border-color: var(--accent-border); color: var(--accent); background: var(--accent-soft); }
+    .item-gal-intro-box {
+      margin-top: 7px;
+      padding: 9px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: color-mix(in oklab, var(--bg-3) 72%, var(--bg-2));
+      color: var(--ink-2);
+      font-size: 12.5px;
+      line-height: 1.65;
+      white-space: pre-line;
+      word-break: break-word;
+    }
+    .item-gal-intro-box[hidden] { display: none; }
 
     .item-actions {
       display: flex;
@@ -3633,39 +3684,99 @@
       display:flex; align-items:center; gap:8px;
     }
     .gal-artist-grid {
-      display:grid; grid-template-columns:repeat(auto-fill, minmax(290px, 1fr));
+      display:grid; grid-template-columns:repeat(auto-fill, minmax(212px, 1fr));
       gap:14px; margin-bottom:20px;
     }
+    .gal-artist-grid.density-compact { grid-template-columns:repeat(auto-fill, minmax(168px, 1fr)); gap:10px; }
+    .gal-artist-grid.density-standard { grid-template-columns:repeat(auto-fill, minmax(212px, 1fr)); gap:14px; }
+    .gal-artist-grid.density-large { grid-template-columns:repeat(auto-fill, minmax(268px, 1fr)); gap:16px; }
     .gal-artist-card {
       display:flex; flex-direction:column; border-radius:var(--radius-md); overflow:hidden;
-      background:var(--bg-2); border:1px solid var(--border-strong); box-shadow:var(--shadow-sm);
-      transition:transform .16s ease, box-shadow .16s ease, border-color .16s ease;
+      background:var(--bg-2); border:1px solid var(--border-strong);
+      box-shadow:inset 0 1px 0 color-mix(in oklab, #fff 8%, transparent), var(--shadow-sm);
+      transition:transform .18s ease, box-shadow .18s ease, border-color .18s ease;
     }
     .gal-artist-card:hover { transform:translateY(-2px); box-shadow:var(--shadow-md); border-color:var(--accent-border); }
     .gal-artist-cover {
-      position:relative; aspect-ratio:16 / 10; background:var(--bg-3); overflow:hidden;
+      position:relative; aspect-ratio:3 / 4; background:var(--bg-3); overflow:hidden;
       display:flex; align-items:center; justify-content:center; cursor:pointer;
+      border-bottom:1px solid var(--border);
     }
-    .gal-artist-cover img { width:100%; height:100%; object-fit:cover; display:block; transition:transform .28s ease; }
-    .gal-artist-card:hover .gal-artist-cover img { transform:scale(1.03); }
+    .gal-artist-cover img {
+      position:relative; z-index:1; width:100%; height:100%; object-fit:cover; object-position:center top;
+      display:block; transition:transform .26s ease, opacity .18s ease;
+    }
+    .gal-artist-card:hover .gal-artist-cover img { transform:scale(1.025); }
+    .gal-artist-cover.is-fallback img { display:none; }
     .gal-artist-cover-placeholder {
-      width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center;
-      gap:6px; padding:16px; text-align:center; color:var(--ink-2);
-      background:linear-gradient(135deg, var(--bg-3), color-mix(in oklab, var(--accent) 12%, var(--bg-2)));
+      position:absolute; inset:0; z-index:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+      gap:8px; padding:18px 14px; text-align:center; color:var(--ink-2);
+      background:linear-gradient(155deg, var(--bg-3), color-mix(in oklab, var(--accent) 10%, var(--bg-2)));
     }
-    .gal-artist-cover-placeholder strong { font-family:var(--font-serif); font-size:16px; color:var(--ink-1); }
+    .gal-artist-cover-placeholder::before {
+      content:""; position:absolute; inset:10px; border-radius:calc(var(--radius-sm) - 1px);
+      border:1px solid color-mix(in oklab, var(--border-strong) 75%, transparent); pointer-events:none;
+    }
+    .gal-artist-placeholder-kind {
+      font-size:11px; font-weight:600; letter-spacing:.04em; padding:2px 8px; border-radius:999px;
+      background:color-mix(in oklab, var(--bg-2) 86%, var(--accent) 14%);
+      border:1px solid var(--border-strong); color:var(--ink-2);
+    }
+    .gal-artist-cover-placeholder strong {
+      font-family:var(--font-serif); font-size:15px; color:var(--ink-1); line-height:1.4;
+      display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden;
+      max-width:100%; word-break:break-word;
+    }
+    .gal-artist-cover-placeholder span { font-size:11.5px; color:var(--ink-3); line-height:1.4; max-width:100%; }
     .gal-artist-badge {
-      position:absolute; top:8px; left:8px; padding:3px 8px; border-radius:999px;
-      background:rgba(20,16,13,0.78); color:#F7F2E9; font-size:11.5px; backdrop-filter:blur(4px);
+      position:absolute; top:8px; left:8px; z-index:2; max-width:calc(100% - 54px);
+      padding:2px 8px; border-radius:999px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+      background:rgba(20,16,13,0.76); color:#F7F2E9; font-size:11px; font-weight:500;
+      border:1px solid rgba(255,255,255,0.12);
     }
+    .gal-artist-badge.is-pending { background:rgba(36,31,27,0.72); color:#E4DCD0; }
     .gal-artist-size-badge {
-      position:absolute; bottom:8px; right:8px; padding:2px 7px; border-radius:4px;
+      position:absolute; bottom:8px; right:8px; z-index:2; padding:2px 7px; border-radius:4px;
       background:rgba(20,16,13,0.76); color:#F7F2E9; font-size:11px;
+      border:1px solid rgba(255,255,255,0.10);
     }
-    .gal-artist-body { padding:12px 14px; display:flex; flex-direction:column; gap:8px; flex:1; }
-    .gal-artist-title { font-family:var(--font-serif); font-size:15.5px; font-weight:700; color:var(--ink-1); line-height:1.35; }
-    .gal-artist-meta { font-size:12px; color:var(--ink-3); display:flex; flex-wrap:wrap; gap:8px; }
-    .gal-artist-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:auto; padding-top:4px; }
+    .gal-artist-heart-btn {
+      position:absolute; top:7px; right:7px; z-index:3; width:28px; height:28px; border-radius:999px;
+      border:1px solid rgba(255,255,255,0.18); background:rgba(20,16,13,0.62); color:#F7F2E9;
+      display:inline-flex; align-items:center; justify-content:center; font-size:14px; line-height:1;
+      cursor:pointer; transition:transform .16s ease, background-color .16s ease, color .16s ease, border-color .16s ease;
+    }
+    .gal-artist-heart-btn:hover { transform:scale(1.06); background:rgba(20,16,13,0.82); }
+    .gal-artist-heart-btn.is-loved { background:rgba(184,54,68,0.92); border-color:rgba(255,215,218,0.45); color:#fff; }
+    .gal-artist-body { padding:10px 12px 11px; display:flex; flex-direction:column; gap:6px; flex:1; min-width:0; }
+    .gal-artist-title {
+      font-family:var(--font-serif); font-size:14.5px; font-weight:700; color:var(--ink-1); line-height:1.38;
+      display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+      cursor:pointer; transition:color .15s ease;
+    }
+    .gal-artist-title:hover { color:var(--accent); }
+    .gal-artist-meta {
+      font-size:12px; color:var(--ink-3); display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px;
+      min-width:0;
+    }
+    .gal-artist-meta-author {
+      color:var(--ink-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%;
+    }
+    .gal-artist-pending-pill {
+      display:inline-flex; align-items:center; padding:0 6px; height:18px; border-radius:999px;
+      font-size:11px; color:var(--ink-3); background:var(--bg-3); border:1px dashed var(--border-strong);
+    }
+    .gal-artist-desc-preview {
+      font-size:11.5px; color:var(--ink-3); line-height:1.45;
+      display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+    }
+    .gal-artist-grid.density-compact .gal-artist-desc-preview { display:none; }
+    .gal-artist-grid.density-compact .gal-artist-body { padding:8px 9px 9px; gap:5px; }
+    .gal-artist-grid.density-compact .gal-artist-title { font-size:13.5px; }
+    .gal-artist-actions { display:flex; flex-wrap:wrap; gap:5px; margin-top:auto; padding-top:4px; }
+    .gal-artist-actions .btn-mini { height:26px; padding:0 8px; font-size:11.5px; }
+    .gal-artist-facet-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+    .gal-artist-facet-row .gal-select { max-width:220px; }
 
     /* 多卷合集清单卡片（如村田莲尔 48 本 .7z） */
     .gal-bundle-panel {
@@ -3682,6 +3793,222 @@
       border:1px solid var(--border); font-size:12.5px;
     }
     .gal-bundle-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink-1); }
+
+    /* ================= V3.3 画集详情弹窗与翻阅顶栏简介条 ================= */
+    dialog.gal-artist-detail-dialog {
+      width:min(980px, calc(100vw - 24px));
+      max-height:calc(100vh - 28px);
+      padding:0;
+      border:1px solid var(--border-strong);
+      border-radius:var(--radius-lg);
+      background:var(--bg-2);
+      color:var(--ink-1);
+      box-shadow:inset 0 1px 0 color-mix(in oklab, #fff 8%, transparent), var(--shadow-md);
+      overflow:hidden;
+    }
+    dialog.gal-artist-detail-dialog[open] {
+      display:flex;
+      flex-direction:column;
+    }
+    dialog.gal-artist-detail-dialog::backdrop {
+      background:rgba(14, 11, 8, 0.58);
+      backdrop-filter:blur(3px);
+    }
+    .gal-art-dlg-body {
+      position:relative; flex:1 1 auto; min-height:0; overflow-y:auto;
+      overscroll-behavior:contain; background:var(--bg-2);
+    }
+    .gal-art-hero {
+      position:relative; border-bottom:1px solid var(--border);
+      background:linear-gradient(155deg, color-mix(in oklab, var(--accent) 7%, var(--bg-1)) 0%, var(--bg-2) 100%);
+    }
+    .gal-art-hero-inner {
+      display:grid; grid-template-columns:236px minmax(0, 1fr); gap:22px;
+      padding:20px 22px 18px; align-items:start;
+    }
+    .gal-art-left { display:flex; flex-direction:column; gap:10px; min-width:0; }
+    .gal-art-cover-box {
+      position:relative; width:100%; aspect-ratio:3 / 4; border-radius:var(--radius-md);
+      border:1px solid var(--border-strong); overflow:hidden; background:var(--bg-3);
+      box-shadow:inset 0 1px 0 color-mix(in oklab, #fff 10%, transparent), var(--shadow-md);
+      display:flex; align-items:center; justify-content:center;
+    }
+    .gal-art-cover-box img {
+      position:relative; z-index:1; width:100%; height:100%; object-fit:cover; object-position:center top; display:block;
+    }
+    .gal-art-cover-box.is-fallback img { display:none; }
+    .gal-art-cover-box .gal-artist-cover-placeholder { padding:20px 16px; }
+    .gal-art-cover-box .gal-artist-cover-placeholder strong { font-size:16px; -webkit-line-clamp:4; }
+    .gal-art-cover-badges {
+      position:absolute; top:8px; left:8px; right:8px; z-index:2;
+      display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px;
+      pointer-events:none;
+    }
+    .gal-art-src-pill {
+      padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600;
+      background:rgba(20,16,13,0.78); color:#F7F2E9; border:1px solid rgba(255,255,255,0.14);
+      max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+    }
+    .gal-art-src-pill.is-locked {
+      background:color-mix(in oklab, var(--ok) 22%, rgba(20,16,13,0.84));
+      border-color:color-mix(in oklab, var(--ok) 46%, rgba(255,255,255,0.2));
+      color:#E7F8EE;
+    }
+    .gal-art-actions { display:flex; flex-direction:column; gap:7px; }
+    .gal-art-actions .btn { width:100%; justify-content:center; }
+    .gal-art-actions-row { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:6px; }
+    .gal-art-bundle-note {
+      padding:9px 10px; border-radius:var(--radius-sm);
+      border:1px solid color-mix(in oklab, var(--warn) 38%, var(--border));
+      background:color-mix(in oklab, var(--warn) 9%, var(--bg-1));
+      font-size:12px; line-height:1.5; color:var(--ink-1);
+    }
+    .gal-art-right { display:flex; flex-direction:column; gap:11px; min-width:0; }
+    .gal-art-title {
+      margin:0; font-family:var(--font-serif); font-size:22px; font-weight:700;
+      line-height:1.28; color:var(--ink-1); word-break:break-word;
+    }
+    .gal-art-orig-title { font-size:13px; color:var(--ink-2); line-height:1.45; word-break:break-word; }
+    .gal-art-aliases { font-size:12px; color:var(--ink-3); line-height:1.45; word-break:break-word; }
+    .gal-art-pill-row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+    .gal-art-isbn-bar {
+      display:inline-flex; flex-wrap:wrap; align-items:center; gap:8px;
+      padding:5px 10px; border-radius:var(--radius-sm); align-self:flex-start;
+      border:1px solid var(--border-strong); background:var(--bg-1);
+    }
+    .gal-art-isbn-code {
+      font-family:var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+      font-size:12.5px; font-weight:600; color:var(--ink-1); letter-spacing:0.02em;
+    }
+    .gal-art-copy-btn {
+      height:24px; padding:0 9px; font-size:11.5px; border-radius:999px;
+      border:1px solid var(--border-strong); background:var(--bg-2); color:var(--ink-1);
+      cursor:pointer; transition:border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+    }
+    .gal-art-copy-btn:hover { border-color:var(--accent); color:var(--accent); }
+    .gal-art-copy-btn.is-copied {
+      border-color:color-mix(in oklab, var(--ok) 45%, var(--border));
+      background:color-mix(in oklab, var(--ok) 14%, var(--bg-1));
+      color:var(--ok);
+    }
+    .gal-art-main {
+      display:flex; flex-direction:column; gap:14px; padding:16px 22px 24px;
+    }
+    .gal-art-section {
+      padding:14px 16px; border-radius:var(--radius-md);
+      background:var(--bg-1); border:1px solid var(--border);
+    }
+    .gal-art-section-head {
+      display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px;
+    }
+    .gal-art-section-title {
+      margin:0; font-size:13px; font-weight:700; color:var(--ink-2); letter-spacing:0.02em;
+    }
+    .gal-art-kv-grid {
+      margin:0; display:grid; grid-template-columns:repeat(auto-fill, minmax(185px, 1fr)); gap:10px 14px;
+    }
+    .gal-art-kv-item { display:flex; flex-direction:column; gap:3px; min-width:0; }
+    .gal-art-kv-item dt { font-size:11.5px; color:var(--ink-3); font-weight:500; }
+    .gal-art-kv-item dd {
+      margin:0; font-size:13px; color:var(--ink-1); line-height:1.45; word-break:break-word;
+    }
+    .gal-art-filter-chips { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+    .gal-art-filter-chip {
+      display:inline-flex; align-items:center; gap:4px; height:26px; padding:0 10px;
+      border-radius:999px; font-size:12px; font-weight:500; cursor:pointer;
+      border:1px solid var(--border-strong); background:var(--bg-2); color:var(--ink-1);
+      transition:border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+    }
+    .gal-art-filter-chip:hover {
+      border-color:var(--accent); color:var(--accent);
+      background:color-mix(in oklab, var(--accent) 10%, var(--bg-1));
+    }
+    .gal-art-filter-chip .chip-k { font-size:11px; color:var(--ink-3); }
+    .gal-art-desc-text {
+      margin:0; font-size:13.5px; line-height:1.74; color:var(--ink-1);
+      white-space:pre-line; word-break:break-word;
+    }
+    .gal-art-empty-meta {
+      display:flex; flex-direction:column; align-items:flex-start; gap:10px;
+      padding:14px 16px; border-radius:var(--radius-md);
+      background:color-mix(in oklab, var(--bg-3) 65%, var(--bg-1));
+      border:1px dashed var(--border-strong); color:var(--ink-2); font-size:13px; line-height:1.6;
+    }
+    .gal-art-edit-form { display:flex; flex-direction:column; gap:12px; }
+    .gal-art-edit-grid {
+      display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px 14px;
+    }
+    .gal-art-field { display:flex; flex-direction:column; gap:5px; min-width:0; }
+    .gal-art-field.is-full { grid-column:1 / -1; }
+    .gal-art-field label { font-size:12px; font-weight:600; color:var(--ink-2); }
+    .gal-art-input, .gal-art-select, .gal-art-textarea {
+      width:100%; box-sizing:border-box; padding:7px 10px; border-radius:var(--radius-sm);
+      border:1px solid var(--border-strong); background:var(--bg-2); color:var(--ink-1);
+      font-family:inherit; font-size:13px; line-height:1.45;
+      transition:border-color 140ms ease, box-shadow 140ms ease;
+    }
+    .gal-art-textarea { resize:vertical; min-height:92px; }
+    .gal-art-input:focus, .gal-art-select:focus, .gal-art-textarea:focus {
+      outline:none; border-color:var(--accent);
+      box-shadow:0 0 0 2px color-mix(in oklab, var(--accent) 22%, transparent);
+    }
+    .gal-art-check-row {
+      display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--ink-2); cursor:pointer;
+    }
+    .gal-art-form-err {
+      padding:8px 11px; border-radius:var(--radius-sm); font-size:12.5px;
+      border:1px solid color-mix(in oklab, var(--danger, #c64040) 45%, var(--border));
+      background:color-mix(in oklab, var(--danger, #c64040) 10%, var(--bg-1));
+      color:var(--ink-1);
+    }
+    .gal-art-edit-foot {
+      display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px;
+      padding-top:6px; border-top:1px solid var(--border);
+    }
+    .gal-art-edit-foot-group { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+    .gal-art-brief-bar {
+      margin-bottom:14px; border-radius:var(--radius-md);
+      background:var(--bg-2); border:1px solid var(--border-strong);
+      box-shadow:inset 0 1px 0 color-mix(in oklab, #fff 7%, transparent);
+      overflow:hidden;
+    }
+    .gal-art-brief-top {
+      display:flex; align-items:center; justify-content:space-between; gap:10px;
+      padding:9px 13px; flex-wrap:wrap;
+    }
+    .gal-art-brief-summary {
+      display:flex; align-items:center; gap:8px; flex:1 1 280px; min-width:0; flex-wrap:wrap;
+    }
+    .gal-art-brief-snippet {
+      font-size:12.5px; color:var(--ink-2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+      flex:1 1 220px; min-width:0;
+    }
+    .gal-art-brief-controls { display:inline-flex; align-items:center; gap:6px; flex-shrink:0; flex-wrap:wrap; }
+    .gal-art-brief-collapse {
+      display:grid; grid-template-rows:0fr; transition:grid-template-rows 220ms ease;
+    }
+    .gal-art-brief-bar.is-open .gal-art-brief-collapse { grid-template-rows:1fr; }
+    .gal-art-brief-inner { overflow:hidden; }
+    .gal-art-brief-body {
+      padding:12px 14px 14px; border-top:1px solid var(--border);
+      background:var(--bg-1); display:flex; flex-direction:column; gap:10px;
+    }
+    .gal-art-reader-state {
+      display:flex; flex-direction:column; align-items:center; justify-content:center;
+      gap:10px; text-align:center; padding:34px 20px; margin-bottom:16px;
+      border-radius:var(--radius-md); background:var(--bg-2); border:1px solid var(--border-strong);
+    }
+    .gal-art-reader-state h4 { margin:0; font-family:var(--font-serif); font-size:17px; color:var(--ink-1); }
+    .gal-art-reader-state p { margin:0; max-width:520px; font-size:13px; line-height:1.6; color:var(--ink-2); }
+    .gal-art-reader-state-actions { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-top:4px; }
+    #galArtDlgHeadBadge { white-space:nowrap; flex-shrink:0; }
+    @media (max-width: 720px) {
+      #galArtDlgHeadBadge { display:none; }
+      .gal-art-hero-inner { grid-template-columns:1fr; padding:16px; gap:14px; }
+      .gal-art-cover-box { max-width:210px; margin:0 auto; }
+      .gal-art-main { padding:14px 16px 20px; }
+      .gal-art-edit-grid { grid-template-columns:1fr; }
+    }
 
     /* 动态壁纸一等展区 */
     .gal-we-grid {
@@ -5636,6 +5963,11 @@
       .manga-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
       .pho-album-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
       .gal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+      .gal-artist-grid,
+      .gal-artist-grid.density-compact,
+      .gal-artist-grid.density-standard,
+      .gal-artist-grid.density-large { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+      .gal-artist-facet-row .gal-select { max-width: 100%; }
       .gal-we-grid { grid-template-columns: 1fr; gap: 10px; }
       .gal-toolbar { padding: 8px; gap: 6px; }
       .gal-toolbar .gal-search-input { flex: 1 1 100%; max-width: none; min-width: 0; }
@@ -7728,6 +8060,24 @@
     </footer>
   </div>
 
+  <dialog id="galleryArtistDetailDialog" class="dialog gal-artist-detail-dialog" aria-labelledby="galArtDlgTitle">
+    <div class="vid-dlg-head gal-art-dlg-head">
+      <div class="vid-dlg-head-main">
+        <h2 id="galArtDlgTitle">画集详情档案</h2>
+        <span id="galArtDlgHeadBadge" class="vid-meta-chip t-num" hidden></span>
+      </div>
+      <div class="vid-dlg-head-actions">
+        <button id="galArtDlgPrevBtn" class="btn btn-mini btn-ghost" type="button" title="上一本画集">上一本</button>
+        <button id="galArtDlgNextBtn" class="btn btn-mini btn-ghost" type="button" title="下一本画集">下一本</button>
+        <button id="galArtDlgCloseBtn" class="btn btn-ghost" type="button" aria-label="关闭画集详情">
+          <svg class="icon" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          <span>关闭</span>
+        </button>
+      </div>
+    </div>
+    <div class="gal-art-dlg-body" id="galArtDlgBody"></div>
+  </dialog>
+
   <dialog id="galleryBatchDialog" class="dialog">
     <div class="dialog-head">
       <h3 class="dialog-title" id="galBatchTitle">批量打标与 JSON 标签导入</h3>
@@ -8064,6 +8414,81 @@
         return introsDecodePromise;
       }
 
+      // 纯离线快照画集轻元数据懒解压缓存（O(1) Map；缺失时零报错静默回退）
+      let offlineGalleryMetaMap = null;
+      let offlineGalleryMetaPromise = null;
+      const offlineGalleryIntroExpandedIds = new Set();
+
+      function buildOfflineGalleryMetaKey(relPath) {
+        const cleaned = String(relPath || '')
+          .replace(/^[A-Za-z]:[\\/]+/, '')
+          .replace(/\//g, '\\')
+          .replace(/^\\+|\\+$/g, '')
+          .replace(/\\{2,}/g, '\\')
+          .toLowerCase();
+        return cleaned ? ('gallery-asset::' + cleaned) : '';
+      }
+
+      function hasOfflineGalleryMetaPayload() {
+        const raw = PORTAL_META && PORTAL_META.galleryMetadata;
+        if (!raw || typeof raw !== 'object') return false;
+        if (typeof raw.__gzipBase64 === 'string') return raw.__gzipBase64.length > 0;
+        return Object.keys(raw).length > 0;
+      }
+
+      function getOfflineGalleryMetaForItem(it) {
+        if (!it || it.categoryId !== 'gallery' || !offlineGalleryMetaMap || offlineGalleryMetaMap.size === 0) return null;
+        const key = buildOfflineGalleryMetaKey(it.relPath || it.path || '');
+        return key ? (offlineGalleryMetaMap.get(key) || null) : null;
+      }
+
+      function rebuildOfflineGallerySearchStrings() {
+        if (!DATA || !Array.isArray(DATA.items) || !offlineGalleryMetaMap || offlineGalleryMetaMap.size === 0) return;
+        for (const it of DATA.items) {
+          if (it && it.categoryId === 'gallery') {
+            it._search = buildItemSearchString(it);
+          }
+        }
+      }
+
+      async function ensureOfflineGalleryMetaLoaded(rerenderOnReady) {
+        if (offlineGalleryMetaMap) return offlineGalleryMetaMap;
+        if (!hasOfflineGalleryMetaPayload()) {
+          offlineGalleryMetaMap = new Map();
+          return offlineGalleryMetaMap;
+        }
+        if (offlineGalleryMetaPromise) return offlineGalleryMetaPromise;
+        offlineGalleryMetaPromise = (async () => {
+          try {
+            const decoded = await decodeGzipPayload(PORTAL_META.galleryMetadata, {});
+            const nextMap = new Map();
+            if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
+              for (const [k, v] of Object.entries(decoded)) {
+                if (!k || !v || typeof v !== 'object') continue;
+                nextMap.set(String(k).toLowerCase(), v);
+              }
+            }
+            offlineGalleryMetaMap = nextMap;
+            if (nextMap.size > 0) {
+              rebuildOfflineGallerySearchStrings();
+              if (rerenderOnReady && typeof render === 'function' && typeof state !== 'undefined') {
+                const inGalleryTree = state.activeCategory === 'gallery' && state.galleryView !== 'studio';
+                const inSearch = Boolean(state.query && state.query.trim());
+                if (inGalleryTree || inSearch) {
+                  render('replace');
+                }
+              }
+            }
+          } catch (e) {
+            offlineGalleryMetaMap = new Map();
+          } finally {
+            offlineGalleryMetaPromise = null;
+          }
+          return offlineGalleryMetaMap;
+        })();
+        return offlineGalleryMetaPromise;
+      }
+
       const ITEMS_BY_ID = new Map();
       const ITEMS_BY_WORK_KEY = new Map();
       const CATS_BY_ID = new Map();
@@ -8168,6 +8593,7 @@
       function buildItemSearchString(it) {
         const mk = it && it.workKey ? USER_MARKS[it.workKey] : null;
         const statusTxt = mk && mk.status && mk.status !== 'unwatched' ? (MARK_STATUS_LABELS[mk.status] || '') : '';
+        const gMeta = typeof getOfflineGalleryMetaForItem === 'function' ? getOfflineGalleryMetaForItem(it) : null;
         return [
           it.name,
           it.rawName,
@@ -8185,6 +8611,19 @@
           it.meta && it.meta.year ? String(it.meta.year) : '',
           it.meta && Array.isArray(it.meta.companions) ? it.meta.companions.map((c) => '含' + c).join(' ') : '',
           it.meta && Array.isArray(it.meta.editions) ? it.meta.editions.join(' ') : '',
+          gMeta && gMeta.title,
+          gMeta && gMeta.originalTitle,
+          gMeta && Array.isArray(gMeta.aliases) ? gMeta.aliases.join(' ') : '',
+          gMeta && gMeta.categoryLabel,
+          gMeta && gMeta.relatedWork,
+          gMeta && gMeta.studio,
+          gMeta && Array.isArray(gMeta.creators) ? gMeta.creators.join(' ') : '',
+          gMeta && gMeta.publisher,
+          gMeta && gMeta.isbn,
+          gMeta && Array.isArray(gMeta.languages) ? gMeta.languages.join(' ') : '',
+          gMeta && Array.isArray(gMeta.genres) ? gMeta.genres.join(' ') : '',
+          gMeta && Array.isArray(gMeta.styles) ? gMeta.styles.join(' ') : '',
+          gMeta && gMeta.year ? String(gMeta.year) : '',
           statusTxt,
           mk && mk.starred ? '收藏 星标' : '',
           mk && mk.note ? mk.note : ''
@@ -8224,6 +8663,13 @@
           ITEMS_BY_WORK_KEY.set(it.workKey, wkArr);
         }
         wkArr.push(it);
+      }
+      if (!PORTAL_META.onlineShell && hasOfflineGalleryMetaPayload()) {
+        if (typeof requestIdleCallback === 'function') {
+          requestIdleCallback(() => { ensureOfflineGalleryMetaLoaded(true); }, { timeout: 600 });
+        } else {
+          setTimeout(() => { ensureOfflineGalleryMetaLoaded(true); }, 120);
+        }
       }
 
       const ICONS = {
@@ -11663,6 +12109,47 @@
 
           const rowTrackAttr = isAudio ? (' data-track-key="id:' + esc(it.id) + '"') : '';
 
+          // 离线/目录列表画集轻元数据副信息与可折叠官方简介（严格 esc 转义防 XSS）
+          const gMeta = typeof getOfflineGalleryMetaForItem === 'function' ? getOfflineGalleryMetaForItem(it) : null;
+          let galMetaBlockHtml = '';
+          if (gMeta) {
+            const gBits = [];
+            if (gMeta.creators && gMeta.creators.length > 0) gBits.push('作者：' + gMeta.creators.join(' / '));
+            else if (gMeta.studio) gBits.push('出品：' + gMeta.studio);
+            if (gMeta.year) gBits.push(gMeta.year + ' 年');
+            if (gMeta.publisher) gBits.push(gMeta.publisher);
+            if (gMeta.officialPageCount > 0) gBits.push(gMeta.officialPageCount + ' 页');
+            if (gMeta.languages && gMeta.languages.length > 0) gBits.push(gMeta.languages.join('/'));
+            if (gMeta.isbn) gBits.push('ISBN ' + gMeta.isbn);
+            const hasDesc = Boolean(gMeta.description && String(gMeta.description).trim());
+            const introOpen = hasDesc && typeof offlineGalleryIntroExpandedIds !== 'undefined' && offlineGalleryIntroExpandedIds.has(it.id);
+            const introBoxId = 'galOfflineIntro-' + String(it.id || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+            const gCatPill = gMeta.categoryLabel
+              ? '<span class="item-gal-meta-pill">' + esc(gMeta.categoryLabel) + '</span>'
+              : '';
+            const gOrigSpan = gMeta.originalTitle && gMeta.originalTitle !== gMeta.title
+              ? '<span title="原名">' + esc(gMeta.originalTitle) + '</span>'
+              : '';
+            const gIntroBtn = hasDesc
+              ? '<button class="item-gal-intro-btn" type="button" data-gal-offline-intro-toggle="' + esc(it.id) + '" aria-controls="' + esc(introBoxId) + '" aria-expanded="' + (introOpen ? 'true' : 'false') + '">' + (introOpen ? '收起简介 ▴' : '查看简介 ▾') + '</button>'
+              : '';
+            if (gCatPill || gBits.length > 0 || gOrigSpan || gIntroBtn) {
+              galMetaBlockHtml +=
+                '<div class="item-gal-meta-line t-num">' +
+                  gCatPill +
+                  (gBits.length > 0 ? '<span>' + esc(gBits.join(' · ')) + '</span>' : '') +
+                  gOrigSpan +
+                  gIntroBtn +
+                '</div>';
+            }
+            if (hasDesc) {
+              galMetaBlockHtml +=
+                '<div id="' + esc(introBoxId) + '" class="item-gal-intro-box"' + (introOpen ? '' : ' hidden') + '>' +
+                  esc(gMeta.description) +
+                '</div>';
+            }
+          }
+
           return (
             '<div class="item-row' + (playingNow ? ' is-playing' : '') + '"' + rowTrackAttr + '>' +
               '<div class="item-main">' +
@@ -11675,6 +12162,7 @@
                   (metaBits.length ? '<span>' + esc(metaBits.join(' · ')) + '</span>' : '') +
                   '<span class="item-path" title="' + esc(it.path) + '">' + esc(it.path) + '</span>' +
                 '</div>' +
+                galMetaBlockHtml +
               '</div>' +
               '<div class="item-actions">' +
                 starBtn +
@@ -12097,6 +12585,9 @@
       }
 
       function renderTreeCategory(cat) {
+        if (cat && cat.id === 'gallery' && typeof ensureOfflineGalleryMetaLoaded === 'function' && typeof hasOfflineGalleryMetaPayload === 'function' && hasOfflineGalleryMetaPayload()) {
+          ensureOfflineGalleryMetaLoaded(true);
+        }
         const eff = getEffectiveCatalog();
         const catItems = eff.items.filter((it) => it.categoryId === cat.id);
         const scopeAllDrives = catItems.filter((it) => matchesNavPrefix(it, state.navPath));
@@ -17209,6 +17700,22 @@
           render();
           return;
         }
+        const galOfflineIntroBtn = e.target.closest('[data-gal-offline-intro-toggle]');
+        if (galOfflineIntroBtn) {
+          e.stopPropagation();
+          const itemId = galOfflineIntroBtn.dataset.galOfflineIntroToggle || '';
+          const boxId = galOfflineIntroBtn.getAttribute('aria-controls') || '';
+          const boxEl = boxId ? document.getElementById(boxId) : null;
+          if (itemId) {
+            const nextOpen = !offlineGalleryIntroExpandedIds.has(itemId);
+            if (nextOpen) offlineGalleryIntroExpandedIds.add(itemId);
+            else offlineGalleryIntroExpandedIds.delete(itemId);
+            galOfflineIntroBtn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+            galOfflineIntroBtn.textContent = nextOpen ? '收起简介 ▴' : '查看简介 ▾';
+            if (boxEl) boxEl.hidden = !nextOpen;
+          }
+          return;
+        }
         const copyBtn = e.target.closest('[data-copy-id]');
         if (copyBtn) {
           e.stopPropagation();
@@ -17423,6 +17930,9 @@
 
       $search.addEventListener('input', () => {
         $clearBtn.classList.toggle('visible', Boolean($search.value));
+        if (typeof ensureOfflineGalleryMetaLoaded === 'function' && typeof hasOfflineGalleryMetaPayload === 'function' && hasOfflineGalleryMetaPayload()) {
+          ensureOfflineGalleryMetaLoaded(true);
+        }
         clearSearchTimer();
         searchTimer = setTimeout(() => {
           searchTimer = null;
@@ -17469,6 +17979,22 @@
         artistChaptersExpanded: false, // 画集章节超过阈值时默认折叠
         artistChaptersHidden: false,   // 少量章节时也允许手动收起分类栏
         artistChapterQuery: '',        // 画集章节展开时的快捷筛选词
+        artistCategory: 'ALL',         // 画集专馆：分类筛选（categoryLabel）
+        artistYear: 'ALL',             // 画集专馆：年份筛选
+        artistLang: 'ALL',             // 画集专馆：语言筛选
+        artistPublisher: 'ALL',        // 画集专馆：出版社筛选
+        artistStyle: 'ALL',            // 画集专馆：画风/题材筛选
+        artistLovedOnly: false,        // 画集专馆：仅看红心
+        artistMetaState: 'ALL',        // 画集专馆：ALL | enriched | pending
+        artistSort: 'default',         // 画集专馆：default | year-desc | year-asc | pages-desc | mtime-desc | loved-first
+        artistLimit: 48,               // 画集专馆：首屏分页展示数
+        lastFilteredArtists: [],       // 画集专馆：最近一次筛选排序后的画集列表
+        artistPagesCache: Object.create(null),  // V3.3 按需拉页缓存：{ [colId]: payload }
+        artistPagesLoadingId: '',               // 正在按需拉取页列表的画集 ID
+        artistPagesError: null,                 // 最近一次拉页错误 { id, status, message, offline, locked }
+        artistPagesReqSeq: 0,                   // 异步拉页竞态保护序号
+        artistReaderBriefExpanded: false,       // 画集翻阅顶栏简介条折叠状态
+        artistDetailCache: Object.create(null), // 画集完整详情缓存：{ [colId]: payload }
         tier: 'ALL',             // ALL | 4k+ | 2k | 1080p | sd
         orientation: 'ALL',      // ALL | landscape | portrait | ultrawide | square
         year: 'ALL',
@@ -17946,6 +18472,9 @@
         if (typeof closeGalleryLightbox === 'function') {
           closeGalleryLightbox({ silent: true, skipHistoryBack: true });
         }
+        if (typeof closeGalleryArtistDetail === 'function') {
+          closeGalleryArtistDetail({ silent: true, skipHistoryBack: true });
+        }
         if (typeof $galBatchDlg !== 'undefined' && $galBatchDlg && $galBatchDlg.open) {
           try { $galBatchDlg.close(); } catch (e) {}
         }
@@ -17987,12 +18516,19 @@
         galleryState.marks = Object.create(null);
         galleryState.customTags = [];
         galleryState.lastFilteredList = [];
+        galleryState.lastFilteredArtists = [];
         galleryState.lbOpen = false;
         galleryState.lbIndex = -1;
         galleryState.lbZoomed = false;
         galleryState.lbWebPreviewActive = false;
         galleryState.activeArtistId = '';
         galleryState.artistSubFolder = 'ALL';
+        galleryState.artistPagesCache = Object.create(null);
+        galleryState.artistPagesLoadingId = '';
+        galleryState.artistPagesError = null;
+        galleryState.artistPagesReqSeq = (galleryState.artistPagesReqSeq || 0) + 1;
+        galleryState.artistReaderBriefExpanded = false;
+        galleryState.artistDetailCache = Object.create(null);
         galleryState.batchMode = false;
         if (galleryState.selectedKeys && typeof galleryState.selectedKeys.clear === 'function') {
           galleryState.selectedKeys.clear();
@@ -18482,36 +19018,74 @@
 
       function buildActiveArtistItems(col) {
         if (!col) return [];
-        if (col.mode === 'streamable-zip') {
-          return (col.pages || []).map((pg) => ({
-            id: pg.id,
-            workKey: pg.workKey,
-            name: pg.name,
-            relPath: col.relPath + ' :: ' + pg.entryName,
-            sizeBytes: pg.sizeBytes || 0,
-            width: 0,
-            height: 0,
-            tier: 'unknown',
-            orientation: 'unknown',
-            year: col.year || 0,
-            hall: 'artists',
-            subGroup: pg.folder || col.title,
-            artHall: '',
-            artChannel: '',
-            mature: false,
-            frozenArchive: false,
-            staging: false,
-            _isArtistPage: true,
-            _collectionId: col.id,
-            _collectionTitle: col.title,
-            _pageIndex: pg.index,
-            _entryName: pg.entryName
-          }));
+        const cached = galleryState.artistPagesCache && galleryState.artistPagesCache[col.id];
+        const validCached = cached && cached.vaultToken === (state.vaultToken || '') ? cached : null;
+        const effectiveMode = (validCached && validCached.mode) || col.mode;
+        if (effectiveMode === 'archive-bundle' || col.archiveBundle || (validCached && validCached.archiveBundle)) {
+          return [];
         }
-        if (col.mode === 'folder') {
-          const prefix = col.relPath.toLowerCase() + '\\';
+        if (effectiveMode === 'streamable-zip') {
+          const rawPages = (validCached && Array.isArray(validCached.pages))
+            ? validCached.pages
+            : (Array.isArray(col.pages) ? col.pages : []);
+          return rawPages.map((pg) => {
+            const pIdx = Number.isInteger(pg.pageIndex) ? pg.pageIndex : Number(pg.index || 0);
+            const entry = pg.entryName || pg.name || '';
+            const subLabel = pg.subFolder || pg.folder || '(根目录)';
+            return {
+              id: pg.id || (col.id + '-p' + pIdx),
+              workKey: pg.workKey || '',
+              name: pg.name || entry || ('第 ' + (pIdx + 1) + ' 页'),
+              relPath: col.relPath + ' :: ' + entry,
+              sizeBytes: Number(pg.sizeBytes || 0),
+              width: Number(pg.width || 0),
+              height: Number(pg.height || 0),
+              tier: 'unknown',
+              orientation: 'unknown',
+              year: col.year || 0,
+              hall: 'artists',
+              subGroup: subLabel,
+              artHall: '',
+              artChannel: '',
+              mature: Boolean(pg.mature),
+              frozenArchive: false,
+              staging: false,
+              _isArtistPage: true,
+              _collectionId: col.id,
+              _collectionTitle: col.title || col.name || '',
+              _pageIndex: pIdx,
+              _entryName: entry
+            };
+          });
+        }
+        if (effectiveMode === 'folder' || col.kind === 'dir') {
+          if (validCached && Array.isArray(validCached.pages) && validCached.pages.length > 0) {
+            return validCached.pages.map((pg) => ({
+              id: pg.id,
+              workKey: pg.workKey || '',
+              name: pg.name || '',
+              relPath: pg.relPath || '',
+              sizeBytes: Number(pg.sizeBytes || 0),
+              width: Number(pg.width || 0),
+              height: Number(pg.height || 0),
+              tier: 'unknown',
+              orientation: 'unknown',
+              year: col.year || 0,
+              hall: 'artists',
+              subGroup: pg.subFolder || pg.folder || '(根目录)',
+              artHall: '',
+              artChannel: '',
+              mature: Boolean(pg.mature),
+              frozenArchive: false,
+              staging: false,
+              _isArtistPage: false,
+              _collectionId: col.id,
+              _collectionTitle: col.title || col.name || ''
+            }));
+          }
+          const prefix = String(col.relPath || '').toLowerCase() + '\\';
           return ((galleryState.data && galleryState.data.assets) || []).filter(
-            (a) => a.hall === 'artists' && a.relPath.toLowerCase().startsWith(prefix)
+            (a) => (a.artistCollectionId === col.id) || (a.hall === 'artists' && prefix.length > 1 && String(a.relPath || '').toLowerCase().startsWith(prefix))
           );
         }
         return [];
@@ -18536,13 +19110,19 @@
             const lovedArtistPages = [];
             for (const col of g.artistCollections || []) {
               if (col.mode === 'streamable-zip') {
-                for (const pg of col.pages || []) {
+                const cachedEntry = galleryState.artistPagesCache && galleryState.artistPagesCache[col.id];
+                const pageList = (cachedEntry && Array.isArray(cachedEntry.pages))
+                  ? cachedEntry.pages
+                  : (Array.isArray(col.pages) ? col.pages : []);
+                for (const pg of pageList) {
                   if (getGalleryMark(pg.workKey).starred) {
+                    const pIdx = Number.isInteger(pg.pageIndex) ? pg.pageIndex : Number(pg.index || 0);
+                    const entry = pg.entryName || pg.name || '';
                     lovedArtistPages.push({
-                      id: pg.id,
+                      id: pg.id || (col.id + '-p' + pIdx),
                       workKey: pg.workKey,
-                      name: pg.name,
-                      relPath: col.relPath + ' :: ' + pg.entryName,
+                      name: pg.name || entry,
+                      relPath: col.relPath + ' :: ' + entry,
                       sizeBytes: pg.sizeBytes || 0,
                       width: 0,
                       height: 0,
@@ -18551,14 +19131,14 @@
                       year: col.year || 0,
                       hall: 'artists',
                       subGroup: col.title,
-                      mature: false,
+                      mature: Boolean(pg.mature),
                       frozenArchive: false,
                       staging: false,
                       _isArtistPage: true,
                       _collectionId: col.id,
                       _collectionTitle: col.title,
-                      _pageIndex: pg.index,
-                      _entryName: pg.entryName
+                      _pageIndex: pIdx,
+                      _entryName: entry
                     });
                   }
                 }
@@ -18655,57 +19235,429 @@
         return pool;
       }
 
-      function renderArtistCollectionsSection(collections, compactHeading) {
-        if (!collections || collections.length === 0) return '';
-        const cards = collections.map((c) => {
-          let coverHtml = '';
-          if (c.mode === 'streamable-zip' && c.coverPageIndex >= 0) {
-            const src = buildMediaUrl('/api/gallery/thumb', { collectionId: c.id, page: c.coverPageIndex });
-            coverHtml = '<img src="' + esc(src) + '" alt="' + esc(c.title) + '" loading="lazy" decoding="async" crossorigin="anonymous" />';
-          } else if (c.mode === 'folder' && c.coverAssetId) {
-            const src = buildMediaUrl('/api/gallery/thumb', { id: c.coverAssetId });
-            coverHtml = '<img src="' + esc(src) + '" alt="' + esc(c.title) + '" loading="lazy" decoding="async" crossorigin="anonymous" />';
-          } else {
-            coverHtml =
-              '<div class="gal-artist-cover-placeholder">' +
-                '<strong>' + esc(c.title) + '</strong>' +
-                '<span>内含 ' + (c.nestedArchives ? c.nestedArchives.length : 0) + ' 本独立珍藏分卷（.7z / 归档）</span>' +
-              '</div>';
+      const GAL_ARTIST_HOME_PREVIEW_COUNT = 8;
+      const GAL_ARTIST_INITIAL_BATCH = 48;
+      const GAL_ARTIST_PAGE_BATCH = 36;
+
+      function getGalleryArtistCoverUrl(col) {
+        if (!col || !col.id) return '';
+        if (col.archiveBundle || col.mode === 'archive-bundle') return '';
+        const params = { id: col.id };
+        if (typeof PORTAL_META !== 'undefined' && PORTAL_META && PORTAL_META.localToken) {
+          params.token = PORTAL_META.localToken;
+        }
+        return buildMediaUrl('/api/gallery/artist-cover', params);
+      }
+
+      function getArtistCollectionEffectivePages(col) {
+        if (!col) return 0;
+        const official = Number(col.officialPageCount) || 0;
+        const scanned = Number(col.pageCount) || 0;
+        return official > 0 ? official : scanned;
+      }
+
+      function isArtistCollectionPdfBundle(col) {
+        if (!col || (!col.archiveBundle && col.mode !== 'archive-bundle')) return false;
+        const subs = Array.isArray(col.nestedArchives) ? col.nestedArchives : [];
+        return subs.some((s) => String((s && (s.ext || s.name)) || '').toLowerCase().endsWith('.pdf'));
+      }
+
+      function collectArtistCollectionFacets(collections) {
+        const list = Array.isArray(collections) ? collections : [];
+        const catMap = new Map();
+        const yearMap = new Map();
+        const langMap = new Map();
+        const pubMap = new Map();
+        const styleMap = new Map();
+        const genreMap = new Map();
+        let enrichedCount = 0;
+        let pendingCount = 0;
+        let lovedCount = 0;
+
+        for (const c of list) {
+          if (!c) continue;
+          if (c.hasMetadata) enrichedCount++;
+          else pendingCount++;
+          if (c.workKey && getGalleryMark(c.workKey).starred) lovedCount++;
+          const catLabel = String(c.categoryLabel || '').trim() || '其他画册';
+          catMap.set(catLabel, (catMap.get(catLabel) || 0) + 1);
+          const yr = Number(c.year) || 0;
+          if (yr > 0) yearMap.set(yr, (yearMap.get(yr) || 0) + 1);
+          for (const lang of (Array.isArray(c.languages) ? c.languages : [])) {
+            const k = String(lang || '').trim();
+            if (k) langMap.set(k, (langMap.get(k) || 0) + 1);
           }
-          const modeBadge = c.mode === 'streamable-zip'
-            ? (c.pageCount + ' 页 · 零解压直览')
-            : (c.mode === 'folder' ? (c.pageCount + ' 张 · 画集目录') : ((c.nestedArchives ? c.nestedArchives.length : 0) + ' 本分卷 · 多卷珍藏'));
-          const primaryBtnText = c.mode === 'archive-bundle' ? '查看分卷清单' : '翻阅整本画集';
-          return (
-            '<article class="gal-artist-card">' +
-              '<div class="gal-artist-cover" data-gal-open-artist="' + esc(c.id) + '">' +
-                coverHtml +
-                '<span class="gal-artist-badge t-num">' + esc(modeBadge) + '</span>' +
-                '<span class="gal-artist-size-badge t-num">' + formatBytes(c.sizeBytes) + '</span>' +
-              '</div>' +
-              '<div class="gal-artist-body">' +
-                '<div class="gal-artist-title" title="' + esc(c.name) + '">' + esc(c.title) + '</div>' +
-                '<div class="gal-artist-meta t-num">' +
-                  '<span>' + esc(c.drive) + ' 盘 · 作品集、设定集</span>' +
-                  (c.subFolders && c.subFolders.length > 1 ? '<span>' + c.subFolders.length + ' 个子章节</span>' : '') +
-                  (c.year ? '<span>' + c.year + ' 年</span>' : '') +
-                '</div>' +
-                '<div class="gal-artist-actions">' +
-                  '<button class="btn btn-mini btn-primary" type="button" data-gal-open-artist="' + esc(c.id) + '">' + esc(primaryBtnText) + '</button>' +
-                  '<button class="btn btn-mini" type="button" data-gal-open-col-player="' + esc(c.id) + '">NeeView 打开</button>' +
-                  '<button class="btn btn-mini" type="button" data-gal-reveal-col="' + esc(c.id) + '">定位文件</button>' +
-                '</div>' +
-              '</div>' +
-            '</article>'
+          const pub = String(c.publisher || '').trim();
+          if (pub) pubMap.set(pub, (pubMap.get(pub) || 0) + 1);
+          for (const st of (Array.isArray(c.styles) ? c.styles : [])) {
+            const k = String(st || '').trim();
+            if (k) styleMap.set(k, (styleMap.get(k) || 0) + 1);
+          }
+          for (const gn of (Array.isArray(c.genres) ? c.genres : [])) {
+            const k = String(gn || '').trim();
+            if (k) genreMap.set(k, (genreMap.get(k) || 0) + 1);
+          }
+        }
+        const byCountDesc = (a, b) => (b[1] - a[1]) || winNaturalCompare(String(a[0]), String(b[0]));
+        return {
+          total: list.length,
+          enrichedCount,
+          pendingCount,
+          lovedCount,
+          categories: Array.from(catMap.entries()).sort(byCountDesc),
+          years: Array.from(yearMap.entries()).sort((a, b) => b[0] - a[0]),
+          languages: Array.from(langMap.entries()).sort(byCountDesc),
+          publishers: Array.from(pubMap.entries()).sort(byCountDesc),
+          styles: Array.from(styleMap.entries()).sort(byCountDesc),
+          genres: Array.from(genreMap.entries()).sort(byCountDesc)
+        };
+      }
+
+      function computeFilteredArtistCollections(collections) {
+        let pool = (Array.isArray(collections) ? collections : []).slice();
+        const catFilter = galleryState.artistCategory || 'ALL';
+        const yearFilter = galleryState.artistYear || 'ALL';
+        const langFilter = galleryState.artistLang || 'ALL';
+        const pubFilter = galleryState.artistPublisher || 'ALL';
+        const styleFilter = galleryState.artistStyle || 'ALL';
+        const metaFilter = galleryState.artistMetaState || 'ALL';
+        const lovedOnly = Boolean(galleryState.artistLovedOnly);
+        const sortMode = galleryState.artistSort || 'default';
+
+        if (catFilter !== 'ALL') {
+          pool = pool.filter((c) => (String(c.categoryLabel || '').trim() || '其他画册') === catFilter);
+        }
+        if (yearFilter !== 'ALL') {
+          const yNum = Number(yearFilter);
+          pool = pool.filter((c) => Number(c.year) === yNum);
+        }
+        if (langFilter !== 'ALL') {
+          pool = pool.filter((c) => Array.isArray(c.languages) && c.languages.includes(langFilter));
+        }
+        if (pubFilter !== 'ALL') {
+          pool = pool.filter((c) => String(c.publisher || '').trim() === pubFilter);
+        }
+        if (styleFilter !== 'ALL') {
+          pool = pool.filter((c) =>
+            (Array.isArray(c.styles) && c.styles.includes(styleFilter)) ||
+            (Array.isArray(c.genres) && c.genres.includes(styleFilter))
           );
-        }).join('');
+        }
+        if (metaFilter === 'enriched') {
+          pool = pool.filter((c) => Boolean(c.hasMetadata));
+        } else if (metaFilter === 'pending') {
+          pool = pool.filter((c) => !c.hasMetadata);
+        }
+        if (lovedOnly) {
+          pool = pool.filter((c) => Boolean(c.workKey && getGalleryMark(c.workKey).starred));
+        }
+
+        const q = String(galleryState.query || '').trim().toLowerCase();
+        if (q) {
+          const toks = q.split(/\s+/).filter(Boolean);
+          pool = pool.filter((c) => {
+            const mk = c.workKey ? getGalleryMark(c.workKey) : {};
+            const hay = [
+              c.title,
+              c.name,
+              c.originalTitle,
+              Array.isArray(c.aliases) ? c.aliases.join(' ') : '',
+              Array.isArray(c.creators) ? c.creators.join(' ') : '',
+              c.publisher,
+              c.isbn,
+              c.relatedWork,
+              c.studio,
+              c.descriptionPreview,
+              c.categoryLabel,
+              Array.isArray(c.languages) ? c.languages.join(' ') : '',
+              Array.isArray(c.styles) ? c.styles.join(' ') : '',
+              Array.isArray(c.genres) ? c.genres.join(' ') : '',
+              c.year ? String(c.year) : '',
+              (mk.tags || []).join(' '),
+              mk.note || ''
+            ].filter(Boolean).join(' ').toLowerCase();
+            return toks.every((t) => hay.includes(t));
+          });
+        }
+
+        if (sortMode === 'year-desc') {
+          pool.sort((a, b) => {
+            const ya = Number(a.year) || 0;
+            const yb = Number(b.year) || 0;
+            if (ya !== yb) return (yb || -1) - (ya || -1);
+            return winNaturalCompare(a.title || a.name || '', b.title || b.name || '');
+          });
+        } else if (sortMode === 'year-asc') {
+          pool.sort((a, b) => {
+            const ya = Number(a.year) || 0;
+            const yb = Number(b.year) || 0;
+            if (ya === 0 && yb !== 0) return 1;
+            if (yb === 0 && ya !== 0) return -1;
+            if (ya !== yb) return ya - yb;
+            return winNaturalCompare(a.title || a.name || '', b.title || b.name || '');
+          });
+        } else if (sortMode === 'pages-desc') {
+          pool.sort((a, b) =>
+            (getArtistCollectionEffectivePages(b) - getArtistCollectionEffectivePages(a)) ||
+            winNaturalCompare(a.title || a.name || '', b.title || b.name || '')
+          );
+        } else if (sortMode === 'mtime-desc') {
+          pool.sort((a, b) =>
+            ((Number(b.mtimeMs) || 0) - (Number(a.mtimeMs) || 0)) ||
+            winNaturalCompare(a.title || a.name || '', b.title || b.name || '')
+          );
+        } else if (sortMode === 'loved-first') {
+          pool.sort((a, b) => {
+            const la = a.workKey && getGalleryMark(a.workKey).starred ? 1 : 0;
+            const lb = b.workKey && getGalleryMark(b.workKey).starred ? 1 : 0;
+            return (lb - la) || winNaturalCompare(a.title || a.name || '', b.title || b.name || '');
+          });
+        } else {
+          pool.sort((a, b) => winNaturalCompare(a.title || a.name || '', b.title || b.name || ''));
+        }
+        return pool;
+      }
+
+      function findArtistCollectionById(collectionId) {
+        const cid = String(collectionId || '').trim();
+        if (!cid) return null;
+        const list = (galleryState.data && Array.isArray(galleryState.data.artistCollections))
+          ? galleryState.data.artistCollections
+          : [];
+        return list.find((c) => c && c.id === cid) || null;
+      }
+
+      function applyArtistCollectionSummaryLocal(collectionId, summary) {
+        if (!summary || typeof summary !== 'object') return null;
+        const cid = String(collectionId || summary.id || '').trim();
+        if (!cid || !galleryState.data || !Array.isArray(galleryState.data.artistCollections)) return null;
+        const list = galleryState.data.artistCollections;
+        const idx = list.findIndex((c) => c && c.id === cid);
+        if (idx < 0) return null;
+        const merged = Object.assign({}, list[idx], summary);
+        list[idx] = merged;
+        if (Array.isArray(galleryState.lastFilteredArtists)) {
+          const fIdx = galleryState.lastFilteredArtists.findIndex((c) => c && c.id === cid);
+          if (fIdx >= 0) galleryState.lastFilteredArtists[fIdx] = merged;
+        }
+        return merged;
+      }
+
+      async function fetchGalleryArtistDetailApi(collectionId, opts) {
+        const cid = String(collectionId || '').trim();
+        if (!cid || !state.serverOnline) return null;
+        const forceRefresh = Boolean(opts && opts.forceRefresh);
+        const curVt = state.vaultToken || '';
+        const cached = galleryState.artistDetailCache && galleryState.artistDetailCache[cid];
+        if (!forceRefresh && cached && cached.vaultToken === curVt) return cached;
+        const url = state.serverBase + '/api/gallery/artist-detail?id=' + encodeURIComponent(cid);
+        const res = await fetch(url, { method: 'GET', headers: apiHeaders(false), cache: 'no-store' });
+        const data = await res.json().catch(() => ({ ok: false, error: '解析详情响应失败' }));
+        if (!res.ok || !data.ok) {
+          const err = new Error(data.error || ('加载画集详情失败 (' + res.status + ')'));
+          err.status = res.status;
+          err.locked = Boolean(data.locked || res.status === 403);
+          throw err;
+        }
+        if ((state.vaultToken || '') !== curVt) return null;
+        const entry = Object.assign({}, data, { vaultToken: curVt, loadedAtMs: Date.now() });
+        galleryState.artistDetailCache[cid] = entry;
+        if (data.collection && data.collection.workKey && data.mark) {
+          applyGalleryMarkLocal(data.collection.workKey, data.mark);
+        }
+        return entry;
+      }
+
+      async function loadGalleryArtistPages(collectionId, opts) {
+        const cid = String(collectionId || '').trim();
+        if (!cid || !state.serverOnline) return null;
+        const forceRefresh = Boolean(opts && opts.forceRefresh);
+        const curVt = state.vaultToken || '';
+        const cached = galleryState.artistPagesCache && galleryState.artistPagesCache[cid];
+        if (!forceRefresh && cached && cached.vaultToken === curVt) {
+          galleryState.artistPagesError = null;
+          return cached;
+        }
+        const seq = ++galleryState.artistPagesReqSeq;
+        galleryState.artistPagesLoadingId = cid;
+        galleryState.artistPagesError = null;
+        if (galleryState.activeArtistId === cid && state.activeCategory === 'gallery' && state.galleryView === 'studio') {
+          renderGalleryStudio();
+        }
+        try {
+          const url = state.serverBase + '/api/gallery/artist-pages?id=' + encodeURIComponent(cid) + (forceRefresh ? '&refresh=1' : '');
+          const res = await fetch(url, { method: 'GET', headers: apiHeaders(false), cache: 'no-store' });
+          const data = await res.json().catch(() => ({ ok: false, error: '解析内页清单失败' }));
+          if (seq !== galleryState.artistPagesReqSeq || (state.vaultToken || '') !== curVt) return null;
+          if (!res.ok || !data.ok) {
+            galleryState.artistPagesError = {
+              id: cid,
+              status: res.status,
+              offline: Boolean(data.offline || res.status === 409),
+              locked: Boolean(data.locked || res.status === 403),
+              message: data.error || ('加载画集内页失败 (' + res.status + ')')
+            };
+            return null;
+          }
+          const payload = Object.assign({}, data, { vaultToken: curVt, loadedAtMs: Date.now() });
+          galleryState.artistPagesCache[cid] = payload;
+          galleryState.artistPagesError = null;
+          for (const [wk, mk] of Object.entries(data.marks || {})) {
+            if (wk && mk) applyGalleryMarkLocal(wk, mk);
+          }
+          const colRef = findArtistCollectionById(cid);
+          if (colRef) {
+            if (Array.isArray(data.subFolders)) colRef.subFolders = data.subFolders;
+            if (Array.isArray(data.nestedArchives)) colRef.nestedArchives = data.nestedArchives;
+            if (typeof data.pageCount === 'number' && data.pageCount >= 0) colRef.pageCount = data.pageCount;
+            if (data.mode) colRef.mode = data.mode;
+            if (typeof data.archiveBundle === 'boolean') colRef.archiveBundle = data.archiveBundle;
+          }
+          return payload;
+        } catch (err) {
+          if (seq !== galleryState.artistPagesReqSeq) return null;
+          galleryState.artistPagesError = {
+            id: cid,
+            status: 0,
+            offline: false,
+            locked: false,
+            message: (err && err.message) ? err.message : '无法连接本地门户服务，请稍后重试'
+          };
+          return null;
+        } finally {
+          if (seq === galleryState.artistPagesReqSeq) {
+            galleryState.artistPagesLoadingId = '';
+            if (galleryState.activeArtistId === cid && state.activeCategory === 'gallery' && state.galleryView === 'studio') {
+              renderGalleryStudio();
+            }
+          }
+        }
+      }
+
+      function openGalleryArtistCollectionReader(collectionId) {
+        const cid = String(collectionId || '').trim();
+        if (!cid) return false;
+        const dlgEl = document.getElementById('galleryArtistDetailDialog');
+        const wasDetailOpen = Boolean(dlgEl && dlgEl.open);
+        if (galleryState.activeArtistId === cid && wasDetailOpen && typeof closeGalleryArtistDetail === 'function') {
+          closeGalleryArtistDetail();
+          return true;
+        }
+        if (wasDetailOpen && typeof closeGalleryArtistDetail === 'function') {
+          closeGalleryArtistDetail({ silent: true, skipHistoryBack: true });
+        }
+        galleryState.activeArtistId = cid;
+        galleryState.artistSubFolder = 'ALL';
+        galleryState.artistChaptersExpanded = false;
+        galleryState.artistChaptersHidden = false;
+        galleryState.artistChapterQuery = '';
+        galleryState.artistReaderBriefExpanded = false;
+        galleryState.artistPagesError = null;
+        galleryState.limit = 40;
+        pushOverlayLayer('gallery-artist', (opts) => exitArtistCollection(opts));
+        renderGalleryStudio();
+        loadGalleryArtistPages(cid, { forceRefresh: false });
+        return true;
+      }
+
+      function openGalleryArtistDetail(collectionId) {
+        const cid = String(collectionId || '').trim();
+        if (!cid) return false;
+        if (typeof window !== 'undefined' && typeof window.__openGalleryArtistDetail === 'function') {
+          return window.__openGalleryArtistDetail(cid);
+        }
+        return openGalleryArtistCollectionReader(cid);
+      }
+      if (typeof window !== 'undefined') {
+        window.__openGalleryArtistReader = openGalleryArtistCollectionReader;
+      }
+
+      function renderArtistCollectionCardHtml(c) {
+        if (!c) return '';
+        const isBundle = Boolean(c.archiveBundle || c.mode === 'archive-bundle');
+        const isPdfBundle = isArtistCollectionPdfBundle(c);
+        const coverUrl = getGalleryArtistCoverUrl(c);
+        const isLoved = Boolean(c.workKey && getGalleryMark(c.workKey).starred);
+        const hasMeta = Boolean(c.hasMetadata);
+        const effPages = getArtistCollectionEffectivePages(c);
+        const nestedCount = Array.isArray(c.nestedArchives) ? c.nestedArchives.length : 0;
+        const catLabel = hasMeta ? (String(c.categoryLabel || '').trim() || '其他画册') : '待补录';
+        const authorText = (Array.isArray(c.creators) && c.creators.length > 0)
+          ? c.creators.slice(0, 2).join(' / ') + (c.creators.length > 2 ? ' 等' : '')
+          : (c.studio || c.relatedWork || '');
+        const pageBadge = isBundle
+          ? (effPages > 0 ? ((isPdfBundle ? 'PDF · ' : '归档 · ') + effPages + ' 页') : (nestedCount + ' 卷'))
+          : (effPages > 0 ? (effPages + ' 页') : formatBytes(c.sizeBytes));
+        const placeholderKind = isBundle
+          ? (isPdfBundle ? 'PDF 设定集' : '多卷归档')
+          : (hasMeta ? catLabel : '画集珍藏');
+        const placeholderSub = [
+          authorText || c.publisher || '',
+          isBundle ? (effPages > 0 ? (effPages + ' 页') : (nestedCount + ' 本分卷')) : (effPages > 0 ? (effPages + ' 页') : '')
+        ].filter(Boolean).join(' · ');
+        const coverClass = coverUrl ? 'gal-artist-cover' : 'gal-artist-cover is-fallback';
+        const imgHtml = coverUrl
+          ? '<img src="' + esc(coverUrl) + '" alt="' + esc(c.title || c.name || '') + '" loading="lazy" decoding="async" data-gal-artist-cover-img="1" />'
+          : '';
+        const metaParts = [];
+        if (authorText) metaParts.push('<span class="gal-artist-meta-author" title="' + esc(authorText) + '">' + esc(authorText) + '</span>');
+        if (c.year) metaParts.push('<span>' + esc(String(c.year)) + '</span>');
+        if (!authorText && c.publisher) metaParts.push('<span class="gal-artist-meta-author" title="' + esc(c.publisher) + '">' + esc(c.publisher) + '</span>');
+        if (!hasMeta) metaParts.push('<span class="gal-artist-pending-pill">待补录</span>');
+        if (metaParts.length === 0) metaParts.push('<span>' + formatBytes(c.sizeBytes) + '</span>');
+        const descPreviewHtml = c.descriptionPreview
+          ? '<div class="gal-artist-desc-preview" title="' + esc(c.descriptionPreview) + '">' + esc(c.descriptionPreview) + '</div>'
+          : '';
+        const readBtnLabel = isBundle ? '分卷' : '翻阅';
 
         return (
+          '<article class="gal-artist-card" data-gal-artist-id="' + esc(c.id) + '" data-gal-artist-work-key="' + esc(c.workKey || '') + '">' +
+            '<div class="' + coverClass + '" data-gal-artist-detail="' + esc(c.id) + '" title="查看画集详情与简介">' +
+              imgHtml +
+              '<div class="gal-artist-cover-placeholder" aria-hidden="true">' +
+                '<span class="gal-artist-placeholder-kind">' + esc(placeholderKind) + '</span>' +
+                '<strong>' + esc(c.title || c.name || '') + '</strong>' +
+                (placeholderSub ? '<span class="t-num">' + esc(placeholderSub) + '</span>' : '') +
+              '</div>' +
+              '<span class="gal-artist-badge' + (hasMeta ? '' : ' is-pending') + '">' + esc(catLabel) + '</span>' +
+              '<button class="gal-artist-heart-btn' + (isLoved ? ' is-loved' : '') + '" type="button" data-gal-love-artist-id="' + esc(c.id) + '" aria-pressed="' + (isLoved ? 'true' : 'false') + '" title="' + (isLoved ? '取消红心精选' : '加入红心精选') + '">' + (isLoved ? '♥' : '♡') + '</button>' +
+              '<span class="gal-artist-size-badge t-num" title="' + esc(formatBytes(c.sizeBytes)) + '">' + esc(pageBadge) + '</span>' +
+            '</div>' +
+            '<div class="gal-artist-body">' +
+              '<div class="gal-artist-title" data-gal-artist-detail="' + esc(c.id) + '" title="' + esc(c.originalTitle ? (c.title + ' / ' + c.originalTitle) : (c.title || c.name || '')) + '">' + esc(c.title || c.name || '') + '</div>' +
+              '<div class="gal-artist-meta t-num">' + metaParts.join('') + '</div>' +
+              descPreviewHtml +
+              '<div class="gal-artist-actions">' +
+                '<button class="btn btn-mini btn-primary" type="button" data-gal-artist-detail="' + esc(c.id) + '">详情</button>' +
+                '<button class="btn btn-mini" type="button" data-gal-open-artist="' + esc(c.id) + '">' + esc(readBtnLabel) + '</button>' +
+                '<button class="btn btn-mini" type="button" data-gal-open-col-player="' + esc(c.id) + '" title="使用 NeeView 打开">NeeView</button>' +
+                '<button class="btn btn-mini" type="button" data-gal-reveal-col="' + esc(c.id) + '" title="在资源管理器中定位">定位</button>' +
+              '</div>' +
+            '</div>' +
+          '</article>'
+        );
+      }
+
+      function renderArtistCollectionsSection(collections, compactHeading) {
+        if (!collections || collections.length === 0) return '';
+        let displayList = collections;
+        if (compactHeading) {
+          const starredFirst = [];
+          const regular = [];
+          for (const c of collections) {
+            if (c && c.workKey && getGalleryMark(c.workKey).starred) starredFirst.push(c);
+            else regular.push(c);
+          }
+          displayList = starredFirst.concat(regular).slice(0, GAL_ARTIST_HOME_PREVIEW_COUNT);
+        }
+        const cards = displayList.map((c) => renderArtistCollectionCardHtml(c)).join('');
+        const densityCls = 'density-' + esc(galleryState.density || 'standard');
+        return (
           '<div class="gal-section-subhead">' +
-            '<h3>作品集、设定集 · 镇馆大画册 <span class="t-num" style="font-size:12.5px;color:var(--ink-3);font-weight:400;">' + collections.length + ' 部</span></h3>' +
-            (compactHeading ? '<button class="btn btn-mini" type="button" data-gal-hall="artists">进入作品集专馆 →</button>' : '') +
+            '<h3>作品集、设定集 · 精选预览 <span class="t-num" style="font-size:12.5px;color:var(--ink-3);font-weight:400;">' + collections.length + ' 本</span></h3>' +
+            (compactHeading ? '<button class="btn btn-mini btn-primary" type="button" data-gal-hall="artists">查看全部 ' + collections.length + ' 本 →</button>' : '') +
           '</div>' +
-          '<div class="gal-artist-grid">' + cards + '</div>'
+          '<div class="gal-artist-grid ' + densityCls + '">' + cards + '</div>'
         );
       }
 
@@ -18806,6 +19758,107 @@
                 '</div>') +
           '</div>'
         );
+      }
+
+      function renderArtistReaderBriefBar(activeArtist) {
+        if (!activeArtist) return '';
+        const detailHit = galleryState.artistDetailCache && galleryState.artistDetailCache[activeArtist.id];
+        const detailMeta = detailHit && detailHit.metadata ? detailHit.metadata : null;
+        const fullDesc = String((detailMeta && detailMeta.description) || activeArtist.description || '').trim();
+        const previewDesc = String(activeArtist.descriptionPreview || fullDesc || '').trim();
+        const creators = (detailMeta && Array.isArray(detailMeta.creators) && detailMeta.creators.length)
+          ? detailMeta.creators
+          : (Array.isArray(activeArtist.creators) ? activeArtist.creators : []);
+        const publisher = String((detailMeta && detailMeta.publisher) || activeArtist.publisher || '').trim();
+        const year = Number((detailMeta && detailMeta.year) || activeArtist.year || 0);
+        const isbn = String((detailMeta && detailMeta.isbn) || activeArtist.isbn || '').trim();
+        const origTitle = String((detailMeta && detailMeta.originalTitle) || activeArtist.originalTitle || '').trim();
+        const relatedWork = String((detailMeta && detailMeta.relatedWork) || activeArtist.relatedWork || '').trim();
+        const catLabel = activeArtist.hasMetadata ? (String(activeArtist.categoryLabel || '').trim() || '其他画册') : '待补录';
+        const isOpen = Boolean(galleryState.artistReaderBriefExpanded);
+        const summaryChips = [
+          '<span class="vid-meta-chip' + (activeArtist.hasMetadata ? ' is-accent' : '') + '">' + esc(catLabel) + '</span>'
+        ];
+        if (creators.length > 0) {
+          summaryChips.push('<span class="vid-meta-chip" title="主创">' + esc(creators.slice(0, 2).join(' / ') + (creators.length > 2 ? ' 等' : '')) + '</span>');
+        }
+        if (publisher || year) {
+          summaryChips.push('<span class="vid-meta-chip t-num">' + esc([publisher, year ? (year + ' 年') : ''].filter(Boolean).join(' · ')) + '</span>');
+        }
+        const metaItems = [];
+        if (origTitle) metaItems.push('<span>原名：' + esc(origTitle) + '</span>');
+        if (relatedWork) metaItems.push('<span>关联作品：' + esc(relatedWork) + '</span>');
+        if (isbn) {
+          metaItems.push(
+            '<span class="t-num">ISBN：<code>' + esc(isbn) + '</code> ' +
+            '<button class="gal-art-copy-btn" type="button" data-gal-copy-isbn="' + esc(isbn) + '">复制</button></span>'
+          );
+        }
+        const descHtml = fullDesc
+          ? '<p class="gal-art-desc-text">' + esc(fullDesc) + '</p>'
+          : (previewDesc
+              ? '<p class="gal-art-desc-text">' + esc(previewDesc) + '</p>'
+              : '<div style="font-size:12.5px;color:var(--ink-3);">暂无外部官方简介，可点击右侧「详情档案」查看或手动补录元数据。</div>');
+        return (
+          '<section id="galArtistReaderBrief" class="gal-art-brief-bar' + (isOpen ? ' is-open' : '') + '">' +
+            '<div class="gal-art-brief-top">' +
+              '<div class="gal-art-brief-summary">' +
+                summaryChips.join('') +
+                (previewDesc ? '<span class="gal-art-brief-snippet" title="' + esc(previewDesc) + '">' + esc(previewDesc) + '</span>' : '<span class="gal-art-brief-snippet" style="color:var(--ink-3);">暂无简介摘要</span>') +
+              '</div>' +
+              '<div class="gal-art-brief-controls">' +
+                '<button id="galArtistBriefToggleBtn" class="btn btn-mini" type="button" data-gal-artist-brief-toggle="1" aria-expanded="' + (isOpen ? 'true' : 'false') + '">' +
+                  (isOpen ? '收起简介 ▴' : '展开简介 ▾') +
+                '</button>' +
+                '<button class="btn btn-mini btn-primary" type="button" data-gal-artist-detail="' + esc(activeArtist.id) + '">详情档案</button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="gal-art-brief-collapse">' +
+              '<div class="gal-art-brief-inner">' +
+                '<div class="gal-art-brief-body">' +
+                  (metaItems.length ? '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;font-size:12.5px;color:var(--ink-2);">' + metaItems.join('') + '</div>' : '') +
+                  descHtml +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+          '</section>'
+        );
+      }
+
+      function renderArtistReaderStatePanel(activeArtist) {
+        if (!activeArtist) return '';
+        const err = galleryState.artistPagesError;
+        if (err && err.id === activeArtist.id) {
+          const title = err.locked
+            ? '该限制级画集当前处于上锁状态'
+            : (err.offline ? '画集所在硬盘当前离线' : '加载画集内页清单失败');
+          const actions = [];
+          if (err.locked) {
+            actions.push('<button class="btn btn-primary" type="button" id="galArtistUnlockBtn">解锁限制级内容</button>');
+          } else {
+            actions.push('<button class="btn btn-primary" type="button" data-gal-artist-retry-pages="' + esc(activeArtist.id) + '">重试加载内页</button>');
+          }
+          actions.push('<button class="btn" type="button" data-gal-artist-detail="' + esc(activeArtist.id) + '">查看详情档案</button>');
+          if (!err.locked && !err.offline) {
+            actions.push('<button class="btn" type="button" data-gal-reveal-col="' + esc(activeArtist.id) + '">打开所在文件夹</button>');
+          }
+          return (
+            '<div class="gal-art-reader-state" role="alert">' +
+              '<h4>' + esc(title) + '</h4>' +
+              '<p>' + esc(err.message || '请稍后重试') + '</p>' +
+              '<div class="gal-art-reader-state-actions">' + actions.join('') + '</div>' +
+            '</div>'
+          );
+        }
+        if (galleryState.artistPagesLoadingId === activeArtist.id) {
+          return (
+            '<div class="gal-art-reader-state" aria-live="polite">' +
+              '<h4>正在按需解析画集页目…</h4>' +
+              '<p>直接读取本地归档目录（通常耗时 10–30 毫秒），不会修改或解压原件。</p>' +
+            '</div>'
+          );
+        }
+        return '';
       }
 
       function renderWeCardHtml(item, idx, openAttr) {
@@ -19162,6 +20215,16 @@
         const activeArtist = galleryState.activeArtistId
           ? artistCols.find((c) => c.id === galleryState.activeArtistId)
           : null;
+        const isArtistsHall = !activeArtist && galleryState.hall === 'artists';
+        const artistFacets = (isArtistsHall && typeof collectArtistCollectionFacets === 'function')
+          ? collectArtistCollectionFacets(artistCols)
+          : null;
+        const filteredArtists = isArtistsHall
+          ? (typeof computeFilteredArtistCollections === 'function' ? computeFilteredArtistCollections(artistCols) : artistCols.slice())
+          : [];
+        if (isArtistsHall) {
+          galleryState.lastFilteredArtists = filteredArtists;
+        }
 
         const filtered = computeFilteredGalleryItems();
         galleryState.lastFilteredList = filtered;
@@ -19285,49 +20348,130 @@
           }
         }
 
+        // 作品集、设定集专馆：动态聚合分类 Chips 直接外露，其余多维筛选放入折叠抽屉
+        let artistPrimarySubHtml = '';
+        if (isArtistsHall && artistFacets && artistFacets.categories.length > 0) {
+          const curCat = galleryState.artistCategory || 'ALL';
+          const catChips = [
+            '<button class="gal-tag-chip ' + (curCat === 'ALL' ? 'active' : '') + '" type="button" data-gal-artist-cat="ALL">全部分类 <span class="t-num">' + artistFacets.total + '</span></button>'
+          ];
+          for (const [catName, catCnt] of artistFacets.categories) {
+            catChips.push(
+              '<button class="gal-tag-chip ' + (curCat === catName ? 'active' : '') + '" type="button" data-gal-artist-cat="' + esc(catName) + '">' +
+                esc(catName) + ' <span class="t-num">' + catCnt + '</span>' +
+              '</button>'
+            );
+          }
+          artistPrimarySubHtml =
+            '<div class="gal-sub-strip">' +
+              '<span class="gal-strip-label">画集分类</span>' +
+              catChips.join('') +
+              '<span class="t-num" style="margin-left:auto;font-size:11.5px;color:var(--ink-3);white-space:nowrap;">已匹配 ' + filteredArtists.length + ' / 共 ' + artistFacets.total + ' 本</span>' +
+            '</div>';
+        }
+
         // 主体展示区构建
         let stageHtml = '';
+        let initialStreamMeta = null;
+        let streamListRef = filtered;
+        let artistReaderBlocked = false;
         if (activeArtist) {
-          // 单个画师作品集/设定集内部视图
+          // 单个画师作品集/设定集内部视图（按需拉页 + 顶栏可折叠简介条）
+          const cachedPages = galleryState.artistPagesCache && galleryState.artistPagesCache[activeArtist.id];
+          const isBundle = Boolean(activeArtist.archiveBundle || activeArtist.mode === 'archive-bundle' || (cachedPages && cachedPages.archiveBundle));
+          const isPdfBundle = isArtistCollectionPdfBundle(activeArtist) || (cachedPages && Array.isArray(cachedPages.nestedArchives) && cachedPages.nestedArchives.some((s) => String((s && (s.ext || s.name)) || '').toLowerCase().endsWith('.pdf')));
+          const effPages = getArtistCollectionEffectivePages(activeArtist);
+          const isLovedCol = Boolean(activeArtist.workKey && getGalleryMark(activeArtist.workKey).starred);
+          const countLabel = isBundle
+            ? ((effPages > 0 ? (effPages + ' 页 · ') : '') + ((activeArtist.nestedArchives ? activeArtist.nestedArchives.length : 0) + ' 个内嵌文件 · ') + formatBytes(activeArtist.sizeBytes))
+            : ((activeArtist.pageCount || effPages || 0) + ' 页 · ' + formatBytes(activeArtist.sizeBytes));
           const headerBar =
             '<div class="gal-section-subhead">' +
               '<h3>' +
                 '<button class="btn btn-mini" type="button" id="galExitArtistBtn">← 返回画廊</button>' +
-                '<span>' + esc(activeArtist.title) + '</span>' +
-                '<span class="t-num" style="font-size:12.5px;color:var(--ink-3);font-weight:400;">' +
-                  (activeArtist.mode === 'archive-bundle'
-                    ? ((activeArtist.nestedArchives ? activeArtist.nestedArchives.length : 0) + ' 本内嵌分卷 · ' + formatBytes(activeArtist.sizeBytes))
-                    : (activeArtist.pageCount + ' 页 · ' + formatBytes(activeArtist.sizeBytes))) +
-                '</span>' +
+                '<span>' + esc(activeArtist.title || activeArtist.name || '') + '</span>' +
+                '<span class="t-num" style="font-size:12.5px;color:var(--ink-3);font-weight:400;">' + esc(countLabel) + '</span>' +
               '</h3>' +
               '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-                '<button class="btn btn-mini btn-primary" type="button" data-gal-open-col-player="' + esc(activeArtist.id) + '">用 NeeView 畅读</button>' +
+                '<button class="btn btn-mini' + (isLovedCol ? ' is-loved' : '') + '" type="button" data-gal-love-artist-id="' + esc(activeArtist.id) + '" aria-pressed="' + (isLovedCol ? 'true' : 'false') + '">' + (isLovedCol ? '♥ 已收藏' : '♡ 收藏') + '</button>' +
+                '<button class="btn btn-mini" type="button" data-gal-artist-detail="' + esc(activeArtist.id) + '">详情档案</button>' +
+                (isBundle ? '<button class="btn btn-mini btn-primary" type="button" data-gal-launch-col="' + esc(activeArtist.id) + '">本机应用打开</button>' : '') +
+                '<button class="btn btn-mini' + (isBundle ? '' : ' btn-primary') + '" type="button" data-gal-open-col-player="' + esc(activeArtist.id) + '">用 NeeView 畅读</button>' +
                 '<button class="btn btn-mini" type="button" data-gal-reveal-col="' + esc(activeArtist.id) + '">打开所在文件夹</button>' +
               '</div>' +
             '</div>';
+          const briefBarHtml = renderArtistReaderBriefBar(activeArtist);
+          const readerStateHtml = renderArtistReaderStatePanel(activeArtist);
 
-          if (activeArtist.mode === 'archive-bundle') {
-            const subs = activeArtist.nestedArchives || [];
-            stageHtml = headerBar +
+          if (isBundle) {
+            artistReaderBlocked = true;
+            const subs = (cachedPages && Array.isArray(cachedPages.nestedArchives) && cachedPages.nestedArchives.length)
+              ? cachedPages.nestedArchives
+              : (activeArtist.nestedArchives || []);
+            const bundleIntro = isPdfBundle
+              ? '提示：该画集为内嵌 PDF 压缩包' + (effPages > 0 ? ('（官方标注 ' + effPages + ' 页）') : '') + '，浏览器暂不支持直接拆页流式预览。可使用上方「本机应用打开」或「用 NeeView 畅读」直接查阅，原件严格只读不改动。'
+              : '该合集为外层 ZIP 归档包，内部收录 <strong>' + subs.length + ' 份内嵌归档文件</strong>。点击上方「用 NeeView 畅读」或「本机应用打开」可直接翻阅全部分卷，无需手工解压。';
+            stageHtml = headerBar + briefBarHtml +
               '<div class="gal-bundle-panel">' +
-                '<div style="font-size:13.5px;color:var(--ink-2);">该合集为外层 ZIP 套壳，内部收录 <strong>' + subs.length + ' 本独立单行本压缩包（.7z）</strong>。点击上方「用 NeeView 畅读」可直接嵌套翻阅全部分卷，无需手工解压！</div>' +
-                '<div class="gal-bundle-list">' +
-                  subs.map((s, idx) =>
-                    '<div class="gal-bundle-item">' +
-                      '<span class="gal-bundle-name" title="' + esc(s.relName) + '"><span class="t-num" style="color:var(--ink-3);margin-right:6px;">#' + (idx + 1) + '</span>' + esc(s.name) + '</span>' +
-                      '<span class="t-num" style="color:var(--ink-3);flex-shrink:0;">' + formatBytes(s.sizeBytes) + '</span>' +
+                '<div style="font-size:13.5px;color:var(--ink-2);line-height:1.6;">' + bundleIntro + '</div>' +
+                (subs.length > 0
+                  ? '<div class="gal-bundle-list">' +
+                      subs.map((s, idx) =>
+                        '<div class="gal-bundle-item">' +
+                          '<span class="gal-bundle-name" title="' + esc(s.relName || s.name || '') + '"><span class="t-num" style="color:var(--ink-3);margin-right:6px;">#' + (idx + 1) + '</span>' + esc(s.name || s.relName || '') + '</span>' +
+                          '<span class="t-num" style="color:var(--ink-3);flex-shrink:0;">' + formatBytes(s.sizeBytes || 0) + '</span>' +
+                        '</div>'
+                      ).join('') +
                     '</div>'
-                  ).join('') +
-                '</div>' +
+                  : '') +
               '</div>';
+          } else if (readerStateHtml) {
+            artistReaderBlocked = true;
+            stageHtml = headerBar + briefBarHtml + readerStateHtml;
           } else {
             const subFolderHtml = renderArtistChaptersSection(activeArtist);
-            stageHtml = headerBar + subFolderHtml;
+            stageHtml = headerBar + briefBarHtml + subFolderHtml;
           }
         } else {
           // 顶层视图：画师与作品集 & Wallpaper Engine 动态壁纸同级一等展示
-          if (galleryState.hall === 'artists') {
-            stageHtml += renderArtistCollectionsSection(artistCols, false);
+          if (isArtistsHall) {
+            stageHtml +=
+              '<div class="gal-section-subhead">' +
+                '<h3>作品集、设定集 <span class="t-num" style="font-size:12.5px;color:var(--ink-3);font-weight:400;">当前匹配 ' + filteredArtists.length + ' / 共 ' + artistCols.length + ' 本</span></h3>' +
+              '</div>';
+            if (filteredArtists.length === 0) {
+              stageHtml += typeof renderEmptyStateCard === 'function'
+                ? renderEmptyStateCard({
+                    icon: ICONS.book || ICONS.image || ICONS.grid,
+                    title: '当前筛选条件下暂无匹配画集',
+                    desc: '试试放宽分类、年份、语言、出版社或画风/题材条件，或清空搜索关键词重新浏览。',
+                    actionsHtml: '<button class="btn btn-primary" type="button" id="galArtistEmptyResetBtn">清空全部筛选</button>'
+                  })
+                : '<div class="empty-state"><h3>当前筛选条件下暂无匹配画集</h3><p>试试放宽筛选条件或清空搜索关键词。</p><button class="btn btn-primary" type="button" id="galArtistEmptyResetBtn">清空全部筛选</button></div>';
+            } else {
+              const initBatch = Math.max(
+                typeof GAL_ARTIST_INITIAL_BATCH === 'number' ? GAL_ARTIST_INITIAL_BATCH : 48,
+                Number(galleryState.artistLimit) || 48
+              );
+              const artistSlice = filteredArtists.slice(0, initBatch);
+              const artistCardsHtml = typeof renderArtistCollectionCardHtml === 'function'
+                ? artistSlice.map((c) => renderArtistCollectionCardHtml(c)).join('')
+                : '';
+              initialStreamMeta = {
+                mode: 'artists',
+                renderedCount: artistSlice.length,
+                totalCount: filteredArtists.length,
+                colCount: 0,
+                colHeights: [],
+                unitLabel: '本'
+              };
+              streamListRef = filteredArtists;
+              stageHtml +=
+                '<div id="galItemsContainer" class="gal-artist-grid density-' + esc(galleryState.density || 'standard') + '" data-gal-layout-mode="artists">' +
+                  artistCardsHtml +
+                '</div>' +
+                buildGalleryStreamFooterHtml(artistSlice.length, filteredArtists.length, '本');
+            }
           } else if (galleryState.hall === 'wallpaper-engine') {
             const we = g.wallpaperEngine;
             stageHtml +=
@@ -19344,9 +20488,8 @@
           }
         }
 
-        // 渲染图片网格/多列平衡瀑布流（多卷合集包本身无单页，画师专馆仅在无散图时隐藏空网格）
-        const needGrid = !(activeArtist && activeArtist.mode === 'archive-bundle') && !(galleryState.hall === 'artists' && !activeArtist && filtered.length === 0);
-        let initialStreamMeta = null;
+        // 渲染图片网格/多列平衡瀑布流（多卷/PDF 归档包、按需拉页加载/报错态及画集专馆无限流不渲染散图网格）
+        const needGrid = !artistReaderBlocked && !isArtistsHall;
         if (needGrid) {
           if (galleryState.batchMode && galleryState.hall !== 'wallpaper-engine') {
             stageHtml +=
@@ -19419,17 +20562,30 @@
         const activeFilterChips = [];
         const tierLabelMap = { '4k+': '4K+', '2k': '2K', '1080p': '1080P', 'sd': '标准' };
         const orientLabelMap = { landscape: '横屏', portrait: '竖屏', ultrawide: '超宽屏', square: '方图' };
-        if (!isWeHall && galleryState.tier && galleryState.tier !== 'ALL') activeFilterChips.push({ k: 'tier', label: '分辨率: ' + (tierLabelMap[galleryState.tier] || galleryState.tier) });
-        if (!isWeHall && galleryState.orientation && galleryState.orientation !== 'ALL') activeFilterChips.push({ k: 'orientation', label: '方向: ' + (orientLabelMap[galleryState.orientation] || galleryState.orientation) });
-        if (!isWeHall && galleryState.year && galleryState.year !== 'ALL') activeFilterChips.push({ k: 'year', label: '年份: ' + galleryState.year });
-        if (galleryState.artHall && galleryState.artHall !== 'ALL') activeFilterChips.push({ k: 'artHall', label: '大馆: ' + galleryState.artHall.replace(/^\d+\./, '') });
-        if (galleryState.artChannel && galleryState.artChannel !== 'ALL') activeFilterChips.push({ k: 'artChannel', label: '频道: ' + galleryState.artChannel.replace(/^\d+\./, '') });
-        if (galleryState.tag && galleryState.tag !== 'ALL') activeFilterChips.push({ k: 'tag', label: '标签: ' + galleryState.tag });
-        if (isWeHall && galleryState.weType && galleryState.weType !== 'ALL') activeFilterChips.push({ k: 'weType', label: '类型: ' + (typeof WE_TYPE_LABELS !== 'undefined' && WE_TYPE_LABELS[galleryState.weType] ? WE_TYPE_LABELS[galleryState.weType] : galleryState.weType) });
-        if (isWeHall && galleryState.wePlaylist && galleryState.wePlaylist !== 'ALL') activeFilterChips.push({ k: 'wePlaylist', label: '合集: ' + (galleryState.wePlaylist === '__LOVED__' ? '红心动态壁纸' : galleryState.wePlaylist) });
-        if (isWeHall && galleryState.weTag && galleryState.weTag !== 'ALL') activeFilterChips.push({ k: 'weTag', label: '官方标签: ' + galleryState.weTag });
+        if (isArtistsHall) {
+          if (galleryState.artistCategory && galleryState.artistCategory !== 'ALL') activeFilterChips.push({ k: 'artistCategory', label: '分类: ' + galleryState.artistCategory });
+          if (galleryState.artistYear && galleryState.artistYear !== 'ALL') activeFilterChips.push({ k: 'artistYear', label: '年份: ' + galleryState.artistYear });
+          if (galleryState.artistLang && galleryState.artistLang !== 'ALL') activeFilterChips.push({ k: 'artistLang', label: '语言: ' + galleryState.artistLang });
+          if (galleryState.artistPublisher && galleryState.artistPublisher !== 'ALL') activeFilterChips.push({ k: 'artistPublisher', label: '出版社: ' + galleryState.artistPublisher });
+          if (galleryState.artistStyle && galleryState.artistStyle !== 'ALL') activeFilterChips.push({ k: 'artistStyle', label: '画风/题材: ' + galleryState.artistStyle });
+          if (galleryState.artistMetaState === 'enriched') activeFilterChips.push({ k: 'artistMetaState', label: '元数据: 已有元数据' });
+          else if (galleryState.artistMetaState === 'pending') activeFilterChips.push({ k: 'artistMetaState', label: '元数据: 待补录' });
+          if (galleryState.artistLovedOnly) activeFilterChips.push({ k: 'artistLovedOnly', label: '仅看红心' });
+        } else {
+          if (!isWeHall && galleryState.tier && galleryState.tier !== 'ALL') activeFilterChips.push({ k: 'tier', label: '分辨率: ' + (tierLabelMap[galleryState.tier] || galleryState.tier) });
+          if (!isWeHall && galleryState.orientation && galleryState.orientation !== 'ALL') activeFilterChips.push({ k: 'orientation', label: '方向: ' + (orientLabelMap[galleryState.orientation] || galleryState.orientation) });
+          if (!isWeHall && galleryState.year && galleryState.year !== 'ALL') activeFilterChips.push({ k: 'year', label: '年份: ' + galleryState.year });
+          if (galleryState.artHall && galleryState.artHall !== 'ALL') activeFilterChips.push({ k: 'artHall', label: '大馆: ' + galleryState.artHall.replace(/^\d+\./, '') });
+          if (galleryState.artChannel && galleryState.artChannel !== 'ALL') activeFilterChips.push({ k: 'artChannel', label: '频道: ' + galleryState.artChannel.replace(/^\d+\./, '') });
+          if (galleryState.tag && galleryState.tag !== 'ALL') activeFilterChips.push({ k: 'tag', label: '标签: ' + galleryState.tag });
+          if (isWeHall && galleryState.weType && galleryState.weType !== 'ALL') activeFilterChips.push({ k: 'weType', label: '类型: ' + (typeof WE_TYPE_LABELS !== 'undefined' && WE_TYPE_LABELS[galleryState.weType] ? WE_TYPE_LABELS[galleryState.weType] : galleryState.weType) });
+          if (isWeHall && galleryState.wePlaylist && galleryState.wePlaylist !== 'ALL') activeFilterChips.push({ k: 'wePlaylist', label: '合集: ' + (galleryState.wePlaylist === '__LOVED__' ? '红心动态壁纸' : galleryState.wePlaylist) });
+          if (isWeHall && galleryState.weTag && galleryState.weTag !== 'ALL') activeFilterChips.push({ k: 'weTag', label: '官方标签: ' + galleryState.weTag });
+        }
         if (galleryState.query && galleryState.query.trim()) activeFilterChips.push({ k: 'query', label: '搜索: ' + galleryState.query.trim().slice(0, 18) });
-        const advKeys = new Set(['tier', 'orientation', 'year', 'tag', 'weTag']);
+        const advKeys = isArtistsHall
+          ? new Set(['artistYear', 'artistLang', 'artistPublisher', 'artistStyle'])
+          : new Set(['tier', 'orientation', 'year', 'tag', 'weTag']);
         const advActiveCount = activeFilterChips.filter((c) => advKeys.has(c.k)).length;
         const activeChipsHtml = activeFilterChips.length > 0
           ? '<div class="active-filter-chips" id="galActiveFilterChips">' +
@@ -19437,11 +20593,45 @@
               '<button type="button" class="active-filter-clear" id="galClearAllFiltersBtn">清除全部</button>' +
             '</div>'
           : '';
-        const primaryStripsContent = artSubHtml + wePrimarySubHtml;
+        const primaryStripsContent = artSubHtml + wePrimarySubHtml + artistPrimarySubHtml;
         const primaryStripsHtml = primaryStripsContent
           ? '<div class="gal-primary-strips" id="galPrimaryStrips">' + primaryStripsContent + '</div>'
           : '';
-        const advSelectRowHtml = !isWeHall
+        let artistAdvRowHtml = '';
+        if (isArtistsHall && artistFacets) {
+          const curYr = String(galleryState.artistYear || 'ALL');
+          const curLang = String(galleryState.artistLang || 'ALL');
+          const curPub = String(galleryState.artistPublisher || 'ALL');
+          const curStyle = String(galleryState.artistStyle || 'ALL');
+          const styleOpts = [];
+          if (artistFacets.styles.length > 0) {
+            styleOpts.push('<optgroup label="画风">' + artistFacets.styles.map(([v, cnt]) => '<option value="' + esc(v) + '"' + (curStyle === v ? ' selected' : '') + '>' + esc(v) + ' (' + cnt + ')</option>').join('') + '</optgroup>');
+          }
+          if (artistFacets.genres.length > 0) {
+            styleOpts.push('<optgroup label="题材">' + artistFacets.genres.map(([v, cnt]) => '<option value="' + esc(v) + '"' + (curStyle === v ? ' selected' : '') + '>' + esc(v) + ' (' + cnt + ')</option>').join('') + '</optgroup>');
+          }
+          artistAdvRowHtml =
+            '<div class="gal-filter-row gal-artist-facet-row">' +
+              '<span class="gal-strip-label">出版维度</span>' +
+              '<select id="galArtistYearSelect" class="gal-select" aria-label="出版年份">' +
+                '<option value="ALL"' + (curYr === 'ALL' ? ' selected' : '') + '>全部年份</option>' +
+                artistFacets.years.map(([y, cnt]) => '<option value="' + y + '"' + (curYr === String(y) ? ' selected' : '') + '>' + y + ' 年 (' + cnt + ')</option>').join('') +
+              '</select>' +
+              '<select id="galArtistLangSelect" class="gal-select" aria-label="语言">' +
+                '<option value="ALL"' + (curLang === 'ALL' ? ' selected' : '') + '>全部语言</option>' +
+                artistFacets.languages.map(([lg, cnt]) => '<option value="' + esc(lg) + '"' + (curLang === lg ? ' selected' : '') + '>' + esc(lg) + ' (' + cnt + ')</option>').join('') +
+              '</select>' +
+              '<select id="galArtistPubSelect" class="gal-select" aria-label="出版社">' +
+                '<option value="ALL"' + (curPub === 'ALL' ? ' selected' : '') + '>全部出版社 (' + artistFacets.publishers.length + ')</option>' +
+                artistFacets.publishers.map(([pb, cnt]) => '<option value="' + esc(pb) + '"' + (curPub === pb ? ' selected' : '') + '>' + esc(pb) + ' (' + cnt + ')</option>').join('') +
+              '</select>' +
+              '<select id="galArtistStyleSelect" class="gal-select" aria-label="画风与题材">' +
+                '<option value="ALL"' + (curStyle === 'ALL' ? ' selected' : '') + '>全部画风 / 题材</option>' +
+                styleOpts.join('') +
+              '</select>' +
+            '</div>';
+        }
+        const advSelectRowHtml = (!isWeHall && !isArtistsHall)
           ? '<div class="gal-filter-row">' +
               '<span class="gal-strip-label">画幅与年份</span>' +
               '<select id="galTierSelect" class="gal-select" aria-label="分辨率">' +
@@ -19464,12 +20654,55 @@
               '</select>' +
             '</div>'
           : '';
-        const layoutSegHtml = !isWeHall
+        const layoutSegHtml = (!isWeHall && !isArtistsHall)
           ? '<div class="gal-seg" aria-label="画廊视图布局">' +
               '<button type="button" class="' + (galleryState.layoutMode !== 'masonry' ? 'active' : '') + '" data-gal-layout="grid" title="规整统一网格">网格</button>' +
               '<button type="button" class="' + (galleryState.layoutMode === 'masonry' ? 'active' : '') + '" data-gal-layout="masonry" title="保留原图比例的多列瀑布流">瀑布流</button>' +
             '</div>'
           : '';
+        const headerSubtitleText = isArtistsHall
+          ? ('当前匹配 ' + filteredArtists.length + ' / 共 ' + artistCols.length + ' 本画集' + (artistFacets ? ('（已收录元数据 ' + artistFacets.enrichedCount + ' 本 · 可直览 ' + ((g.stats && g.stats.artistStreamablePages) || 0) + ' 页）') : ''))
+          : ('当前筛选 ' + filtered.length + ' 张 · 作品集、设定集 ' + artistCols.length + ' 部（可直览 ' + ((g.stats && g.stats.artistStreamablePages) || 0) + ' 页）');
+        const searchPlaceholder = isArtistsHall
+          ? '搜画集标题、原名/别名、作者、出版社、ISBN、关联作品或简介…'
+          : (isWeHall ? '搜动态壁纸标题、标签、简介或 Workshop ID…' : '在画廊内搜文件名、频道、标签、备注…');
+        const sortSelectControlHtml = isArtistsHall
+          ? '<select id="galArtistSortSelect" class="gal-select" aria-label="画集排序">' +
+              '<option value="default"' + ((galleryState.artistSort || 'default') === 'default' ? ' selected' : '') + '>默认 / 名称</option>' +
+              '<option value="year-desc"' + (galleryState.artistSort === 'year-desc' ? ' selected' : '') + '>年份：新 → 旧</option>' +
+              '<option value="year-asc"' + (galleryState.artistSort === 'year-asc' ? ' selected' : '') + '>年份：旧 → 新</option>' +
+              '<option value="pages-desc"' + (galleryState.artistSort === 'pages-desc' ? ' selected' : '') + '>页数：多 → 少</option>' +
+              '<option value="mtime-desc"' + (galleryState.artistSort === 'mtime-desc' ? ' selected' : '') + '>最近修改</option>' +
+              '<option value="loved-first"' + (galleryState.artistSort === 'loved-first' ? ' selected' : '') + '>红心优先</option>' +
+            '</select>'
+          : '<select id="galSortSelect" class="gal-select" aria-label="排序">' +
+              '<option value="natural"' + (galleryState.sortBy === 'natural' ? ' selected' : '') + '>默认顺序</option>' +
+              '<option value="mtime-desc"' + (galleryState.sortBy === 'mtime-desc' ? ' selected' : '') + '>最新修改</option>' +
+              (!isWeHall ? '<option value="res-desc"' + (galleryState.sortBy === 'res-desc' ? ' selected' : '') + '>分辨率从高到低</option>' : '') +
+              '<option value="size-desc"' + (galleryState.sortBy === 'size-desc' ? ' selected' : '') + '>体积从大到小</option>' +
+              '<option value="loved-first"' + (galleryState.sortBy === 'loved-first' ? ' selected' : '') + '>红心优先</option>' +
+            '</select>';
+        const trailingToolHtml = isArtistsHall
+          ? '<button id="galArtistLovedOnlyBtn" class="gal-toggle-pill ' + (galleryState.artistLovedOnly ? 'is-on' : '') + '" type="button" aria-pressed="' + (galleryState.artistLovedOnly ? 'true' : 'false') + '">' +
+              (galleryState.artistLovedOnly ? '♥ 仅看红心' : '♡ 仅看红心') + (artistFacets && artistFacets.lovedCount > 0 ? (' <span class="t-num">' + artistFacets.lovedCount + '</span>') : '') +
+            '</button>' +
+            '<select id="galArtistMetaStateSelect" class="gal-select" aria-label="元数据状态">' +
+              '<option value="ALL"' + ((galleryState.artistMetaState || 'ALL') === 'ALL' ? ' selected' : '') + '>全部元数据</option>' +
+              '<option value="enriched"' + (galleryState.artistMetaState === 'enriched' ? ' selected' : '') + '>已有元数据' + (artistFacets ? (' (' + artistFacets.enrichedCount + ')') : '') + '</option>' +
+              '<option value="pending"' + (galleryState.artistMetaState === 'pending' ? ' selected' : '') + '>待补录' + (artistFacets ? (' (' + artistFacets.pendingCount + ')') : '') + '</option>' +
+            '</select>'
+          : (isWeHall
+              ? '<select id="galWeMotionSelect" class="gal-select" aria-label="动态壁纸预览模式">' +
+                  '<option value="auto"' + (galleryState.weMotionMode === 'auto' ? ' selected' : '') + '>动态预览：自动</option>' +
+                  '<option value="hover"' + (galleryState.weMotionMode === 'hover' ? ' selected' : '') + '>动态预览：仅悬停</option>' +
+                  '<option value="off"' + (galleryState.weMotionMode === 'off' ? ' selected' : '') + '>动态预览：关闭</option>' +
+                '</select>'
+              : '<button id="galBatchModeBtn" class="gal-toggle-pill ' + (galleryState.batchMode ? 'is-on' : '') + '" type="button">' +
+                  (galleryState.batchMode ? '✓ 退出批量打标' : '批量打标') +
+                '</button>');
+        const drawerBodyHtml = isArtistsHall
+          ? artistAdvRowHtml
+          : (advSelectRowHtml + weExtraSubHtml + tagChipsHtml);
 
         $main.innerHTML =
           '<section class="panel">' +
@@ -19477,7 +20710,7 @@
               '<div>' +
                 '<h2 class="section-title">画廊工作台</h2>' +
                 '<div class="section-meta t-num" style="margin-top:3px;">' +
-                  '当前筛选 ' + filtered.length + ' 张 · 作品集、设定集 ' + artistCols.length + ' 部（可直览 ' + ((g.stats && g.stats.artistStreamablePages) || 0) + ' 页）' +
+                  headerSubtitleText +
                 '</div>' +
               '</div>' +
               '<div class="gal-head-actions">' +
@@ -19496,14 +20729,8 @@
             '</div>' +
 
             '<div class="gal-toolbar is-compact">' +
-              '<input id="galSearchInput" class="gal-search-input" type="search" value="' + esc(galleryState.query) + '" placeholder="' + (isWeHall ? '搜动态壁纸标题、标签、简介或 Workshop ID…' : '在画廊内搜文件名、频道、标签、备注…') + '" />' +
-              '<select id="galSortSelect" class="gal-select" aria-label="排序">' +
-                '<option value="natural"' + (galleryState.sortBy === 'natural' ? ' selected' : '') + '>默认顺序</option>' +
-                '<option value="mtime-desc"' + (galleryState.sortBy === 'mtime-desc' ? ' selected' : '') + '>最新修改</option>' +
-                (!isWeHall ? '<option value="res-desc"' + (galleryState.sortBy === 'res-desc' ? ' selected' : '') + '>分辨率从高到低</option>' : '') +
-                '<option value="size-desc"' + (galleryState.sortBy === 'size-desc' ? ' selected' : '') + '>体积从大到小</option>' +
-                '<option value="loved-first"' + (galleryState.sortBy === 'loved-first' ? ' selected' : '') + '>红心优先</option>' +
-              '</select>' +
+              '<input id="galSearchInput" class="gal-search-input" type="search" value="' + esc(galleryState.query) + '" placeholder="' + esc(searchPlaceholder) + '" />' +
+              sortSelectControlHtml +
               layoutSegHtml +
               '<select id="galDensitySelect" class="gal-select" aria-label="网格密度">' +
                 '<option value="compact"' + (galleryState.density === 'compact' ? ' selected' : '') + '>紧凑</option>' +
@@ -19514,15 +20741,7 @@
                 '<span>更多筛选 ' + (galleryState.advFiltersOpen ? '▴' : '▾') + '</span>' +
                 (advActiveCount > 0 ? '<span class="gal-filter-badge t-num">' + advActiveCount + '</span>' : '') +
               '</button>' +
-              (isWeHall
-                ? '<select id="galWeMotionSelect" class="gal-select" aria-label="动态壁纸预览模式">' +
-                    '<option value="auto"' + (galleryState.weMotionMode === 'auto' ? ' selected' : '') + '>动态预览：自动</option>' +
-                    '<option value="hover"' + (galleryState.weMotionMode === 'hover' ? ' selected' : '') + '>动态预览：仅悬停</option>' +
-                    '<option value="off"' + (galleryState.weMotionMode === 'off' ? ' selected' : '') + '>动态预览：关闭</option>' +
-                  '</select>'
-                : '<button id="galBatchModeBtn" class="gal-toggle-pill ' + (galleryState.batchMode ? 'is-on' : '') + '" type="button">' +
-                    (galleryState.batchMode ? '✓ 退出批量打标' : '批量打标') +
-                  '</button>') +
+              trailingToolHtml +
             '</div>' +
 
             primaryStripsHtml +
@@ -19531,9 +20750,7 @@
             '<div id="galAdvFilterDrawer" class="gal-adv-drawer' + (galleryState.advFiltersOpen ? ' is-open' : '') + '">' +
               '<div class="gal-adv-drawer-inner">' +
                 '<div class="gal-adv-drawer-card">' +
-                  advSelectRowHtml +
-                  weExtraSubHtml +
-                  tagChipsHtml +
+                  drawerBodyHtml +
                 '</div>' +
               '</div>' +
             '</div>' +
@@ -19541,9 +20758,10 @@
             stageHtml +
           '</section>';
         galleryStreamRuntime.meta = initialStreamMeta;
-        galleryStreamRuntime.listRef = filtered;
+        galleryStreamRuntime.listRef = streamListRef;
         if (initialStreamMeta) {
-          galleryState.limit = initialStreamMeta.renderedCount;
+          if (initialStreamMeta.mode === 'artists') galleryState.artistLimit = initialStreamMeta.renderedCount;
+          else galleryState.limit = initialStreamMeta.renderedCount;
         }
         setupGalleryStreamObserver();
         syncWeMotionPreviews();
@@ -19714,7 +20932,10 @@
         const container = document.getElementById('galItemsContainer');
         if (!container) return 0;
 
-        const step = Math.max(12, Number(batchSize) || GAL_STREAM_BATCH_SIZE);
+        const defaultBatch = (meta.mode === 'artists' && typeof GAL_ARTIST_PAGE_BATCH === 'number')
+          ? GAL_ARTIST_PAGE_BATCH
+          : GAL_STREAM_BATCH_SIZE;
+        const step = Math.max(12, Number(batchSize) || defaultBatch);
         const startIdx = meta.renderedCount;
         const endIdx = Math.min(list.length, startIdx + step);
         if (endIdx <= startIdx) return 0;
@@ -19759,6 +20980,13 @@
               colEls[c].insertAdjacentHTML('beforeend', pendingByCol[c].join(''));
             }
           }
+        } else if (meta.mode === 'artists') {
+          if (typeof renderArtistCollectionCardHtml !== 'function') return 0;
+          const chunks = [];
+          for (let i = startIdx; i < endIdx; i++) {
+            chunks.push(renderArtistCollectionCardHtml(list[i]));
+          }
+          container.insertAdjacentHTML('beforeend', chunks.join(''));
         } else if (meta.mode === 'we') {
           const chunks = [];
           for (let i = startIdx; i < endIdx; i++) {
@@ -19775,7 +21003,8 @@
         }
 
         meta.renderedCount = endIdx;
-        galleryState.limit = endIdx;
+        if (meta.mode === 'artists') galleryState.artistLimit = endIdx;
+        else galleryState.limit = endIdx;
         syncGalleryStreamFooterDom(meta);
         return endIdx - startIdx;
       }
@@ -19836,7 +21065,10 @@
               }
               return;
             }
-            const added = appendGalleryNextBatch(GAL_STREAM_BATCH_SIZE);
+            const nextBatchStep = (curMeta.mode === 'artists' && typeof GAL_ARTIST_PAGE_BATCH === 'number')
+              ? GAL_ARTIST_PAGE_BATCH
+              : GAL_STREAM_BATCH_SIZE;
+            const added = appendGalleryNextBatch(nextBatchStep);
             if (added > 0 && curMeta.renderedCount < curMeta.totalCount) {
               const sEl = document.getElementById('galLoadSentinel');
               if (sEl && typeof sEl.getBoundingClientRect === 'function' && typeof window !== 'undefined') {
@@ -19878,6 +21110,9 @@
         galleryState.artistChaptersExpanded = false;
         galleryState.artistChaptersHidden = false;
         galleryState.artistChapterQuery = '';
+        galleryState.artistReaderBriefExpanded = false;
+        galleryState.artistPagesError = null;
+        galleryState.artistPagesLoadingId = '';
         galleryState.limit = 40;
         popOverlayLayer('gallery-artist', options);
         if (!options.silent && state.activeCategory === 'gallery' && state.galleryView === 'studio') {
@@ -20105,8 +21340,11 @@
             ['画面方向', orientMap[item.orientation] || '—'],
             ['文件体积', formatBytes(item.sizeBytes || 0)],
             ['年份', item.year ? (item.year + ' 年') : '—'],
-            ['归属分类', item._isArtistPage ? ('画师画集 · ' + (item._collectionTitle || '')) : ((item.artHall ? item.artHall.replace(/^\d+\./, '') + ' / ' : '') + (item.artChannel || item.subGroup || item.hall))]
+            ['归属分类', item._isArtistPage ? ('画集 · ' + (item._collectionTitle || '') + (item.subGroup && item.subGroup !== '(根目录)' && item.subGroup !== item._collectionTitle ? (' / ' + item.subGroup) : '')) : ((item.artHall ? item.artHall.replace(/^\d+\./, '') + ' / ' : '') + (item.artChannel || item.subGroup || item.hall))]
           ];
+          if (item._isArtistPage && Number.isInteger(item._pageIndex)) {
+            metaRows.push(['画集页码', '第 ' + (item._pageIndex + 1) + ' 页']);
+          }
         }
         const cleanWeDesc = isWe ? formatWeDescription(item.weDescription) : '';
         $galLbMeta.innerHTML =
@@ -20529,7 +21767,712 @@
         runBatchMutation({ mode: 'import', merge: $galImportMergeCheck.checked, entries });
       });
 
+      // ================= V3.3 画集详情档案弹窗与手动元数据编辑 =================
+      const $galArtDlg = document.getElementById('galleryArtistDetailDialog');
+      const $galArtDlgTitle = document.getElementById('galArtDlgTitle');
+      const $galArtDlgHeadBadge = document.getElementById('galArtDlgHeadBadge');
+      const $galArtDlgBody = document.getElementById('galArtDlgBody');
+      const $galArtDlgPrevBtn = document.getElementById('galArtDlgPrevBtn');
+      const $galArtDlgNextBtn = document.getElementById('galArtDlgNextBtn');
+      const $galArtDlgCloseBtn = document.getElementById('galArtDlgCloseBtn');
+      let galArtDlgCloseOpts = null;
+
+      const GAL_ARTIST_CATEGORY_OPTIONS = [
+        { value: 'artwork', label: '画集' },
+        { value: 'game', label: '游戏设定集' },
+        { value: 'movie', label: '影视与动画设定集' },
+        { value: 'other', label: '其他画册' }
+      ];
+
+      const artistDetailState = {
+        openId: '',
+        seq: 0,
+        loading: false,
+        error: '',
+        data: null,
+        editMode: false,
+        saving: false,
+        saveError: '',
+        resetArmed: false
+      };
+
+      function safeArtistExternalUrl(raw) {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        return /^https?:\/\/[^\s"'<>]+$/i.test(s) ? s : '';
+      }
+
+      function buildArtistDetailViewModel(baseCol, detailData) {
+        const col = (detailData && detailData.collection) || baseCol || {};
+        const meta = (detailData && detailData.metadata) || {};
+        const pickStr = (a, b) => String((a !== undefined && a !== null && a !== '') ? a : (b || '')).trim();
+        const pickArr = (a, b) => (Array.isArray(a) && a.length ? a : (Array.isArray(b) ? b : []));
+        const isBundle = Boolean(col.archiveBundle || col.mode === 'archive-bundle');
+        const isPdfBundle = isArtistCollectionPdfBundle(col);
+        const hasMetadata = detailData && typeof detailData.hasMetadata === 'boolean'
+          ? detailData.hasMetadata
+          : Boolean(col.hasMetadata);
+        const scannedPages = Number(col.pageCount || 0);
+        const officialPages = Number(meta.officialPageCount || col.officialPageCount || 0);
+        const category = pickStr(meta.category, col.category) || 'other';
+        const categoryLabel = pickStr(meta.categoryLabel, col.categoryLabel) || '其他画册';
+        return {
+          id: col.id || (baseCol && baseCol.id) || '',
+          workKey: col.workKey || (baseCol && baseCol.workKey) || '',
+          title: pickStr(meta.title, col.title || col.name) || '未命名画集',
+          rawName: pickStr(col.name, baseCol && baseCol.name),
+          originalTitle: pickStr(meta.originalTitle, col.originalTitle),
+          aliases: pickArr(meta.aliases, col.aliases),
+          category,
+          categoryLabel,
+          year: Number(meta.year || col.year || 0),
+          officialPageCount: officialPages,
+          scannedPageCount: scannedPages,
+          relatedWork: pickStr(meta.relatedWork, col.relatedWork),
+          studio: pickStr(meta.studio, col.studio),
+          creators: pickArr(meta.creators, col.creators),
+          publisher: pickStr(meta.publisher, col.publisher),
+          isbn: pickStr(meta.isbn, col.isbn),
+          languages: pickArr(meta.languages, col.languages),
+          genres: pickArr(meta.genres, col.genres),
+          styles: pickArr(meta.styles, col.styles),
+          description: pickStr(meta.description, col.description || col.descriptionPreview),
+          source: pickStr(meta.source, col.source),
+          sourceId: pickStr(meta.sourceId, col.sourceId),
+          sourceUrl: safeArtistExternalUrl(pickStr(meta.sourceUrl, col.sourceUrl)),
+          manualLocked: Boolean(meta.manualLocked !== undefined ? meta.manualLocked : col.manualLocked),
+          hasMetadata,
+          diskOnline: detailData && typeof detailData.diskOnline === 'boolean' ? detailData.diskOnline : true,
+          sizeBytes: Number(col.sizeBytes || (baseCol && baseCol.sizeBytes) || 0),
+          relPath: pickStr(col.relPath, baseCol && baseCol.relPath),
+          mode: col.mode || (baseCol && baseCol.mode) || 'streamable-zip',
+          isBundle,
+          isPdfBundle,
+          nestedArchives: Array.isArray(col.nestedArchives) ? col.nestedArchives : (Array.isArray(baseCol && baseCol.nestedArchives) ? baseCol.nestedArchives : []),
+          coverUrl: getGalleryArtistCoverUrl(col),
+          revision: (detailData && detailData.revision) || '',
+          updatedAtMs: Number(meta.updatedAtMs || col.updatedAtMs || 0)
+        };
+      }
+
+      function renderArtistDetailEditFormHtml(vm) {
+        const busyAttr = artistDetailState.saving ? ' disabled' : '';
+        const catOpts = GAL_ARTIST_CATEGORY_OPTIONS.map((opt) =>
+          '<option value="' + esc(opt.value) + '"' + (vm.category === opt.value ? ' selected' : '') + '>' + esc(opt.label) + '</option>'
+        ).join('');
+        return (
+          '<div class="gal-art-main">' +
+            '<div class="gal-art-section">' +
+              '<div class="gal-art-section-head">' +
+                '<h3 class="gal-art-section-title">手动编辑画集元数据</h3>' +
+                '<button class="btn btn-mini btn-ghost" type="button" id="galArtEditCancelTopBtn"' + busyAttr + '>返回档案预览</button>' +
+              '</div>' +
+              (artistDetailState.saveError ? '<div class="gal-art-form-err" role="alert">' + esc(artistDetailState.saveError) + '</div>' : '') +
+              '<form id="galArtMetaEditForm" class="gal-art-edit-form" autocomplete="off">' +
+                '<div class="gal-art-edit-grid">' +
+                  '<div class="gal-art-field is-full"><label for="galArtInTitle">画集标题</label><input id="galArtInTitle" name="title" class="gal-art-input" type="text" value="' + esc(vm.title) + '" maxlength="240" required' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field is-full"><label for="galArtInOrig">原名 / 外文书名</label><input id="galArtInOrig" name="originalTitle" class="gal-art-input" type="text" value="' + esc(vm.originalTitle) + '" maxlength="260" placeholder="可选"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInCat">画集分类</label><select id="galArtInCat" name="category" class="gal-art-select"' + busyAttr + '>' + catOpts + '</select></div>' +
+                  '<div class="gal-art-field"><label for="galArtInYear">出版年份</label><input id="galArtInYear" name="year" class="gal-art-input t-num" type="number" min="0" max="2100" value="' + (vm.year > 0 ? String(vm.year) : '') + '" placeholder="例如 2023"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInPages">官方页数</label><input id="galArtInPages" name="officialPageCount" class="gal-art-input t-num" type="number" min="0" max="99999" value="' + (vm.officialPageCount > 0 ? String(vm.officialPageCount) : '') + '" placeholder="留空表示沿用实扫页数"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInIsbn">ISBN</label><input id="galArtInIsbn" name="isbn" class="gal-art-input t-num" type="text" value="' + esc(vm.isbn) + '" maxlength="64" placeholder="例如 978-4-..."' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInCreators">主创 / 画师（逗号或顿号分隔）</label><input id="galArtInCreators" name="creators" class="gal-art-input" type="text" value="' + esc(vm.creators.join('、')) + '" placeholder="多个作者用顿号或逗号分隔"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInRelated">关联作品 / IP</label><input id="galArtInRelated" name="relatedWork" class="gal-art-input" type="text" value="' + esc(vm.relatedWork) + '" maxlength="200" placeholder="可选"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInPublisher">出版社</label><input id="galArtInPublisher" name="publisher" class="gal-art-input" type="text" value="' + esc(vm.publisher) + '" maxlength="160" placeholder="可选"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInStudio">工作室 / 制作方</label><input id="galArtInStudio" name="studio" class="gal-art-input" type="text" value="' + esc(vm.studio) + '" maxlength="160" placeholder="可选"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInLangs">语言（逗号或顿号分隔）</label><input id="galArtInLangs" name="languages" class="gal-art-input" type="text" value="' + esc(vm.languages.join('、')) + '" placeholder="如 日文、中文"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInAliases">别名（逗号或顿号分隔）</label><input id="galArtInAliases" name="aliases" class="gal-art-input" type="text" value="' + esc(vm.aliases.join('、')) + '" placeholder="可选"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInGenres">题材标签（逗号或顿号分隔）</label><input id="galArtInGenres" name="genres" class="gal-art-input" type="text" value="' + esc(vm.genres.join('、')) + '" placeholder="可选"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field"><label for="galArtInStyles">画风标签（逗号或顿号分隔）</label><input id="galArtInStyles" name="styles" class="gal-art-input" type="text" value="' + esc(vm.styles.join('、')) + '" placeholder="可选"' + busyAttr + ' /></div>' +
+                  '<div class="gal-art-field is-full"><label for="galArtInDesc">官方简介 / 备注说明</label><textarea id="galArtInDesc" name="description" class="gal-art-textarea" rows="5" placeholder="输入画集内容简介、收录章节或收藏笔记…"' + busyAttr + '>' + esc(vm.description) + '</textarea></div>' +
+                '</div>' +
+                '<label class="gal-art-check-row">' +
+                  '<input id="galArtInManualLock" name="manualLocked" type="checkbox"' + (vm.manualLocked || !vm.hasMetadata ? ' checked' : '') + busyAttr + ' />' +
+                  '<span>锁定人工修改（开启后防止后续批量导入覆盖本次编辑）</span>' +
+                '</label>' +
+                '<div class="gal-art-edit-foot">' +
+                  '<div class="gal-art-edit-foot-group">' +
+                    '<button id="galArtMetaResetBtn" class="btn btn-mini" type="button"' + busyAttr + '>' + (artistDetailState.resetArmed ? '再次点击确认重置还原' : '重置还原外部元数据') + '</button>' +
+                  '</div>' +
+                  '<div class="gal-art-edit-foot-group">' +
+                    '<button id="galArtEditCancelBtn" class="btn" type="button"' + busyAttr + '>取消</button>' +
+                    '<button id="galArtMetaSaveBtn" class="btn btn-primary" type="submit"' + busyAttr + '>' + (artistDetailState.saving ? '正在保存…' : '保存资料') + '</button>' +
+                  '</div>' +
+                '</div>' +
+              '</form>' +
+            '</div>' +
+          '</div>'
+        );
+      }
+
+      function renderArtistDetailViewHtml(vm) {
+        const isLoved = Boolean(vm.workKey && getGalleryMark(vm.workKey).starred);
+        const modeLabel = vm.isBundle
+          ? (vm.isPdfBundle ? '内嵌 PDF 压缩包' : '多卷归档 ZIP')
+          : (vm.mode === 'folder' ? '文件夹画集' : '流式直览 ZIP');
+        const pagesText = vm.officialPageCount > 0 && vm.scannedPageCount > 0 && vm.officialPageCount !== vm.scannedPageCount
+          ? ('官方 ' + vm.officialPageCount + ' 页 / 实扫 ' + vm.scannedPageCount + ' 页')
+          : (vm.officialPageCount > 0
+              ? (vm.officialPageCount + ' 页（官方）')
+              : (vm.scannedPageCount > 0 ? (vm.scannedPageCount + ' 页') : (vm.isBundle ? (vm.nestedArchives.length + ' 份内嵌文件') : '—')));
+        const srcText = vm.source
+          ? (vm.source + (vm.sourceId ? (' #' + vm.sourceId) : ''))
+          : (vm.hasMetadata ? '本地档案' : '待补录');
+        const placeholderKind = vm.isBundle ? (vm.isPdfBundle ? 'PDF 设定集' : '多卷归档') : (vm.hasMetadata ? vm.categoryLabel : '画集珍藏');
+        const coverCls = vm.coverUrl ? 'gal-art-cover-box' : 'gal-art-cover-box is-fallback';
+        const coverImg = vm.coverUrl
+          ? '<img src="' + esc(vm.coverUrl) + '" alt="' + esc(vm.title) + '" decoding="async" data-gal-art-dlg-cover="1" />'
+          : '';
+        const primaryActionsHtml = vm.isBundle
+          ? '<div class="gal-art-bundle-note">' +
+              (vm.isPdfBundle
+                ? '提示：内嵌 PDF 压缩包，支持在本地打开' + (vm.officialPageCount > 0 ? ('（官方标注 ' + vm.officialPageCount + ' 页）') : '') + '。'
+                : '提示：多卷归档包（含 ' + vm.nestedArchives.length + ' 份内嵌归档），支持使用本机程序直接翻阅。') +
+            '</div>' +
+            '<button class="btn btn-primary" type="button" id="galArtDlgLaunchBtn">用本机应用打开</button>' +
+            '<button class="btn" type="button" id="galArtDlgOpenBundleBtn">查看内嵌文件清单</button>'
+          : '<button class="btn btn-primary" type="button" id="galArtDlgReadBtn">' +
+              (galleryState.activeArtistId === vm.id ? '返回正在翻阅的画集' : '开始翻阅整本画集') +
+            '</button>';
+        const offlineBannerHtml = !vm.diskOnline
+          ? '<div class="vid-offline-banner" role="status"><span>所属硬盘当前离线，仍可查阅封面与完整出版档案；连接硬盘后可按需翻阅内页。</span></div>'
+          : '';
+        const detailErrHtml = artistDetailState.error
+          ? '<div class="gal-art-form-err" role="alert" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+              '<span>详情补充信息加载失败：' + esc(artistDetailState.error) + '</span>' +
+              '<button class="btn btn-mini" type="button" id="galArtDlgRetryBtn">重试</button>' +
+            '</div>'
+          : '';
+        const pills = [
+          '<span class="vid-meta-chip' + (vm.hasMetadata ? ' is-accent' : '') + '">' + esc(vm.hasMetadata ? vm.categoryLabel : '待补录') + '</span>',
+          '<span class="vid-meta-chip">' + esc(modeLabel) + '</span>'
+        ];
+        if (vm.year > 0) pills.push('<span class="vid-meta-chip t-num">' + vm.year + ' 年</span>');
+        if (vm.languages.length > 0) pills.push('<span class="vid-meta-chip">' + esc(vm.languages.join(' / ')) + '</span>');
+        pills.push('<span class="vid-meta-chip t-num">' + esc(pagesText) + '</span>');
+        pills.push('<span class="vid-meta-chip t-num">' + esc(formatBytes(vm.sizeBytes)) + '</span>');
+
+        const isbnHtml = vm.isbn
+          ? '<div class="gal-art-isbn-bar">' +
+              '<span style="font-size:11.5px;color:var(--ink-3);font-weight:600;">ISBN</span>' +
+              '<span class="gal-art-isbn-code t-num">' + esc(vm.isbn) + '</span>' +
+              '<button id="galArtDlgCopyIsbnBtn" class="gal-art-copy-btn" type="button" data-gal-dlg-copy-isbn="' + esc(vm.isbn) + '">复制 ISBN</button>' +
+            '</div>'
+          : '';
+
+        const quickChips = [];
+        for (const cr of vm.creators) {
+          quickChips.push('<button class="gal-art-filter-chip" type="button" data-gal-art-quick-kind="query" data-gal-art-quick-val="' + esc(cr) + '" title="反查主创相关画集"><span class="chip-k">主创</span><span>' + esc(cr) + '</span></button>');
+        }
+        if (vm.relatedWork) {
+          quickChips.push('<button class="gal-art-filter-chip" type="button" data-gal-art-quick-kind="query" data-gal-art-quick-val="' + esc(vm.relatedWork) + '" title="反查同一关联作品画集"><span class="chip-k">关联作品</span><span>' + esc(vm.relatedWork) + '</span></button>');
+        }
+        if (vm.publisher) {
+          quickChips.push('<button class="gal-art-filter-chip" type="button" data-gal-art-quick-kind="publisher" data-gal-art-quick-val="' + esc(vm.publisher) + '" title="按出版社筛选专馆"><span class="chip-k">出版社</span><span>' + esc(vm.publisher) + '</span></button>');
+        }
+        if (vm.studio) {
+          quickChips.push('<button class="gal-art-filter-chip" type="button" data-gal-art-quick-kind="query" data-gal-art-quick-val="' + esc(vm.studio) + '" title="反查同一工作室画集"><span class="chip-k">工作室</span><span>' + esc(vm.studio) + '</span></button>');
+        }
+        for (const st of vm.styles) {
+          quickChips.push('<button class="gal-art-filter-chip" type="button" data-gal-art-quick-kind="style" data-gal-art-quick-val="' + esc(st) + '" title="按画风筛选专馆"><span class="chip-k">画风</span><span>' + esc(st) + '</span></button>');
+        }
+        for (const gn of vm.genres) {
+          quickChips.push('<button class="gal-art-filter-chip" type="button" data-gal-art-quick-kind="style" data-gal-art-quick-val="' + esc(gn) + '" title="按题材筛选专馆"><span class="chip-k">题材</span><span>' + esc(gn) + '</span></button>');
+        }
+
+        const kvRows = [
+          ['分类', vm.hasMetadata ? vm.categoryLabel : '未分类（待补录）'],
+          ['出版年份', vm.year > 0 ? (vm.year + ' 年') : '—'],
+          ['出版社', vm.publisher || '—'],
+          ['语言', vm.languages.length ? vm.languages.join(' / ') : '—'],
+          ['页数统计', pagesText],
+          ['工作室 / 制作方', vm.studio || '—'],
+          ['数据来源', vm.sourceUrl ? '<a class="vid-ext-link" href="' + esc(vm.sourceUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(srcText) + ' ↗</a>' : esc(srcText)],
+          ['归档形态', esc(modeLabel) + (vm.manualLocked ? ' · 已人工锁定' : '')]
+        ];
+        const kvHtml = kvRows.map(([k, v], i) =>
+          '<div class="gal-art-kv-item"><dt>' + esc(k) + '</dt><dd class="t-num">' + (i >= 6 ? v : esc(v)) + '</dd></div>'
+        ).join('');
+
+        const descSectionHtml = vm.description
+          ? '<div class="gal-art-section">' +
+              '<div class="gal-art-section-head"><h3 class="gal-art-section-title">官方简介</h3></div>' +
+              '<p class="gal-art-desc-text">' + esc(vm.description) + '</p>' +
+            '</div>'
+          : (!vm.hasMetadata
+              ? '<div class="gal-art-empty-meta">' +
+                  '<div><strong>暂无外部元数据，可点击编辑资料补录</strong></div>' +
+                  '<div>支持手工补全画集标题、主创、出版社、年份、ISBN 与简介；保存后将自动同步并可开启人工锁定防覆盖。</div>' +
+                  '<button class="btn btn-mini btn-primary" type="button" id="galArtDlgEmptyEditBtn">立即补录资料</button>' +
+                '</div>'
+              : '<div class="gal-art-section">' +
+                  '<div class="gal-art-section-head"><h3 class="gal-art-section-title">官方简介</h3></div>' +
+                  '<div style="font-size:13px;color:var(--ink-3);">该条目暂无简介正文，可点击左侧「编辑资料」补充内容说明。</div>' +
+                '</div>');
+
+        return (
+          '<div class="gal-art-hero">' +
+            '<div class="gal-art-hero-inner">' +
+              '<div class="gal-art-left">' +
+                '<div class="' + coverCls + '">' +
+                  coverImg +
+                  '<div class="gal-artist-cover-placeholder" aria-hidden="true">' +
+                    '<span class="gal-artist-placeholder-kind">' + esc(placeholderKind) + '</span>' +
+                    '<strong>' + esc(vm.title) + '</strong>' +
+                    '<span class="t-num">' + esc(pagesText) + '</span>' +
+                  '</div>' +
+                  '<div class="gal-art-cover-badges">' +
+                    '<span class="gal-art-src-pill">' + esc(srcText) + '</span>' +
+                    (vm.manualLocked ? '<span class="gal-art-src-pill is-locked">已锁定</span>' : '') +
+                  '</div>' +
+                '</div>' +
+                '<div class="gal-art-actions">' +
+                  primaryActionsHtml +
+                  '<div class="gal-art-actions-row">' +
+                    '<button class="btn btn-mini' + (isLoved ? ' is-loved' : '') + '" type="button" id="galArtDlgLoveBtn" data-gal-love-artist-id="' + esc(vm.id) + '" aria-pressed="' + (isLoved ? 'true' : 'false') + '">' + (isLoved ? '♥ 已收藏' : '♡ 红心') + '</button>' +
+                    '<button class="btn btn-mini" type="button" id="galArtDlgEditBtn"' + (state.serverOnline ? '' : ' disabled title="纯离线模式只读"') + '>编辑资料</button>' +
+                  '</div>' +
+                  '<div class="gal-art-actions-row">' +
+                    '<button class="btn btn-mini" type="button" id="galArtDlgNeeViewBtn">NeeView</button>' +
+                    '<button class="btn btn-mini" type="button" id="galArtDlgRevealBtn">定位原件</button>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="gal-art-right">' +
+                '<h3 class="gal-art-title">' + esc(vm.title) + '</h3>' +
+                (vm.originalTitle ? '<div class="gal-art-orig-title">' + esc(vm.originalTitle) + '</div>' : '') +
+                (vm.aliases.length > 0 ? '<div class="gal-art-aliases">别名：' + esc(vm.aliases.join(' / ')) + '</div>' : '') +
+                '<div class="gal-art-pill-row">' + pills.join('') + '</div>' +
+                isbnHtml +
+                offlineBannerHtml +
+                detailErrHtml +
+                (quickChips.length > 0
+                  ? '<div><div style="font-size:11.5px;color:var(--ink-3);margin-bottom:6px;">快速反查（点击即在画集专馆按对应维度筛选）</div><div class="gal-art-filter-chips">' + quickChips.join('') + '</div></div>'
+                  : '') +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="gal-art-main">' +
+            '<div class="gal-art-section">' +
+              '<div class="gal-art-section-head">' +
+                '<h3 class="gal-art-section-title">出版与归档档案</h3>' +
+                (artistDetailState.loading ? '<span class="t-num" style="font-size:11.5px;color:var(--ink-3);">正在同步完整档案…</span>' : '') +
+              '</div>' +
+              '<dl class="gal-art-kv-grid">' + kvHtml + '</dl>' +
+            '</div>' +
+            descSectionHtml +
+          '</div>'
+        );
+      }
+
+      function renderGalleryArtistDetailDialog() {
+        if (!$galArtDlg || !$galArtDlgBody) return;
+        const baseCol = findArtistCollectionById(artistDetailState.openId);
+        if (!baseCol) return;
+        const vm = buildArtistDetailViewModel(baseCol, artistDetailState.data);
+        if ($galArtDlgTitle) $galArtDlgTitle.textContent = vm.title;
+        if ($galArtDlgHeadBadge) {
+          const badge = [vm.hasMetadata ? vm.categoryLabel : '待补录', vm.year > 0 ? String(vm.year) : ''].filter(Boolean).join(' · ');
+          $galArtDlgHeadBadge.textContent = badge;
+          $galArtDlgHeadBadge.hidden = !badge;
+        }
+        const navList = (Array.isArray(galleryState.lastFilteredArtists) && galleryState.lastFilteredArtists.length > 0)
+          ? galleryState.lastFilteredArtists
+          : ((galleryState.data && galleryState.data.artistCollections) || []);
+        const curIdx = navList.findIndex((c) => c && c.id === vm.id);
+        if ($galArtDlgPrevBtn) $galArtDlgPrevBtn.disabled = curIdx <= 0;
+        if ($galArtDlgNextBtn) $galArtDlgNextBtn.disabled = curIdx < 0 || curIdx >= navList.length - 1;
+        $galArtDlgBody.innerHTML = artistDetailState.editMode
+          ? renderArtistDetailEditFormHtml(vm)
+          : renderArtistDetailViewHtml(vm);
+      }
+
+      function closeGalleryArtistDetail(opts) {
+        popOverlayLayer('gallery-artist-detail', opts);
+        artistDetailState.seq++;
+        artistDetailState.openId = '';
+        artistDetailState.loading = false;
+        artistDetailState.error = '';
+        artistDetailState.data = null;
+        artistDetailState.editMode = false;
+        artistDetailState.saving = false;
+        artistDetailState.saveError = '';
+        artistDetailState.resetArmed = false;
+        if (!$galArtDlg || !$galArtDlg.open) return;
+        galArtDlgCloseOpts = { fromPopState: true, silent: true };
+        $galArtDlg.close();
+      }
+
+      async function loadArtistDetailIntoDialog(colId, forceRefresh) {
+        const cid = String(colId || '').trim();
+        if (!cid || !state.serverOnline) return;
+        const seq = ++artistDetailState.seq;
+        artistDetailState.loading = true;
+        artistDetailState.error = '';
+        renderGalleryArtistDetailDialog();
+        try {
+          const data = await fetchGalleryArtistDetailApi(cid, { forceRefresh: Boolean(forceRefresh) });
+          if (seq !== artistDetailState.seq || artistDetailState.openId !== cid) return;
+          if (data) artistDetailState.data = data;
+        } catch (err) {
+          if (seq !== artistDetailState.seq || artistDetailState.openId !== cid) return;
+          artistDetailState.error = (err && err.message) ? err.message : '无法加载画集详情';
+        } finally {
+          if (seq === artistDetailState.seq && artistDetailState.openId === cid) {
+            artistDetailState.loading = false;
+            renderGalleryArtistDetailDialog();
+          }
+        }
+      }
+
+      function openGalleryArtistDetailDialog(collectionId) {
+        const cid = String(collectionId || '').trim();
+        const col = findArtistCollectionById(cid);
+        if (!col || !$galArtDlg) return false;
+        artistDetailState.openId = cid;
+        artistDetailState.data = (galleryState.artistDetailCache && galleryState.artistDetailCache[cid]) || null;
+        artistDetailState.error = '';
+        artistDetailState.editMode = false;
+        artistDetailState.saving = false;
+        artistDetailState.saveError = '';
+        artistDetailState.resetArmed = false;
+        if ($galArtDlgBody) {
+          if (typeof $galArtDlgBody.scrollTo === 'function') $galArtDlgBody.scrollTo({ top: 0 });
+          else $galArtDlgBody.scrollTop = 0;
+        }
+        if (!$galArtDlg.open) {
+          $galArtDlg.showModal();
+          pushOverlayLayer('gallery-artist-detail', (opts) => closeGalleryArtistDetail(opts));
+        }
+        renderGalleryArtistDetailDialog();
+        if (state.serverOnline) {
+          loadArtistDetailIntoDialog(cid, false);
+        }
+        return true;
+      }
+
+      function stepGalleryArtistDetail(delta) {
+        const navList = (Array.isArray(galleryState.lastFilteredArtists) && galleryState.lastFilteredArtists.length > 0)
+          ? galleryState.lastFilteredArtists
+          : ((galleryState.data && galleryState.data.artistCollections) || []);
+        const idx = navList.findIndex((c) => c && c.id === artistDetailState.openId);
+        if (idx < 0) return;
+        const target = navList[idx + delta];
+        if (target && target.id) openGalleryArtistDetailDialog(target.id);
+      }
+
+      function quickFilterArtistCollections(kind, value) {
+        const val = String(value || '').trim();
+        if (!val) return;
+        closeGalleryArtistDetail({ silent: true, skipHistoryBack: true });
+        if (galleryState.activeArtistId) {
+          exitArtistCollection({ silent: true, skipHistoryBack: true });
+        }
+        galleryState.hall = 'artists';
+        state.galleryHall = 'artists';
+        galleryState.artistCategory = 'ALL';
+        galleryState.artistYear = 'ALL';
+        galleryState.artistLang = 'ALL';
+        galleryState.artistPublisher = kind === 'publisher' ? val : 'ALL';
+        galleryState.artistStyle = kind === 'style' ? val : 'ALL';
+        galleryState.artistMetaState = 'ALL';
+        galleryState.artistLovedOnly = false;
+        galleryState.query = kind === 'query' ? val : '';
+        galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH;
+        if (kind === 'publisher' || kind === 'style') {
+          galleryState.advFiltersOpen = true;
+        }
+        syncHash(true);
+        renderGalleryStudio();
+        const label = kind === 'publisher' ? '出版社' : (kind === 'style' ? '风格/题材' : '关键词');
+        showToast('已按' + label + '反查画集：' + val);
+      }
+
+      async function submitGalleryArtistMetadataEdit(formEl, isReset) {
+        const cid = artistDetailState.openId;
+        if (!cid || artistDetailState.saving) return;
+        if (!state.serverOnline) {
+          artistDetailState.saveError = '纯离线模式为只读，无法保存元数据修改';
+          renderGalleryArtistDetailDialog();
+          return;
+        }
+        const payload = { id: cid };
+        const curRev = (artistDetailState.data && artistDetailState.data.revision) || '';
+        if (curRev) payload.expectedRevision = curRev;
+        if (isReset) {
+          payload.reset = true;
+        } else if (formEl) {
+          const fd = new FormData(formEl);
+          const catVal = String(fd.get('category') || 'other').trim() || 'other';
+          const catOpt = GAL_ARTIST_CATEGORY_OPTIONS.find((o) => o.value === catVal);
+          payload.title = String(fd.get('title') || '').trim();
+          payload.originalTitle = String(fd.get('originalTitle') || '').trim();
+          payload.category = catVal;
+          if (catOpt) payload.categoryLabel = catOpt.label;
+          payload.year = String(fd.get('year') || '').trim();
+          payload.officialPageCount = String(fd.get('officialPageCount') || '').trim();
+          payload.isbn = String(fd.get('isbn') || '').trim();
+          payload.creators = String(fd.get('creators') || '').trim();
+          payload.relatedWork = String(fd.get('relatedWork') || '').trim();
+          payload.publisher = String(fd.get('publisher') || '').trim();
+          payload.studio = String(fd.get('studio') || '').trim();
+          payload.languages = String(fd.get('languages') || '').trim();
+          payload.aliases = String(fd.get('aliases') || '').trim();
+          payload.genres = String(fd.get('genres') || '').trim();
+          payload.styles = String(fd.get('styles') || '').trim();
+          payload.description = String(fd.get('description') || '').trim();
+          payload.manualLocked = Boolean(formEl.querySelector('#galArtInManualLock') && formEl.querySelector('#galArtInManualLock').checked);
+        }
+        artistDetailState.saving = true;
+        artistDetailState.saveError = '';
+        const setFormBusyUi = (busy, errMsg) => {
+          const saveBtn = document.getElementById('galArtMetaSaveBtn');
+          const resetBtn = document.getElementById('galArtMetaResetBtn');
+          if (saveBtn) {
+            saveBtn.disabled = busy;
+            saveBtn.textContent = busy ? '正在保存…' : '保存资料';
+          }
+          if (resetBtn) resetBtn.disabled = busy;
+          let errBox = $galArtDlgBody ? $galArtDlgBody.querySelector('.gal-art-form-err') : null;
+          if (errMsg) {
+            if (!errBox && formEl && formEl.parentNode) {
+              errBox = document.createElement('div');
+              errBox.className = 'gal-art-form-err';
+              errBox.setAttribute('role', 'alert');
+              formEl.parentNode.insertBefore(errBox, formEl);
+            }
+            if (errBox) errBox.textContent = errMsg;
+          } else if (errBox) {
+            errBox.remove();
+          }
+        };
+        setFormBusyUi(true, '');
+        try {
+          const res = await fetch(state.serverBase + '/api/gallery/artist-metadata', {
+            method: 'POST',
+            headers: apiHeaders(true),
+            body: JSON.stringify(payload)
+          });
+          const data = await res.json().catch(() => ({ ok: false, error: '解析保存结果失败' }));
+          if (!res.ok || !data.ok) {
+            artistDetailState.saveError = data.error || ('保存失败 (' + res.status + ')');
+            artistDetailState.saving = false;
+            setFormBusyUi(false, artistDetailState.saveError);
+            return;
+          }
+          if (data.summary) applyArtistCollectionSummaryLocal(cid, data.summary);
+          const curCache = (galleryState.artistDetailCache && galleryState.artistDetailCache[cid]) || {};
+          const nextDetail = Object.assign({}, curCache, {
+            ok: true,
+            collection: data.collection || curCache.collection,
+            metadata: (data.collection && data.collection.metadata) || data.entry || curCache.metadata,
+            hasMetadata: data.collection ? Boolean(data.collection.hasMetadata) : Boolean(data.entry),
+            revision: data.revision || '',
+            vaultToken: state.vaultToken || '',
+            loadedAtMs: Date.now()
+          });
+          galleryState.artistDetailCache[cid] = nextDetail;
+          artistDetailState.data = nextDetail;
+          artistDetailState.editMode = false;
+          artistDetailState.saving = false;
+          artistDetailState.saveError = '';
+          artistDetailState.resetArmed = false;
+          renderGalleryArtistDetailDialog();
+          if (state.activeCategory === 'gallery' && state.galleryView === 'studio') {
+            renderGalleryStudio();
+          }
+          showToast(isReset ? '已重置还原画集外部元数据' : '画集元数据已保存并原地更新');
+        } catch (err) {
+          artistDetailState.saveError = (err && err.message) ? err.message : '无法连接本地门户服务';
+          artistDetailState.saving = false;
+          setFormBusyUi(false, artistDetailState.saveError);
+        }
+      }
+
+      if (typeof window !== 'undefined') {
+        window.__openGalleryArtistDetail = openGalleryArtistDetailDialog;
+        window.__closeGalleryArtistDetail = closeGalleryArtistDetail;
+      }
+
+      if ($galArtDlg) {
+        if ($galArtDlgCloseBtn) $galArtDlgCloseBtn.addEventListener('click', () => closeGalleryArtistDetail());
+        if ($galArtDlgPrevBtn) $galArtDlgPrevBtn.addEventListener('click', () => stepGalleryArtistDetail(-1));
+        if ($galArtDlgNextBtn) $galArtDlgNextBtn.addEventListener('click', () => stepGalleryArtistDetail(1));
+        $galArtDlg.addEventListener('close', () => {
+          const opts = galArtDlgCloseOpts;
+          galArtDlgCloseOpts = null;
+          artistDetailState.seq++;
+          artistDetailState.openId = '';
+          artistDetailState.data = null;
+          artistDetailState.editMode = false;
+          artistDetailState.saving = false;
+          artistDetailState.resetArmed = false;
+          popOverlayLayer('gallery-artist-detail', opts);
+        });
+        $galArtDlg.addEventListener('error', (e) => {
+          const img = e.target;
+          if (img && img.tagName === 'IMG' && img.dataset && img.dataset.galArtDlgCover) {
+            const box = img.closest('.gal-art-cover-box');
+            if (box) box.classList.add('is-fallback');
+          }
+        }, true);
+        $galArtDlg.addEventListener('submit', (e) => {
+          const form = e.target && e.target.id === 'galArtMetaEditForm' ? e.target : null;
+          if (!form) return;
+          e.preventDefault();
+          submitGalleryArtistMetadataEdit(form, false);
+        });
+        $galArtDlg.addEventListener('click', (e) => {
+          if (e.target === $galArtDlg) {
+            closeGalleryArtistDetail();
+            return;
+          }
+          const cid = artistDetailState.openId;
+          if (!cid) return;
+          if (e.target.closest('#galArtDlgReadBtn') || e.target.closest('#galArtDlgOpenBundleBtn')) {
+            openGalleryArtistCollectionReader(cid);
+            return;
+          }
+          if (e.target.closest('#galArtDlgLaunchBtn')) {
+            openGalleryTargetApi({ collectionId: cid, action: 'launch' });
+            return;
+          }
+          if (e.target.closest('#galArtDlgNeeViewBtn')) {
+            openGalleryTargetApi({ collectionId: cid, action: 'player' });
+            return;
+          }
+          if (e.target.closest('#galArtDlgRevealBtn')) {
+            openGalleryTargetApi({ collectionId: cid, action: 'reveal' });
+            return;
+          }
+          if (e.target.closest('#galArtDlgRetryBtn')) {
+            loadArtistDetailIntoDialog(cid, true);
+            return;
+          }
+          if (e.target.closest('#galArtDlgEditBtn') || e.target.closest('#galArtDlgEmptyEditBtn')) {
+            artistDetailState.editMode = true;
+            artistDetailState.saveError = '';
+            artistDetailState.resetArmed = false;
+            renderGalleryArtistDetailDialog();
+            const titleInput = document.getElementById('galArtInTitle');
+            if (titleInput) titleInput.focus();
+            return;
+          }
+          if (e.target.closest('#galArtEditCancelBtn') || e.target.closest('#galArtEditCancelTopBtn')) {
+            artistDetailState.editMode = false;
+            artistDetailState.saveError = '';
+            artistDetailState.resetArmed = false;
+            renderGalleryArtistDetailDialog();
+            return;
+          }
+          if (e.target.closest('#galArtMetaResetBtn')) {
+            if (!artistDetailState.resetArmed) {
+              artistDetailState.resetArmed = true;
+              const rb = document.getElementById('galArtMetaResetBtn');
+              if (rb) rb.textContent = '再次点击确认重置还原';
+              return;
+            }
+            submitGalleryArtistMetadataEdit(null, true);
+            return;
+          }
+          const loveBtn = e.target.closest('#galArtDlgLoveBtn');
+          if (loveBtn) {
+            toggleGalleryArtistLove(cid, loveBtn);
+            return;
+          }
+          const copyBtn = e.target.closest('[data-gal-dlg-copy-isbn]');
+          if (copyBtn) {
+            const val = copyBtn.dataset.galDlgCopyIsbn || '';
+            if (val) {
+              copyText(val, '已复制 ISBN：' + val).then((ok) => {
+                if (!ok || !copyBtn.isConnected) return;
+                copyBtn.classList.add('is-copied');
+                copyBtn.textContent = '✓ 已复制';
+                setTimeout(() => {
+                  if (copyBtn.isConnected) {
+                    copyBtn.classList.remove('is-copied');
+                    copyBtn.textContent = '复制 ISBN';
+                  }
+                }, 1800);
+              });
+            }
+            return;
+          }
+          const quickBtn = e.target.closest('[data-gal-art-quick-val]');
+          if (quickBtn && quickBtn.dataset.galArtQuickVal) {
+            quickFilterArtistCollections(quickBtn.dataset.galArtQuickKind || 'query', quickBtn.dataset.galArtQuickVal);
+          }
+        });
+      }
+
+      const artistLovePendingIds = new Set();
+      async function toggleGalleryArtistLove(colId, btnEl) {
+        const cid = String(colId || '').trim();
+        if (!cid || artistLovePendingIds.has(cid)) return;
+        const artistCols = (galleryState.data && galleryState.data.artistCollections) || [];
+        const col = artistCols.find((c) => c && c.id === cid);
+        if (!col || !col.workKey) return;
+        if (!state.serverOnline) {
+          showToast('纯离线模式为只读，启动本机门户即可保存红心收藏');
+          return;
+        }
+        const prevStarred = Boolean(getGalleryMark(col.workKey).starred);
+        const nextVal = !prevStarred;
+        const applyArtistHeartBtnUi = (el, loved) => {
+          if (!el) return;
+          el.classList.toggle('is-loved', loved);
+          el.setAttribute('aria-pressed', loved ? 'true' : 'false');
+          if (el.classList.contains('gal-artist-heart-btn')) {
+            el.textContent = loved ? '♥' : '♡';
+          } else {
+            el.textContent = loved ? '♥ 已收藏' : (el.id === 'galArtDlgLoveBtn' ? '♡ 红心' : '♡ 收藏');
+          }
+        };
+        const syncAllArtistHeartBtns = (loved) => {
+          const sel = '[data-gal-love-artist-id="' + String(cid).replace(/"/g, '\\"') + '"]';
+          document.querySelectorAll(sel).forEach((el) => applyArtistHeartBtnUi(el, loved));
+        };
+        artistLovePendingIds.add(cid);
+        syncAllArtistHeartBtns(nextVal);
+        try {
+          const saved = await saveGalleryMarkApi(col.workKey, { starred: nextVal }, col.title || col.name || '', true);
+          if (saved === null && nextVal) {
+            syncAllArtistHeartBtns(prevStarred);
+            return;
+          }
+          showToast(nextVal ? '已加入红心精选' : '已移出红心精选');
+          if (galleryState.artistLovedOnly || galleryState.artistSort === 'loved-first' || galleryState.hall === 'loved') {
+            renderGalleryStudio();
+          } else {
+            let lovedTotal = 0;
+            for (const mk of Object.values(galleryState.marks)) {
+              if (mk && mk.starred) lovedTotal++;
+            }
+            const lovedTabNum = $main.querySelector('[data-gal-hall="loved"] .chip-num');
+            if (lovedTabNum) lovedTabNum.textContent = String(lovedTotal);
+            const lovedOnlyBtn = document.getElementById('galArtistLovedOnlyBtn');
+            if (lovedOnlyBtn) {
+              let artistLovedCount = 0;
+              for (const c of artistCols) {
+                if (c && c.workKey && getGalleryMark(c.workKey).starred) artistLovedCount++;
+              }
+              lovedOnlyBtn.innerHTML = (galleryState.artistLovedOnly ? '♥ 仅看红心' : '♡ 仅看红心') + (artistLovedCount > 0 ? (' <span class="t-num">' + artistLovedCount + '</span>') : '');
+            }
+          }
+        } finally {
+          artistLovePendingIds.delete(cid);
+        }
+      }
+
       // 画廊工作台主容器事件委托
+      $main.addEventListener('error', (e) => {
+        const img = e.target;
+        if (img && img.tagName === 'IMG' && img.dataset && img.dataset.galArtistCoverImg) {
+          const box = img.closest('.gal-artist-cover');
+          if (box) box.classList.add('is-fallback');
+        }
+      }, true);
+
       $main.addEventListener('click', (e) => {
         if (e.target.closest('#switchGalleryTreeBtn')) {
           if (galleryState.activeArtistId) {
@@ -20578,8 +22521,28 @@
           galleryState.wePlaylist = 'ALL';
           galleryState.weTag = 'ALL';
           galleryState.limit = 60;
+          galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH;
           syncHash(true);
           renderGalleryStudio();
+          return;
+        }
+        const artistCatBtn = e.target.closest('[data-gal-artist-cat]');
+        if (artistCatBtn) {
+          galleryState.artistCategory = artistCatBtn.dataset.galArtistCat || 'ALL';
+          galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH;
+          renderGalleryStudio();
+          return;
+        }
+        if (e.target.closest('#galArtistLovedOnlyBtn')) {
+          galleryState.artistLovedOnly = !galleryState.artistLovedOnly;
+          galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH;
+          renderGalleryStudio();
+          return;
+        }
+        const loveArtistBtn = e.target.closest('[data-gal-love-artist-id]');
+        if (loveArtistBtn) {
+          e.stopPropagation();
+          toggleGalleryArtistLove(loveArtistBtn.dataset.galLoveArtistId, loveArtistBtn);
           return;
         }
         const weTypeBtn = e.target.closest('[data-gal-wetype]');
@@ -20686,14 +22649,13 @@
         }
         const openArtistEl = e.target.closest('[data-gal-open-artist]');
         if (openArtistEl) {
-          galleryState.activeArtistId = openArtistEl.dataset.galOpenArtist;
-          galleryState.artistSubFolder = 'ALL';
-          galleryState.artistChaptersExpanded = false;
-          galleryState.artistChaptersHidden = false;
-          galleryState.artistChapterQuery = '';
-          galleryState.limit = 40;
-          pushOverlayLayer('gallery-artist', (opts) => exitArtistCollection(opts));
-          renderGalleryStudio();
+          e.stopPropagation();
+          openGalleryArtistCollectionReader(openArtistEl.dataset.galOpenArtist);
+          return;
+        }
+        const artistDetailEl = e.target.closest('[data-gal-artist-detail]');
+        if (artistDetailEl) {
+          openGalleryArtistDetail(artistDetailEl.dataset.galArtistDetail);
           return;
         }
         const colPlayerBtn = e.target.closest('[data-gal-open-col-player]');
@@ -20702,10 +22664,65 @@
           openGalleryTargetApi({ collectionId: colPlayerBtn.dataset.galOpenColPlayer, action: 'player' });
           return;
         }
+        const colLaunchBtn = e.target.closest('[data-gal-launch-col]');
+        if (colLaunchBtn) {
+          e.stopPropagation();
+          openGalleryTargetApi({ collectionId: colLaunchBtn.dataset.galLaunchCol, action: 'launch' });
+          return;
+        }
         const colRevealBtn = e.target.closest('[data-gal-reveal-col]');
         if (colRevealBtn) {
           e.stopPropagation();
           openGalleryTargetApi({ collectionId: colRevealBtn.dataset.galRevealCol, action: 'reveal' });
+          return;
+        }
+        if (e.target.closest('[data-gal-artist-brief-toggle]')) {
+          galleryState.artistReaderBriefExpanded = !galleryState.artistReaderBriefExpanded;
+          const bar = document.getElementById('galArtistReaderBrief');
+          const toggleBtn = document.getElementById('galArtistBriefToggleBtn');
+          if (bar) bar.classList.toggle('is-open', galleryState.artistReaderBriefExpanded);
+          if (toggleBtn) {
+            toggleBtn.setAttribute('aria-expanded', galleryState.artistReaderBriefExpanded ? 'true' : 'false');
+            toggleBtn.textContent = galleryState.artistReaderBriefExpanded ? '收起简介 ▴' : '展开简介 ▾';
+          }
+          if (galleryState.artistReaderBriefExpanded && galleryState.activeArtistId && state.serverOnline) {
+            const cid = galleryState.activeArtistId;
+            if (!galleryState.artistDetailCache || !galleryState.artistDetailCache[cid]) {
+              fetchGalleryArtistDetailApi(cid, { forceRefresh: false }).then((entry) => {
+                if (entry && galleryState.activeArtistId === cid && galleryState.artistReaderBriefExpanded) {
+                  renderGalleryStudio();
+                }
+              }).catch(() => {});
+            }
+          }
+          return;
+        }
+        const retryPagesBtn = e.target.closest('[data-gal-artist-retry-pages]');
+        if (retryPagesBtn) {
+          loadGalleryArtistPages(retryPagesBtn.dataset.galArtistRetryPages, { forceRefresh: true });
+          return;
+        }
+        if (e.target.closest('#galArtistUnlockBtn')) {
+          openVaultPasswordDialog(state.vaultHasPassword ? 'unlock' : 'setup');
+          return;
+        }
+        const copyIsbnBtn = e.target.closest('[data-gal-copy-isbn]');
+        if (copyIsbnBtn) {
+          const val = copyIsbnBtn.dataset.galCopyIsbn || '';
+          if (val) {
+            copyText(val, '已复制 ISBN：' + val).then((ok) => {
+              if (!ok || !copyIsbnBtn.isConnected) return;
+              const prev = copyIsbnBtn.textContent;
+              copyIsbnBtn.classList.add('is-copied');
+              copyIsbnBtn.textContent = '✓ 已复制';
+              setTimeout(() => {
+                if (copyIsbnBtn.isConnected) {
+                  copyIsbnBtn.classList.remove('is-copied');
+                  copyIsbnBtn.textContent = prev || '复制';
+                }
+              }, 1800);
+            });
+          }
           return;
         }
         if (e.target.closest('#galOpenWeHtmlBtn')) {
@@ -20733,12 +22750,14 @@
           const k = galClearChip.dataset.galClearFilter;
           if (k === 'query') galleryState.query = '';
           else if (k === 'artHall') { galleryState.artHall = 'ALL'; galleryState.artChannel = 'ALL'; }
+          else if (k === 'artistLovedOnly') galleryState.artistLovedOnly = false;
           else if (k && Object.prototype.hasOwnProperty.call(galleryState, k)) galleryState[k] = 'ALL';
           galleryState.limit = 60;
+          galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH;
           renderGalleryStudio();
           return;
         }
-        if (e.target.closest('#galClearAllFiltersBtn')) {
+        if (e.target.closest('#galClearAllFiltersBtn') || e.target.closest('#galArtistEmptyResetBtn')) {
           galleryState.tier = 'ALL';
           galleryState.orientation = 'ALL';
           galleryState.year = 'ALL';
@@ -20748,8 +22767,16 @@
           galleryState.weType = 'ALL';
           galleryState.wePlaylist = 'ALL';
           galleryState.weTag = 'ALL';
+          galleryState.artistCategory = 'ALL';
+          galleryState.artistYear = 'ALL';
+          galleryState.artistLang = 'ALL';
+          galleryState.artistPublisher = 'ALL';
+          galleryState.artistStyle = 'ALL';
+          galleryState.artistMetaState = 'ALL';
+          galleryState.artistLovedOnly = false;
           galleryState.query = '';
           galleryState.limit = 60;
+          galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH;
           renderGalleryStudio();
           return;
         }
@@ -20775,10 +22802,13 @@
           return;
         }
         if (e.target.closest('#galLoadMoreBtn')) {
-          if (typeof appendGalleryNextBatch === 'function' && appendGalleryNextBatch(48) > 0) {
+          const isArtistsMode = galleryStreamRuntime.meta && galleryStreamRuntime.meta.mode === 'artists';
+          const step = isArtistsMode ? GAL_ARTIST_PAGE_BATCH : 48;
+          if (typeof appendGalleryNextBatch === 'function' && appendGalleryNextBatch(step) > 0) {
             return;
           }
-          galleryState.limit += 48;
+          if (isArtistsMode) galleryState.artistLimit += GAL_ARTIST_PAGE_BATCH;
+          else galleryState.limit += 48;
           renderGalleryStudio();
           return;
         }
@@ -20839,6 +22869,7 @@
           galSearchTimer = setTimeout(() => {
             galleryState.query = val;
             galleryState.limit = 60;
+            galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH;
             renderGalleryStudio();
             const el = document.getElementById('galSearchInput');
             if (el) {
@@ -20855,6 +22886,12 @@
         else if (e.target.id === 'galOrientSelect') { galleryState.orientation = e.target.value; galleryState.limit = 60; renderGalleryStudio(); }
         else if (e.target.id === 'galYearSelect') { galleryState.year = e.target.value; galleryState.limit = 60; renderGalleryStudio(); }
         else if (e.target.id === 'galSortSelect') { galleryState.sortBy = e.target.value; galleryState.limit = 60; renderGalleryStudio(); }
+        else if (e.target.id === 'galArtistSortSelect') { galleryState.artistSort = e.target.value; galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH; renderGalleryStudio(); }
+        else if (e.target.id === 'galArtistMetaStateSelect') { galleryState.artistMetaState = e.target.value; galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH; renderGalleryStudio(); }
+        else if (e.target.id === 'galArtistYearSelect') { galleryState.artistYear = e.target.value; galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH; renderGalleryStudio(); }
+        else if (e.target.id === 'galArtistLangSelect') { galleryState.artistLang = e.target.value; galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH; renderGalleryStudio(); }
+        else if (e.target.id === 'galArtistPubSelect') { galleryState.artistPublisher = e.target.value; galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH; renderGalleryStudio(); }
+        else if (e.target.id === 'galArtistStyleSelect') { galleryState.artistStyle = e.target.value; galleryState.artistLimit = GAL_ARTIST_INITIAL_BATCH; renderGalleryStudio(); }
         else if (e.target.id === 'galDensitySelect') {
           galleryState.density = e.target.value;
           try { localStorage.setItem('portal.gallery.density', galleryState.density); } catch (err) {}
@@ -33245,6 +35282,19 @@
           }
           return;
         }
+        if (typeof $galArtDlg !== 'undefined' && $galArtDlg && $galArtDlg.open) {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            closeGalleryArtistDetail();
+          } else if (!isTyping && !artistDetailState.editMode && e.key === 'ArrowLeft') {
+            e.preventDefault();
+            stepGalleryArtistDetail(-1);
+          } else if (!isTyping && !artistDetailState.editMode && e.key === 'ArrowRight') {
+            e.preventDefault();
+            stepGalleryArtistDetail(1);
+          }
+          return;
+        }
         if (typeof $vidDlg !== 'undefined' && $vidDlg && $vidDlg.open) {
           if (e.key === 'Escape') {
             e.preventDefault();
@@ -33508,6 +35558,7 @@
 
         // 5. 音乐工作台内全局播放快捷控制（非弹窗且非输入焦点）
         const vidModalOpen = Boolean(
+          (typeof $galArtDlg !== 'undefined' && $galArtDlg && $galArtDlg.open) ||
           (typeof $vidDlg !== 'undefined' && $vidDlg && $vidDlg.open) ||
           (typeof $vidEditDlg !== 'undefined' && $vidEditDlg && $vidEditDlg.open) ||
           (typeof $vidLbDlg !== 'undefined' && $vidLbDlg && $vidLbDlg.open) ||

@@ -648,6 +648,7 @@ export function finishRefresh(stages, sync, paired, needsRescan = false) {
   const hasMirrorWarnings = Array.isArray(sync?.mirrorWarnings) && sync.mirrorWarnings.length > 0;
   const hasBookMetaWarning = Boolean(sync?.bookMetadataWarning);
   const hasVideoMetaWarning = Boolean(sync?.videoMetadataWarning);
+  const hasGalleryMetaWarning = Boolean(sync?.galleryMetadataWarning);
   const deferred = Boolean(
     sync?.skipped ||
     sync?.artifactsDeferred ||
@@ -657,7 +658,8 @@ export function finishRefresh(stages, sync, paired, needsRescan = false) {
     deferredSkipped.length > 0 ||
     hasMirrorWarnings ||
     hasBookMetaWarning ||
-    hasVideoMetaWarning
+    hasVideoMetaWarning ||
+    hasGalleryMetaWarning
   );
   const incomplete = Boolean(
     sync?.primaryOnline &&
@@ -675,7 +677,8 @@ export function finishRefresh(stages, sync, paired, needsRescan = false) {
     ...(sync?.error ? { error: sync.error } : {}),
     ...(hasMirrorWarnings ? { mirrorWarnings: sync.mirrorWarnings } : {}),
     ...(hasBookMetaWarning ? { bookMetadataWarning: sync.bookMetadataWarning } : {}),
-    ...(hasVideoMetaWarning ? { videoMetadataWarning: sync.videoMetadataWarning } : {})
+    ...(hasVideoMetaWarning ? { videoMetadataWarning: sync.videoMetadataWarning } : {}),
+    ...(hasGalleryMetaWarning ? { galleryMetadataWarning: sync.galleryMetadataWarning } : {})
   };
   const broken = Object.values(stages).some(s => s.status === 'failed' || s.status === 'not-run');
   const pending = Object.values(stages).some(s => s.status === 'deferred');
@@ -688,7 +691,7 @@ export function finishRefresh(stages, sync, paired, needsRescan = false) {
   };
 }
 
-export const APP_VERSION = '3.2.0';
+export const APP_VERSION = '3.3.0';
 
 /**
  * 显式排除的维护者/非运行时脚本（小写匹配），避免单端放置维护工具引起程序差异误报。

@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import {escapeHtml,safeJsonForScript,commitPublication,writeFileAtomic} from './lib-utils.mjs';
 import {APP_VERSION,computeServerCodeFingerprint,hash,indexPolicyMatches,filterPublicCatalog,safeThumb,lockHomes} from './guard.mjs';
 import { openLibraryDb, isEffectiveUserMark } from './db.mjs';
+import { resolveGalleryMetaStoragePaths, loadGalleryMetadata, isMatureGalleryPath } from './gallery.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,6 +28,64 @@ const HELPER_PS1 = path.join(__dirname, 'win-helper.ps1');
 export const DEFAULT_GZIP_THRESHOLD_BYTES = 32 * 1024;
 export const DEFAULT_OFFLINE_THUMB_BUDGET_MB = 12;
 export const SUPPORTED_PORTAL_TEMPLATE_SCHEMA = 1;
+export const OFFLINE_GALLERY_META_FIELDS = Object.freeze([
+  'title',
+  'originalTitle',
+  'aliases',
+  'category',
+  'categoryLabel',
+  'year',
+  'relatedWork',
+  'studio',
+  'creators',
+  'publisher',
+  'isbn',
+  'languages',
+  'genres',
+  'styles',
+  'officialPageCount',
+  'description',
+  'source',
+  'sourceId'
+]);
+
+/**
+ * 提取适合离线单文件门户内联的画集纯文本轻元数据（不含图、去空字段、严守隐私与分级隔离）
+ */
+export function extractOfflineGalleryMetadataLight(entries, { blocked = null, diskUids = [''] } = {}) {
+  if (!entries || typeof entries !== 'object' || Array.isArray(entries)) return {};
+  const checkDiskUids = Array.isArray(diskUids) && diskUids.length > 0 ? diskUids : [''];
+  const out = {};
+  for (const [key, raw] of Object.entries(entries)) {
+    if (!raw || typeof raw !== 'object' || raw.deleted === true) continue;
+    if (typeof key !== 'string' || !key.startsWith('gallery-asset::')) continue;
+    const rawRel = key.slice('gallery-asset::'.length).trim();
+    if (!rawRel || isMatureGalleryPath(rawRel)) continue;
+    if (typeof blocked === 'function' && checkDiskUids.some((du) => blocked(du, rawRel))) continue;
+
+    const slim = {};
+    for (const field of OFFLINE_GALLERY_META_FIELDS) {
+      const val = raw[field];
+      if (val === undefined || val === null || val === '' || val === 0) continue;
+      if (Array.isArray(val)) {
+        const cleaned = val.map((v) => String(v ?? '').trim()).filter(Boolean);
+        if (cleaned.length === 0) continue;
+        slim[field] = cleaned;
+      } else if (typeof val === 'string') {
+        const trimmed = val.trim();
+        if (!trimmed) continue;
+        slim[field] = trimmed;
+      } else if (typeof val === 'number') {
+        if (!Number.isFinite(val) || val <= 0) continue;
+        slim[field] = val;
+      }
+    }
+    if (Object.keys(slim).length > 0) {
+      out[key] = slim;
+    }
+  }
+  return out;
+}
 
 const PORTAL_TEMPLATE_SCHEMA_RE = /<!--\s*portal-template-schema\s*:\s*([^\s>]+)\s*-->/i;
 
@@ -326,11 +385,38 @@ export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot
   const indexPack = compressJsonPayload(enrichedIndexData);
   const introsPack = compressJsonPayload(introsData);
 
+  // 加载画集纯文本轻元数据（不含图、经隐私/分级过滤后强制 Gzip Level 9 + Base64 打包）
+  let galleryMetaLight = {};
+  try {
+    const galleryMetaStorage = resolveGalleryMetaStoragePaths(absRoot, config);
+    if (galleryMetaStorage?.metadataFile) {
+      const loadedGalleryMeta = loadGalleryMetadata(galleryMetaStorage.metadataFile, {
+        strict: false,
+        allowBakFallback: true
+      });
+      if (loadedGalleryMeta?.warning) {
+        warn(`  - [画集元数据告警] ${loadedGalleryMeta.warning}`);
+      }
+      const diskUids = Array.from(new Set(['', ...(config.drives || []).map((d) => String(d?.diskUid || '').trim()).filter(Boolean)]));
+      galleryMetaLight = extractOfflineGalleryMetadataLight(loadedGalleryMeta?.entries, { blocked, diskUids });
+    }
+  } catch (err) {
+    warn(`  - [画集元数据告警] 读取画集外部元数据失败，已跳过离线内联：${err?.message || err}`);
+    galleryMetaLight = {};
+  }
+  const galleryMetaCount = Object.keys(galleryMetaLight).length;
+  const galleryMetaPack = galleryMetaCount > 0
+    ? compressJsonPayload(galleryMetaLight, { force: true })
+    : { payload: null, rawBytes: 0, packedBytes: 0, compressed: false };
+  const offlineGalleryMetaFields = galleryMetaCount > 0
+    ? { galleryMetadata: galleryMetaPack.payload, galleryMetadataCount: galleryMetaCount }
+    : {};
+
   const budgetMB = Number(config.thumbnails?.offlineMaxInlineTotalMB ?? DEFAULT_OFFLINE_THUMB_BUDGET_MB);
   const baseQuality = Number(config.thumbnails?.quality || 88);
   const rawMaxW = Number(config.thumbnails?.maxWidth || 720);
   const rawMaxH = Number(config.thumbnails?.maxHeight || 720);
-  const htmlOverheadBytes = Buffer.byteLength(template, 'utf8') + (indexPack.packedBytes || 0) + (introsPack.packedBytes || 0) + 128 * 1024;
+  const htmlOverheadBytes = Buffer.byteLength(template, 'utf8') + (indexPack.packedBytes || 0) + (introsPack.packedBytes || 0) + (galleryMetaPack.packedBytes || 0) + 128 * 1024;
   // Base64 编码会使二进制缩略图体积膨胀约 4/3，扣掉 HTML 与索引自身开销后再留安全余量
   const maxInlineBinaryBytes = budgetMB > 0
     ? Math.max(512 * 1024, Math.floor((budgetMB * 1024 * 1024 - htmlOverheadBytes) * 0.72))
@@ -404,6 +490,7 @@ export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot
     thumbsMap,
     meta: {
       ...versions,
+      ...offlineGalleryMetaFields,
       isMirror: false,
       serverUrl,
       readOnly: true,
@@ -449,6 +536,7 @@ export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot
           thumbsMap,
           meta: {
             ...versions,
+            ...offlineGalleryMetaFields,
             isMirror: true,
             serverUrl,
             readOnly: true,
@@ -505,8 +593,11 @@ export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot
   const introNote = introsPack.compressed
     ? `｜漫画介绍压缩 ${formatBytes(introsPack.rawBytes)} -> ${formatBytes(introsPack.packedBytes)}`
     : '';
+  const galleryMetaNote = galleryMetaCount > 0
+    ? `｜画集轻元数据 ${galleryMetaCount} 本 ${formatBytes(galleryMetaPack.rawBytes)} -> ${formatBytes(galleryMetaPack.packedBytes)}`
+    : '';
   log(
-    `=== 构建完成（耗时 ${((Date.now() - t0) / 1000).toFixed(2)} 秒｜内联封面 ${thumbCount} 张，合计 ${formatBytes(thumbBytes)}${idxNote}${introNote}）===`
+    `=== 构建完成（耗时 ${((Date.now() - t0) / 1000).toFixed(2)} 秒｜内联封面 ${thumbCount} 张，合计 ${formatBytes(thumbBytes)}${idxNote}${introNote}${galleryMetaNote}）===`
   );
 
   return {
@@ -515,6 +606,8 @@ export function runBuild({portalRoot=DEFAULT_PORTAL_ROOT,templateRoot=portalRoot
     mirrorResults,
     indexPack,
     introsPack,
+    galleryMetaPack,
+    galleryMetaCount,
     thumbCount,
     thumbBytes,
     budgetEval
